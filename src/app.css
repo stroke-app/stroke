@@ -17,6 +17,18 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Semantic colours as text read their contrast-safe variant (app-themes.css,
+   "Semantic text colours"); fills (bg-*, border-*, fill-*) keep the token.
+   `html .x` is one step more specific than the generated `.x`, so it wins
+   over it, while state variants (`hover:`, `data-[...]:`) still win over it. */
+@layer utilities {
+  html .text-success { color: var(--success-text); }
+  html .text-warning { color: var(--warning-text); }
+  html .text-destructive { color: var(--destructive-text); }
+  html .text-info { color: var(--info-text); }
+  html .text-primary { color: var(--primary-text); }
+}
+
 /* Non-theme tokens only - color palettes live on html[data-theme] in app-themes.css */
 :root {
   /* Tell the engine to render native controls (the <select> popup + <option>
@@ -25,7 +37,7 @@
      background regardless of CSS - the `.dark` block below flips it to dark for
      every dark theme. One declaration fixes every native dropdown at zero cost. */
   color-scheme: light;
-  --radius: 8px;
+  --radius: 6px;
   /* Boundary of a form control (input, textarea, select trigger, combobox).
      `--border` is the hairline/divider role and sits at ~1.3:1 against every
      surface, which is fine for a divider and invisible on a field: the filter
@@ -35,13 +47,11 @@
      schemes. 36% measures ~2.4:1 on dark and ~2.6:1 on light, so it misses WCAG
      1.4.11's 3:1 for a control boundary - a deliberate call for the hairline
      look, with the visible-state burden carried by the focus outline (4.63:1). */
-  --field-border: color-mix(in oklch, var(--foreground) 16%, transparent);
-  /* Filled, hairline fields (the macOS / SQL Studio look): a 1px edge at low
-     contrast over a faint fill, so a form reads as quiet surfaces rather than a
-     stack of outlined pills. The fill carries the "this is a field" signal the
-     2px border used to; translucent so it sits right on any surface (panel,
-     popover, dialog) without a per-surface value. Focus brightens the edge
-     toward the accent and adds a soft halo (see the focus rule below). */
+  --field-border: color-mix(in oklch, var(--foreground) 22%, transparent);
+  /* Filled, hairline fields (the macOS / SQL Studio look): a crisp 1px edge
+     over a faint fill, so a form reads as quiet surfaces rather than a stack of
+     outlined pills. Focus turns the edge to the accent (see the focus rule
+     below). */
   --field-bg: color-mix(in oklch, var(--foreground) 5%, transparent);
   --field-border-width: 1px;
   /* Fields, dropdown triggers and buttons all share ONE corner, and it is the
@@ -60,35 +70,35 @@
      too: without it the first paint (before applySettings runs) resolves every
      `calc(Npx * var(--app-scale))` through the fallback instead. */
   --app-scale: 1;
-  --app-font-size: 16px;
+  --app-font-size: 14px;
   /* UI type scale, in whole pixels. applySettings() recomputes these for the
      active zoom rung and writes them back to the root; these are the 100%
-     fallbacks (16px base) that hold for the first paint before JS runs, and they
+     fallbacks (14px base) that hold for the first paint before JS runs, and they
      must stay in step with `buildTypeScale()` in src/lib/type-scale.js.
      Whole pixels are the point: a fractional font-size makes WebKit rasterise
      glyphs off the pixel grid, which is what made UI text look soft at 100%. */
-  --fs-3xl: 27px;
-  --lh-3xl: 34px;
-  --fs-2xl: 23px;
-  --lh-2xl: 32px;
-  --fs-xl: 21px;
-  --lh-xl: 30px;
-  --fs-lg: 18px;
-  --lh-lg: 27px;
-  --fs-base: 16px;
-  --fs-15: 17px;
-  --fs-sm: 15px;
-  --fs-xs: 14px;
-  --fs-2xs: 13px;
-  --fs-3xs: 11px;
-  --editor-font-size: 16px;
+  --fs-3xl: 24px;
+  --lh-3xl: 30px;
+  --fs-2xl: 20px;
+  --lh-2xl: 28px;
+  --fs-xl: 18px;
+  --lh-xl: 26px;
+  --fs-lg: 16px;
+  --lh-lg: 24px;
+  --fs-base: 14px;
+  --fs-15: 15px;
+  --fs-sm: 13px;
+  --fs-xs: 12px;
+  --fs-2xs: 11px;
+  --fs-3xs: 10px;
+  --editor-font-size: 13px;
   /* 1.5 ratio - matches VS Code / Cursor's default editor line height. */
-  --editor-line-height: 24px;
-  /* Dedicated code font for the code editors, kept independent of the app's UI /
-     data-grid mono (`--font-mono`) - same separation VS Code makes between its
-     "editor font" and everything else. JetBrains Mono is a true code typeface:
-     heavier, even rhythm, designed ligatures. */
-  --editor-font-family: "JetBrains Mono Variable", "Geist Mono Variable", ui-monospace, monospace;
+  --editor-line-height: 20px;
+  /* No --editor-font-family here: the SQL editor and the terminal read
+     `var(--editor-font-family, var(--font-mono))`, so they follow the font
+     picked in Settings like the data grid does. Separate fonts sets it when the
+     editor gets a face of its own. (It used to pin JetBrains Mono, so picking
+     Source Code Pro or Fira Code left the editor and terminal in another face.) */
 
   /* ── Elevation system ──────────────────────────────────────────────────────
      Layered shadows for raised surfaces (menus, popovers, dialogs, cards).
@@ -279,23 +289,46 @@ html[data-icon-style="bold"]  svg.lucide { stroke-width: 2.5px; }
 .field-surface:not([aria-invalid="true"]):not(.no-focus-ring):focus-visible,
 .cell-quiet:focus-visible,
 [data-slot="select-trigger"].field-surface:not([aria-invalid="true"]):focus-visible {
-  /* The border is deliberately NOT touched here: a field's edge looks identical
-     whether it has focus or not. The indicator is an outline just outside that
-     edge - no shadow, no ring stacked on the border, no layout shift, and it
-     follows the corner radius. --ring measures 4.63:1 against --background. */
-  /* Filled-hairline focus: the edge takes the accent and a soft 3px halo sits
-     outside it. A box-shadow follows the radius and never shifts layout. */
-  /* A crisp 1px accent edge and nothing else, the way native search fields
-     show focus: no halo outside the field, no layout shift. */
+  /* A firm 2px accent edge (the border plus a 1px inner ring) and a faint
+     glow: the 1px edge alone was hard to find on a busy screen. No layout
+     shift. --ring measures 4.63:1 against --background. */
   outline: none;
   border-color: var(--ring);
-  box-shadow: none;
+  box-shadow: var(--field-focus-ring);
+  transition: none;
 }
 /* Bare text fields wear the same frame (the rule below), so the same focus. */
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]):not([type="submit"]):not([type="button"]):not(.no-focus-ring):not(.no-field-frame):focus-visible,
 textarea:not(.no-focus-ring):not(.no-field-frame):focus-visible {
   outline: none;
   border-color: var(--ring);
+  box-shadow: var(--field-focus-ring);
+  transition: none;
+}
+/* The focused field's edge. On a Retina Mac the 1px line is two device pixels
+   with smooth corners. On a 1x screen, which most Linux and Windows monitors
+   are, it is one hard pixel: Mono's light grey ring (#b7b7b7 on #050505) read
+   as a white outline with fuzzy corners. There it is blended toward the
+   resting border, which keeps it about 5:1 on Mono and above 3:1 on light
+   themes. */
+:root {
+  --field-focus-edge: var(--ring);
+  /* The focused field's ring: 1px inside the border makes the edge 2px, and a
+     soft 3px glow outside sets it off the page. */
+  --field-focus-ring: inset 0 0 0 1px var(--ring), 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+}
+@media (max-resolution: 1.5dppx) {
+  :root { --field-focus-edge: color-mix(in oklab, var(--ring) 65%, var(--field-border)); }
+}
+
+/* A filter's match inside a sidebar name (tables, views, objects, the tree).
+   Weight and full-strength text, no fill: `bg-primary/25` was a tinted chip on
+   colour themes but a flat grey block on the neutral ones (Mono's primary is
+   near-white), the full line tall and darker than the selected row behind it. */
+mark.search-hit {
+  background: none;
+  color: var(--foreground);
+  font-weight: 600;
 }
 
 /* The search row at the top of a dropdown: borderless, with the hairline under
@@ -348,7 +381,9 @@ textarea:not(.no-focus-ring):not(.no-field-frame) {
    Select triggers are `<button data-slot="select-trigger">`, so they need
    naming explicitly - the bare-input rule never reached them, which is how the
    nullable column ended up the only one still wearing a full pill. */
-.cell-fields :is(input, textarea, [data-slot="select-trigger"]) {
+/* FieldSelect's trigger (a SearchableMenu button since #224) carries
+   `.field-surface` but no `data-slot`, so it is named here too. */
+.cell-fields :is(input, textarea, [data-slot="select-trigger"], .field-surface) {
   /* `!important` because the frame rule above cannot be out-specified by a
      container class. Its seven `:not([type=...])` guards each count as an
      attribute selector, so it lands at (0,9,1) while `.cell-fields input` is
@@ -380,25 +415,28 @@ textarea:not(.no-focus-ring):not(.no-field-frame) {
 /* The controls inside have already given up their own frame; they must not draw
    a focus outline on top of the cell's highlight either. Two indicators for one
    focus is what the field frame was doing before. */
-.cell-fields td:focus-within :is(input, textarea, [data-slot="select-trigger"]) {
+.cell-fields td:focus-within :is(input, textarea, [data-slot="select-trigger"], .field-surface) {
   outline: none !important;
   box-shadow: none !important;
 }
 
 /* An editing cell is frameless, for the same reason `.cell-fields` above is: the
-   cell IS the field. The overlay around it already draws the edit's only frame
-   (`ring-2 ring-inset ring-primary` in DataTable), which is what marks an edit on
-   a canvas with no DOM to highlight, and a 2px field border at the 12px field
-   radius inside that square 2px ring drew a second, rounder box a couple of
-   pixels in from the first - worst on the timestamp editor, where the border
-   traced only the text input and left the calendar button outside it. One ring,
-   flush with the cell, and the value sits where the canvas drew it. */
+   cell IS the field. The overlay around it draws the edit's crisp outline, and
+   inner inputs keep zero UA margin/vertical padding so the glyphs sit pixel-for-
+   pixel on top of the canvas text they replace. */
 [data-cell-editor] :is(input, textarea, select, button, [data-slot="select-trigger"]) {
   outline: none !important;
   box-shadow: none !important;
   border: 0 !important;
   border-radius: 0 !important;
   background: transparent !important;
+}
+[data-cell-editor] input {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin: 0 !important;
+  appearance: none;
+  -webkit-appearance: none;
 }
 /* Fields that sit inside a container which already carries the frame (command
    palette, dropdown filters, the AI composer card) opt out. The outline follows
@@ -412,11 +450,10 @@ textarea.no-focus-ring:focus-visible {
   outline: none;
 }
 
-/* Control radius is the same on every OS - a button that reads as "ours" on macOS
-   has to read the same on Windows and Linux. Only the WINDOW radius still follows
-   the platform, because that corner is drawn against the OS compositor and a
-   mismatch there shows as a seam against the desktop, not as a style choice. */
-:root { --radius: 10px; --window-radius: 10px; } /* macOS Big Sur+ system radius */
+/* Control radius is the same on every OS - tight native desktop corners (6px
+   controls, 4px compact, 8px containers/menus). Only the WINDOW radius follows
+   the platform compositor. */
+:root { --radius: 6px; --window-radius: 10px; } /* macOS Big Sur+ system radius */
 html[data-os="windows"] { --window-radius: 8px; } /* Windows 11 */
 html[data-os="linux"]   { --window-radius: 8px; }
 
@@ -436,6 +473,11 @@ html[data-os="linux"]   { --window-radius: 8px; }
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 2px);
+  /* Menus (dropdown, context, select, searchable): the panel and its rows.
+     The rows sit in the panel's p-1, so their radius is the panel's minus that
+     padding and the two corners stay concentric at any --radius and zoom. */
+  --radius-menu: calc(var(--radius) + 0.25rem);
+  --radius-menu-item: max(2px, calc(var(--radius-menu) - 0.25rem));
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -524,44 +566,32 @@ html[data-os="linux"]   { --window-radius: 8px; }
     /* Opaque background: the window uses native OS decorations (rectangular,
        no transparency), so nothing shows through behind the content. */
     background: var(--background);
-    /* Grayscale antialiasing on every platform. On macOS the default subpixel
-       ('auto') renders UI text noticeably heavier; 'antialiased' gives the
-       crisp, lighter weight the design system targets and keeps rendering
-       identical to the Windows/Linux overrides below. */
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    /* optimizeLegibility: proper kerning + shaping so UI text stays smooth and
-       crisp at every zoom level (optimizeSpeed skips shaping and looks rough,
-       especially scaled down). The perf-sensitive data grid opts back into
-       optimizeSpeed via a scoped rule (.studio-data-table) so large grids don't
-       pay the shaping cost on every cell. */
-    text-rendering: optimizeLegibility;
+    /* Native OS text rendering by default (ClearType on Windows, macOS
+       default smoothing, desktop fontconfig on Linux). Users who prefer thin
+       grayscale strokes can pick Grayscale in Settings -> Appearance. */
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
+    /* auto: lets WebKit/Blink use the fast ASCII text path while font-kerning
+       and font-feature-settings below still apply kerning cleanly. */
+    text-rendering: auto;
     /* font-synthesis and text-size-adjust omitted: font-synthesis:none can trigger
        a WebKit font assertion on Linux startup; text-size-adjust is a no-op on desktop. */
   }
 
-  /* Windows renders the bundled variable fonts noticeably lighter than
-     macOS/Linux due to DirectWrite's grayscale AA. Bump weight slightly so
-     strokes look consistent. The system face (Segoe UI, the Windows default)
-     is drawn at its own weight: it is hinted for ClearType, and 430 made it
-     heavier than every other window on screen. */
-  html[data-os="windows"]:not([data-font="apple"]) {
-    font-weight: 430;
-  }
-
-  /* Linux/WebKitGTK: subpixel rendering is unavailable on Wayland (the compositor
-     can rotate/scale windows, so subpixel direction is unknown). Without it, Geist
-     Variable at weight 400 produces ~1px strokes that disappear on dark backgrounds.
-     'antialiased' forces consistent grayscale AA regardless of the user's fontconfig
-     setup; bumping weight to 450 restores stroke visibility lost without subpixels. */
-  html[data-os="linux"] {
+  /* Appearance > Font smoothing > Grayscale: opt-in thinner grayscale AA. */
+  html[data-smoothing='grayscale'] {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-  /* The bump is for the bundled faces only. The System preset is the desktop's
-     own font (Cantarell, Noto Sans, Ubuntu), already tuned for its renderer,
-     and at 450 it read heavier than every other window. */
-  html[data-os="linux"]:not([data-font="apple"]) {
+
+  /* Bundled variable fonts under grayscale AA render slightly thin on Windows
+     and Linux. System fonts (SF Pro, Segoe UI, desktop sans) and native OS
+     smoothing already render at their designed weight, so never synthesize
+     weights on them. */
+  html[data-os="windows"][data-smoothing="grayscale"]:not([data-font="apple"]):not([data-font="custom"]) {
+    font-weight: 430;
+  }
+  html[data-os="linux"][data-smoothing="grayscale"]:not([data-font="apple"]):not([data-font="custom"]) {
     font-weight: 450;
   }
   /* Small UI text: let the face's own kerning and contextual forms apply on
@@ -644,9 +674,11 @@ html[data-os="linux"]   { --window-radius: 8px; }
 
   /* Lock cursor globally while drag is active so it never flickers mid-drag */
   body.is-resizing-x,
-  body.is-resizing-x * { cursor: col-resize !important; }
+  body.is-resizing-x * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
   body.is-resizing-y,
-  body.is-resizing-y * { cursor: row-resize !important; }
+  body.is-resizing-y * { cursor: row-resize !important; user-select: none !important; -webkit-user-select: none !important; }
+  /* Skip xterm hit-testing while dragging any panel resize handle */
+  html[data-resizing] .xterm { pointer-events: none !important; }
 
   /* An open modal dialog locks `pointer-events: none` on <body> (bits-ui), and
      only the dialog's own content/overlay opt back in. Dialogs that inset
@@ -697,8 +729,11 @@ html[data-os="linux"]   { --window-radius: 8px; }
      Inset by 2px: the row sits flush against the scroller's edge, and an
      outward ring would be clipped there. */
   [data-kbd-nav] [data-roving]:focus {
-    outline: 2px solid var(--ring);
-    outline-offset: -2px;
+    /* The same 1px edge a focused field wears (--field-focus-edge), so the
+       search box and the row the arrows land on read as one focus style. A
+       2px full-strength ring was twice as heavy as the field above it. */
+    outline: 1px solid var(--field-focus-edge);
+    outline-offset: -1px;
   }
 
   /* Portaled overlays - these render outside #app so must explicitly inherit
@@ -716,7 +751,7 @@ html[data-os="linux"]   { --window-radius: 8px; }
     font-optical-sizing: auto;
   }
 
-  html[data-os='windows'] :is(
+  html[data-os='windows'][data-smoothing='grayscale']:not([data-font='apple']):not([data-font='custom']) :is(
     [data-slot='context-menu-content'],
     [data-slot='dropdown-menu-content'],
     [data-slot='select-content'],
@@ -729,7 +764,7 @@ html[data-os="linux"]   { --window-radius: 8px; }
     font-weight: 430;
   }
 
-  html[data-os='linux'] :is(
+  html[data-os='linux'][data-smoothing='grayscale']:not([data-font='apple']):not([data-font='custom']) :is(
     [data-slot='context-menu-content'],
     [data-slot='dropdown-menu-content'],
     [data-slot='select-content'],
@@ -740,12 +775,23 @@ html[data-os="linux"]   { --window-radius: 8px; }
     [role='listbox']
   ) {
     font-weight: 450;
-    -webkit-font-smoothing: antialiased;
   }
 
-  /* Appearance > Font smoothing > System: the OS's own text rendering instead
-     of the thin grayscale the app uses everywhere else (on a Mac, the heavier
-     default macOS smoothing). After every rule above that forces grayscale. */
+  html[data-smoothing='grayscale'] :is(
+    [data-slot='context-menu-content'],
+    [data-slot='dropdown-menu-content'],
+    [data-slot='select-content'],
+    [data-slot='dialog-content'],
+    [data-slot='popover-content'],
+    [role='dialog'],
+    [role='menu'],
+    [role='listbox']
+  ) {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Appearance > Font smoothing > System: explicit OS default text rendering. */
   html[data-smoothing='system'],
   html[data-smoothing='system'] :is(
     [data-slot='context-menu-content'],
@@ -832,7 +878,7 @@ html[data-os="linux"]   { --window-radius: 8px; }
     font-size: var(--fs-2xs);  /* text-ui-2xs - crisper than a fixed 10px */
     font-weight: 500;
     line-height: 1;
-    color: color-mix(in oklch, var(--muted-foreground) 85%, var(--foreground));
+    color: color-mix(in oklab, var(--muted-foreground) 85%, var(--foreground));
     background: color-mix(in oklch, var(--muted) 45%, transparent);
     border: 1px solid color-mix(in oklch, var(--border) 75%, transparent);
     border-radius: 6px;
@@ -866,7 +912,7 @@ html[data-os="linux"]   { --window-radius: 8px; }
      every row turned a list into a wall of little boxes competing with the
      labels. Keycaps stay where a key is the subject: legends, dialogs, hints. */
   :is([data-slot="command-item"], [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"],
-      [data-slot="context-menu-item"], [role="menuitem"], [role="option"]) kbd {
+      [data-slot="context-menu-item"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]) kbd {
     min-width: 0;
     height: auto;
     padding: 0;
@@ -887,7 +933,7 @@ html[data-os="linux"]   { --window-radius: 8px; }
     color: var(--muted-foreground);
   }
   :is([data-slot="command-item"], [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"],
-      [data-slot="context-menu-item"], [role="menuitem"], [role="option"]) span:has(> kbd) {
+      [data-slot="context-menu-item"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]) span:has(> kbd) {
     gap: 1px;
   }
 
@@ -1114,7 +1160,7 @@ html[data-os="linux"]   { --window-radius: 8px; }
 
   /* Skeleton placeholders (shadcn-style pulse) */
   .skeleton {
-    background-color: color-mix(in oklch, var(--muted-foreground) 14%, var(--muted));
+    background-color: color-mix(in oklab, var(--muted-foreground) 14%, var(--muted));
     animation: skeleton-pulse 1.6s ease-in-out infinite;
   }
 
@@ -1132,7 +1178,7 @@ html[data-os="linux"]   { --window-radius: 8px; }
   .shimmer {
     position: relative;
     overflow: hidden;
-    background-color: color-mix(in oklch, var(--muted-foreground) 14%, var(--muted));
+    background-color: color-mix(in oklab, var(--muted-foreground) 14%, var(--muted));
     animation: skeleton-pulse 1.6s ease-in-out infinite;
   }
 
@@ -1388,20 +1434,20 @@ html[data-motion="reduced"] .animate-spin {
   .search-box {
     height: 2rem;
     border-radius: var(--radius-lg);
-    border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-    background-color: color-mix(in oklab, var(--muted) 30%, transparent);
+    border: 1px solid var(--field-border);
+    background-color: color-mix(in oklab, var(--muted) 32%, transparent);
     color: var(--foreground);
     outline: none;
-    transition: border-color 150ms ease-out, background-color 150ms ease-out, box-shadow 150ms ease-out;
+    transition: border-color 120ms ease-out, background-color 120ms ease-out, box-shadow 120ms ease-out;
   }
   .search-box::placeholder { color: var(--muted-foreground); }
-  .search-box:hover:not(:disabled):not(:focus) { border-color: color-mix(in oklab, var(--foreground) 20%, transparent); }
-  /* Focus is one crisp accent edge, hovered or not: no halo outside it. A
-     halo beside a hover-gray border read as two outlines. */
+  .search-box:hover:not(:disabled):not(:focus) { border-color: color-mix(in oklch, var(--foreground) 32%, transparent); }
+  /* Focus is one crisp accent edge, hovered or not: no halo outside it. */
   .search-box:focus {
     border-color: var(--ring);
     background-color: color-mix(in oklab, var(--muted) 45%, transparent);
-    box-shadow: none;
+    box-shadow: var(--field-focus-ring);
+    transition: none;
   }
   .search-box:disabled { cursor: not-allowed; opacity: 0.4; }
   .search-box::-webkit-search-cancel-button { display: none; }
@@ -1409,15 +1455,17 @@ html[data-motion="reduced"] .animate-spin {
      row): the wrapper carries the outline and lights up while the input has focus. */
   .search-shell {
     border-radius: var(--radius-lg);
-    border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
-    background-color: color-mix(in oklab, var(--muted) 30%, transparent);
+    border: 1px solid var(--field-border);
+    background-color: color-mix(in oklab, var(--muted) 32%, transparent);
     color: var(--foreground);
-    transition: border-color 150ms ease-out, background-color 150ms ease-out, box-shadow 150ms ease-out;
+    transition: border-color 120ms ease-out, background-color 120ms ease-out, box-shadow 120ms ease-out;
   }
-  .search-shell:hover:not(:focus-within) { border-color: color-mix(in oklab, var(--foreground) 20%, transparent); }
+  .search-shell:hover:not(:focus-within) { border-color: color-mix(in oklch, var(--foreground) 32%, transparent); }
   .search-shell:focus-within {
     border-color: var(--ring);
     background-color: color-mix(in oklab, var(--muted) 45%, transparent);
+    box-shadow: var(--field-focus-ring);
+    transition: none;
   }
   .search-shell input { background: transparent; color: inherit; }
   .search-shell input::placeholder { color: var(--muted-foreground); }
@@ -1521,35 +1569,59 @@ label,
 /* A full-window viewer (diagram, fullscreen chart) covers the title bar, and on
    macOS the OS still draws the traffic lights over its top-left corner. Its
    header takes the title bar's place: the same 38px row, the lights' room on
-   the left (they end at ~66px), and it drags the window like the bar it hides. */
+   the left (they end at ~68px), and it drags the window like the bar it hides. */
 html[data-os='macos'] .window-overlay-head {
-  min-height: 52px;
-  padding-left: 92px;
+  min-height: 38px;
+  padding-left: 78px;
+}
+
+/* ── Inactive window dimming ─────────────────────────────────────────────────
+   Native desktop windows subtly recede their title bar, tab strip, and status
+   bar when unfocused so you can tell at a glance which window owns keyboard
+   input. Content stays at full contrast for reading side-by-side. */
+html[data-window-focused='false'] [data-studio-region='titlebar'] > *,
+html[data-window-focused='false'] [data-studio-region='statusbar'] > *,
+html[data-window-focused='false'] [role='tablist'] > * {
+  opacity: 0.65;
 }
 
 /* ── Icon scale (T3-sized) ───────────────────────────────────────────────────
-   Every icon one step up: 12→14, 14→16, 16→18px. Icons read as the controls
+   Every icon one step up: 12→14, 14→17, 16→19px. Icons read as the controls
    rather than as specks beside the text. One rule, so every icon in the app
    moves together; rem, so it follows the zoom. Unlayered so it wins over the
    `size-*` utilities on the icons themselves. */
-svg.size-3 { width: calc(14px * var(--app-scale, 1)); height: calc(14px * var(--app-scale, 1)); }
-svg.size-3\.5 { width: calc(17px * var(--app-scale, 1)); height: calc(17px * var(--app-scale, 1)); }
-svg.size-4 { width: calc(19px * var(--app-scale, 1)); height: calc(19px * var(--app-scale, 1)); }
+/* `.icon-box` is a wrapper that stacks icons with `absolute inset-0` (the
+   sidebar's table/select icons). It must be the icon's size, or the icon
+   overflowed its 14px box down and to the right and sat below the row's text. */
+:is(svg, .icon-box).size-3 { width: calc(14px * var(--app-scale, 1)); height: calc(14px * var(--app-scale, 1)); }
+:is(svg, .icon-box).size-3\.5 { width: calc(17px * var(--app-scale, 1)); height: calc(17px * var(--app-scale, 1)); }
+:is(svg, .icon-box).size-4 { width: calc(19px * var(--app-scale, 1)); height: calc(19px * var(--app-scale, 1)); }
+
+/* ── Linux frameless window edge ─────────────────────────────────────────────
+   Without OS decorations, a dark window blends into dark windows behind it on
+   Linux compositors that don't draw CSD borders. A crisp 1px inner hairline
+   restores the physical window edge while windowed. */
+html[data-os='linux']:not([data-maximized='true']):not([data-fullscreen='true']) #app {
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 14%, transparent);
+}
 
 /* The sidebar's tab row, moved into the macOS title bar: it fills the bar's
    height and the slot's width, with no padding of its own. */
 .titlebar-tabs { height: 100% !important; flex: 1 1 0%; min-width: 0; padding: 0 calc(8px * var(--app-scale, 1)) 0 calc(4px * var(--app-scale, 1)) !important; }
 
-/* The tab strip living in the title row: fills it, no surface of its own. */
-.titlebar-tabstrip > header[role="tablist"] { flex: 1 1 0%; min-width: 0; height: 100%; background: transparent; padding-left: 0.5rem; }
+/* The tab strip living in the title row: fills it, no surface or bottom border of its own. */
+.titlebar-tabstrip > header[role="tablist"] { flex: 1 1 0%; min-width: 0; height: 100%; background: transparent; border-bottom: 0; padding-left: 0.5rem; }
 
 /* The new-tab hero reads in the system face, as T3 and native Mac apps do,
    whatever the app font: a mono headline made it read like a terminal. */
 .welcome-hero, .welcome-hero :where(h1, h2, p, span, div, button, a, label) { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+/* Linux has no system face of its own (it came out as DejaVu or Liberation):
+   the app font there. */
+html[data-os="linux"] .welcome-hero, html[data-os="linux"] .welcome-hero :where(h1, h2, p, span, div, button, a, label) { font-family: var(--font-sans); }
 
 /* Structure grid: dropdown arrows only on the row you are on, not on every
    cell of every row - the value is the content, the arrow is the affordance. */
-.cell-fields tbody tr:not(:hover):not(:focus-within) [data-slot="select-trigger"] > svg { opacity: 0; }
+.cell-fields tbody tr:not(:hover):not(:focus-within) :is([data-slot="select-trigger"], .field-surface) > svg { opacity: 0; }
 .cell-fields tbody tr:not(:hover):not(:focus-within) [data-slot="dropdown-menu-trigger"] > svg:last-child { opacity: 0; }
 
 /* Terminal scrollbar. xterm 6 draws its own (VS Code's scrollable element), so
@@ -1640,20 +1712,12 @@ pre code,
   --chip: var(--foreground);
   display: inline-flex;
   align-items: center;
-  border-radius: 0.3125rem;
+  border-radius: var(--radius-sm);
   line-height: 1;
   letter-spacing: 0.01em;
-  color: color-mix(in oklch, var(--chip) 92%, var(--foreground));
-  background: linear-gradient(
-    to bottom,
-    color-mix(in oklch, var(--foreground) 11%, var(--background)),
-    color-mix(in oklch, var(--foreground) 4%, var(--background))
-  );
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklch, var(--foreground) 26%, transparent),
-    inset 0 1px 0 color-mix(in oklch, white 20%, transparent),
-    inset 0 -1px 0 rgb(0 0 0 / 0.22),
-    0 1px 2px rgb(0 0 0 / 0.3);
+  color: color-mix(in oklab, var(--chip) 90%, var(--foreground));
+  background: color-mix(in oklab, var(--foreground) 7%, var(--background));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent);
 }
 .chip-gloss.chip-warning { --chip: var(--warning); }
 /* ── Glossy key ──────────────────────────────────────────────────────────────
@@ -1664,21 +1728,12 @@ pre code,
 .key-gloss {
   --key-dot: var(--success);
   position: relative;
-  isolation: isolate;
-  overflow: hidden;
   display: inline-flex;
   align-items: center;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   color: var(--foreground);
-  background: linear-gradient(
-    to bottom,
-    color-mix(in oklch, var(--foreground) 13%, var(--background)),
-    color-mix(in oklch, var(--foreground) 5%, var(--background))
-  );
-  box-shadow:
-    inset 0 1px 0 color-mix(in oklch, white 16%, transparent),
-    inset 0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent),
-    0 1px 2px rgb(0 0 0 / 0.22);
+  background: color-mix(in oklab, var(--foreground) 6%, var(--background));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 14%, transparent);
 }
 .key-gloss::before,
 .key-gloss::after {
@@ -1708,81 +1763,51 @@ pre code,
   box-shadow: 0 0 6px color-mix(in oklch, var(--key-dot) 70%, transparent);
 }
 .chip-gloss.chip-muted { --chip: var(--muted-foreground); }
-/* ── Keycap button ────────────────────────────────────────────────────────────
-   The Pro chip's dark key, at button size: the same lifted fill, hairline
-   ring, sheen on top and shade at the foot. A press sinks the cap 1px and
-   flattens its drop, the way a key goes down. Built from --foreground and
-   --background, so it reads as a key in every theme. */
+/* ── Native control button ───────────────────────────────────────────────────
+   Clean hairline button surface with instant native press tint (no bounce). */
 .keycap-btn {
   color: var(--foreground);
-  background: linear-gradient(
-    to bottom,
-    color-mix(in oklch, var(--foreground) 14%, var(--background)),
-    color-mix(in oklch, var(--foreground) 6%, var(--background))
-  );
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklch, var(--foreground) 22%, transparent),
-    inset 0 1px 0 color-mix(in oklch, white 18%, transparent),
-    inset 0 -2px 0 rgb(0 0 0 / 0.22),
-    0 1px 2px rgb(0 0 0 / 0.3);
-  transition: transform 100ms cubic-bezier(0.165, 0.84, 0.44, 1), box-shadow 100ms cubic-bezier(0.165, 0.84, 0.44, 1), background 150ms ease-out;
+  background: color-mix(in oklab, var(--foreground) 7%, var(--background));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent);
 }
 @media (hover: hover) and (pointer: fine) {
   .keycap-btn:not(:disabled):hover {
-    background: linear-gradient(
-      to bottom,
-      color-mix(in oklch, var(--foreground) 18%, var(--background)),
-      color-mix(in oklch, var(--foreground) 9%, var(--background))
-    );
+    background: color-mix(in oklab, var(--foreground) 11%, var(--background));
   }
 }
 .keycap-btn:not(:disabled):active {
-  transform: translateY(1px);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklch, var(--foreground) 22%, transparent),
-    inset 0 1px 0 color-mix(in oklch, white 10%, transparent),
-    inset 0 -1px 0 rgb(0 0 0 / 0.18);
+  background: color-mix(in oklab, var(--foreground) 15%, var(--background));
 }
 .keycap-btn:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 .keycap-btn:disabled { color: var(--muted-foreground); opacity: 0.6; }
-/* Light themes: a white key on a pale page, with a lighter shade at its foot. */
 html:not(.dark) .keycap-btn {
-  background: linear-gradient(to bottom, var(--background), color-mix(in oklch, var(--foreground) 5%, var(--background)));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent),
-    inset 0 -2px 0 rgb(0 0 0 / 0.06),
-    0 1px 2px rgb(0 0 0 / 0.08);
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent);
 }
 @media (hover: hover) and (pointer: fine) {
   html:not(.dark) .keycap-btn:not(:disabled):hover {
-    background: linear-gradient(to bottom, var(--background), color-mix(in oklch, var(--foreground) 8%, var(--background)));
+    background: color-mix(in oklab, var(--foreground) 4%, var(--background));
   }
 }
 html:not(.dark) .keycap-btn:not(:disabled):active {
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent), inset 0 1px 1px rgb(0 0 0 / 0.06);
+  background: color-mix(in oklab, var(--foreground) 8%, var(--background));
 }
-html:not(.dark) .key-well { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.06), inset 0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent); }
-html:not(.dark) .key-well:focus-within { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.06), 0 0 0 2px var(--ring); }
-@media (prefers-reduced-motion: reduce) {
-  .keycap-btn { transition: background 150ms ease-out; }
-  .keycap-btn:not(:disabled):active { transform: none; }
-}
-/* A field drawn as a well: a step darker than its surface, no border, a
-   faint inner shade. Focus deepens it and adds the ring. */
+html:not(.dark) .key-well { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 14%, transparent); }
+html:not(.dark) .key-well:focus-within { box-shadow: inset 0 0 0 1px var(--ring); }
+/* A field drawn as a well: a step darker than its surface, hairline edge. */
 .key-well {
-  background: color-mix(in oklch, var(--foreground) 4%, var(--background));
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.25), inset 0 0 0 1px color-mix(in oklch, var(--foreground) 8%, transparent);
-  transition: box-shadow 150ms ease-out, background 150ms ease-out;
+  background: color-mix(in oklab, var(--foreground) 4%, var(--background));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 12%, transparent);
 }
 .key-well:focus-within {
-  background: color-mix(in oklch, var(--foreground) 2%, var(--background));
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.25), 0 0 0 2px var(--ring);
+  background: color-mix(in oklab, var(--foreground) 2%, var(--background));
+  box-shadow: inset 0 0 0 1px var(--ring);
 }
 .key-well[data-invalid] {
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.25), inset 0 0 0 1px var(--destructive);
+  box-shadow: inset 0 0 0 1px var(--destructive);
 }
 .chip-gloss.chip-primary { --chip: var(--primary); }
 .mark-grain::after {
@@ -1846,82 +1871,24 @@ html:not(.dark) .key-well:focus-within { box-shadow: inset 0 1px 2px rgb(0 0 0 /
   .ai-gen-sweep, .ai-gen-bar, .ai-gen-node, .ai-gen-line, .ai-gen-dots i { animation: none; }
 }
 
-/* Press feedback, app-wide: compact controls only. Icon buttons (sized
-   with a size-* utility), the shared Button and menu, popover and select
-   triggers shrink to 0.97 while held, so a click always answers.
-
-   Only real <button>s, and never a wide one. A right-click menu's trigger
-   wraps a whole area (the sidebar, the tab bar, the data grid), and full-width
-   rows, headers and size-full hit areas are buttons too; shrinking those made
-   the panel jump on every click. A component's own active:scale-* (a utility)
-   still wins over this base rule. */
-@layer base {
-  :where(
-      button[class*="size-"],
-      button[data-slot="button"],
-      a[data-slot="button"],
-      button[data-slot="dropdown-menu-trigger"],
-      button[data-slot="popover-trigger"],
-      button[data-slot="select-trigger"],
-      button[data-slot="dialog-trigger"]
-    ):not(
-      :disabled,
-      [aria-disabled="true"],
-      [data-no-press],
-      [class*="size-full"],
-      [class*="w-full"],
-      [class*="flex-1"],
-      [class*="inset-0"]
-    ) {
-    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
-    transition-duration: 120ms;
-    transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
-  }
-  :where(
-      button[class*="size-"],
-      button[data-slot="button"],
-      a[data-slot="button"],
-      button[data-slot="dialog-trigger"]
-    ):not(
-      :disabled,
-      [aria-disabled="true"],
-      [data-no-press],
-      /* Menu, popover and select triggers: bits-ui opens them on pointerdown
-         and anchors to the button's box at that moment, scaled to 97%, so the
-         popup moved down a pixel when the button sprang back. */
-      [aria-haspopup],
-      [class*="size-full"],
-      [class*="w-full"],
-      [class*="flex-1"],
-      [class*="inset-0"]
-    ):active {
-    scale: 0.97;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    :where(button, a[data-slot="button"]):active {
-      scale: none;
-    }
-  }
-}
-
-/* Popup triggers never take a press scale, from any class. bits-ui opens a
-   menu, popover or select on pointerdown and anchors it to the trigger's box
-   at that instant; scaled to 97% the popup was placed against a smaller box
-   and moved a pixel when the button sprang back. Unlayered and !important so
-   it wins over every `active:scale-*` utility on a trigger. */
-[aria-haspopup]:active {
+/* ── Native press feedback (no web button squash) ────────────────────────────
+   Desktop controls respond to clicks by snapping their tint/background, never
+   by shrinking or bouncing. Neutralise any stray `active:scale-*` utility on
+   buttons/controls unlayered so clicks always feel immediate and solid. */
+:is(button, a[data-slot="button"], [role="button"]):active {
   scale: none !important;
 }
 
 /* Linux (WebKitGTK) can draw a scroll area's scrollbar on its own layer, above
    everything, so the sidebar's bar showed through Settings and other dialogs.
-   While a dialog is open, the scrollbars behind it are hidden; the dialog's
-   own keep working. */
-html[data-os="linux"]:has([role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"])
+   Driven by `html[data-dialog-open]` (set while a DialogContent is drawn)
+   instead of a root `:has()` selector, which made WebKitGTK invalidate styles
+   across the entire DOM on every unrelated mutation. */
+html[data-os="linux"][data-dialog-open]
   :is(.app-scroll, .overflow-auto, .overflow-y-auto, .overflow-x-auto):not(:is([role="dialog"], [role="alertdialog"]) *) {
   scrollbar-width: none;
 }
-html[data-os="linux"]:has([role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"])
+html[data-os="linux"][data-dialog-open]
   :is(.app-scroll, .overflow-auto, .overflow-y-auto, .overflow-x-auto):not(:is([role="dialog"], [role="alertdialog"]) *)::-webkit-scrollbar {
   display: none;
 }
@@ -1974,4 +1941,157 @@ html[data-os="linux"]:has([role="dialog"][data-state="open"], [role="alertdialog
    scroll once the dialog reaches its max height. */
 [data-slot="dialog-content"] > .flex-1 {
   flex-basis: auto;
+}
+
+/* ── Inset content panel (Settings → Appearance) ─────────────────────────────
+   The Linear layout: title bar, sidebar and status bar share one canvas (the
+   sidebar colour) and the page sits in a rounded panel inset from it, so the
+   panel's own edge separates it and no hairline runs between regions. Every
+   colour is a theme token: the panel is --panel, the canvas --sidebar, which
+   every theme already draws as a distinct step. Off (flat), nothing here
+   applies. */
+html[data-layout="inset"] [data-studio-body],
+html[data-layout="inset"] [data-studio-region="titlebar"],
+html[data-layout="inset"] [data-studio-region="statusbar"] {
+  background-color: var(--sidebar);
+}
+html[data-layout="inset"] [data-studio-region="titlebar"] { border-bottom-color: transparent; }
+html[data-layout="inset"] [data-studio-region="statusbar"] { border-top-color: transparent; }
+html[data-layout="inset"] [data-studio-region="sidebar"] aside { border-color: transparent; }
+html[data-layout="inset"] [data-studio-panel] {
+  margin-right: 0.5rem;
+  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  border-radius: calc(var(--radius) + 4px);
+  background-color: var(--panel);
+}
+/* No sidebar beside it (hidden, or in AI mode): the panel keeps a gutter on
+   its left as well. The dock is hidden with an inline `display: none`
+   (Svelte writes it with the space; both spellings are matched). */
+html[data-layout="inset"] [data-studio-body] > [style*="display: none"] + * > [data-studio-panel],
+html[data-layout="inset"] [data-studio-body] > [style*="display:none"] + * > [data-studio-panel],
+html[data-layout="inset"] [data-studio-body] > :first-child:not(:has([data-studio-region="sidebar"])) > [data-studio-panel] {
+  margin-left: 0.5rem;
+}
+/* No status bar under it: a gutter below too. */
+html[data-layout="inset"] :not(:has(> [data-studio-region="statusbar"])) > [data-studio-panel] {
+  margin-bottom: 0.5rem;
+}
+/* Nothing above it in its column (the title bar spans the window, or AI mode
+   hides the macOS title row): a gutter above as well. On macOS the title row
+   sits in the same column, right above the panel, and is the gap itself. */
+html[data-layout="inset"] [data-studio-panel]:first-child {
+  margin-top: 0.5rem;
+}
+
+/* ── Surfaces arriving (Settings → Appearance → Animate panels) ──────────────
+   Hover and press colours still snap (see "Native feel"). What moves is a
+   surface arriving: a menu grows from the edge of what opened it, a dialog
+   settles in, a pressed button gives a little, a check pops in. Short (120 to
+   160ms), ease-out, transform and opacity only, so the compositor does it.
+   Gated on the panel-motion switch: on by default where WebKit composites on
+   the GPU (macOS, Windows), off on Linux's software renderer, where a scaling
+   surface repainted its shadow every frame. Reduced motion zeroes all of it
+   (the blocks above). Submenus stay fade-only: they open under a pointer
+   already moving toward them. */
+@keyframes stroke-surface-in {
+  from { opacity: 0; transform: scale(0.97); }
+}
+@keyframes stroke-dialog-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+@keyframes stroke-check-in {
+  from { opacity: 0; transform: scale(0.6); }
+}
+html:not([data-panel-motion="off"]) :is(
+  [data-slot="dropdown-menu-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="popover-content"],
+  [data-slot="select-content"]
+)[data-state="open"] {
+  transform-origin: var(--bits-floating-transform-origin, top center);
+  animation: stroke-surface-in 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+/* Floating cards that are not menu primitives (the connection hover card, the
+   table peek) opt in with data-surface-in; data-surface-origin says which
+   edge they grow from. */
+html:not([data-panel-motion="off"]) [data-surface-in] {
+  transform-origin: var(--surface-origin, left top);
+  animation: stroke-surface-in 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+html:not([data-panel-motion="off"]) [data-slot="dialog-content"][data-state="open"] {
+  animation: stroke-dialog-in 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+/* Dialogs sit on the popover surface, as menus do (DESIGN_SYSTEM.md: popover
+   is the surface for floating menus and dialogs). They drew --background: in
+   light themes that is the grey of the page around the panel, so a dialog was
+   a grey sheet; in dark ones it is the page's own near-black, set apart only
+   by a shadow that barely shows on it. */
+[data-slot="dialog-content"] {
+  background-color: var(--popover);
+}
+/* Linux: WebKitGTK paints in software and repaints a dialog's blurred shadow
+   whenever anything inside it changes. The two-layer shadow (22 and 52px
+   blurs) cost 30-45 ms on each letter typed in the command menu; one 24px
+   layer reads the same at a glance. */
+html[data-os="linux"] [data-slot="dialog-content"] {
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 6%, transparent), 0 12px 24px -10px oklch(0 0 0 / 0.22);
+}
+/* The command menu opens many times an hour, and opens drawn: no motion, no
+   dimmed page behind it. On WebKitGTK's software renderer the fade, the scale
+   and a dimming overlay over the whole window each cost a repaint of the
+   first frame; together they put the menu at ~125 ms to show, past the
+   100 ms it has to appear within. */
+html:not([data-panel-motion="off"]) [data-slot="dialog-content"][data-command-dialog][data-state] {
+  animation: none;
+}
+html:not([data-panel-motion="off"]) [data-slot="button"] {
+  transition: transform 80ms cubic-bezier(0.2, 0, 0, 1);
+}
+html:not([data-panel-motion="off"]) [data-slot="button"]:active:not(:disabled) {
+  transform: scale(0.98);
+}
+html:not([data-panel-motion="off"]) [data-slot="checkbox-indicator"] > svg {
+  animation: stroke-check-in 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+/* The sidebar's rows line up with the panel's across the gap (its icon row
+   with the tab row, its schema picker with the toolbar), so it starts below
+   the same gutter. Not on macOS: there the sidebar runs up under the traffic
+   lights and the panel has no gutter above it. */
+html[data-layout="inset"]:not([data-os="macos"]) [data-studio-region="sidebar"] {
+  /* 6px, not the gutter's 8: the sidebar's first row is a little taller than
+     the tab row, and this puts their centres on one line. */
+  padding-top: 0.375rem;
+}
+/* Dark themes: the panel is raised, the canvas recessed. Their sidebar token
+   is one step LIGHTER than the content (the flat layout's choice), so drawn
+   as is the inset panel read as a well sunk into a lighter frame. Elevation in
+   the dark goes up by lightening, so here the two swap: the canvas takes the
+   darker --background and everything inside the panel takes the lighter tone
+   as its --background and --panel. The grid and the editors read their
+   colours from these tokens, so they follow. Light themes already have a
+   white panel on a grey canvas. */
+html.dark[data-layout="inset"] {
+  --inset-canvas: var(--background);
+  --inset-raised: var(--sidebar);
+}
+html.dark[data-layout="inset"] :is([data-studio-body], [data-studio-region="titlebar"], [data-studio-region="statusbar"]) {
+  background-color: var(--inset-canvas);
+}
+html.dark[data-layout="inset"] [data-studio-region="sidebar"] {
+  --sidebar: var(--inset-canvas);
+}
+/* Light themes: the panel is the near-white --panel and --background is the
+   grey around it, so a page that painted bg-background (the AI view, the
+   Advisor, Diagrams) sat a shade darker than its neighbours in the same
+   panel. Inside the panel the page colour is the panel's, as in dark. */
+html:not(.dark)[data-layout="inset"] [data-studio-panel] {
+  --background: var(--panel);
+}
+html.dark[data-layout="inset"] [data-studio-panel] {
+  --background: var(--inset-raised);
+  --panel: var(--inset-raised);
+  /* A side list inside the panel (AI mode's chats) keeps its step from the
+     page around it, recessed like the app's own sidebar. */
+  --sidebar: var(--inset-canvas);
+  background-color: var(--inset-raised);
 }

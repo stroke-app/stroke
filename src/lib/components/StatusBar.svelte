@@ -281,7 +281,7 @@
   )
   // Document and key-value stores (other than Redis, which has numbered dbs)
   // have no "current database" to show or switch; the chip only said "No database".
-  const NO_DB_ENGINES = new Set(['dynamodb', 'couchdb', 'elasticsearch', 'opensearch', 'cassandra', 'firestore', 'neo4j', 'influxdb', 'spanner', 'bigquery', 'odbc', 'valkey', 'mongodb'])
+  const NO_DB_ENGINES = new Set(['dynamodb', 'couchdb', 'elasticsearch', 'opensearch', 'cassandra', 'firestore', 'convex', 'neo4j', 'influxdb', 'spanner', 'bigquery', 'odbc', 'valkey', 'mongodb'])
   const hideDbChip = $derived(NO_DB_ENGINES.has(connection?.type ?? '') && !currentDbLabel)
   /** Key of the active db, used to mark the current row. */
   const currentDbKey = $derived(currentDatabaseKey(connection))
@@ -341,6 +341,7 @@
       : connection?.type === 'opensearch' ? 'OpenSearch'
       : connection?.type === 'cassandra' ? (engineId(connection) === 'scylladb' ? 'ScyllaDB' : 'Cassandra')
       : connection?.type === 'firestore' ? 'Firestore'
+      : connection?.type === 'convex' ? 'Convex'
       : connection?.type === 'neo4j' ? 'Neo4j'
       : connection?.type === 'influxdb' ? 'InfluxDB'
       : connection?.type === 'spanner' ? 'Spanner'
@@ -408,7 +409,7 @@
     })
   }
 
-  const iconBtn = 'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-[color,background-color,scale] duration-[120ms] ease-[var(--ease-out)] active:scale-[0.97] hover:bg-sidebar-accent/60 hover:text-foreground'
+  const iconBtn = 'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground'
   /** Shared label+icon button */
   const labelBtn = 'flex h-7 items-center gap-2 rounded-md px-2.5 text-ui-xs hover:bg-sidebar-accent/60 hover:text-foreground data-[state=open]:bg-sidebar-accent/60 data-[state=open]:text-foreground'
 
@@ -491,7 +492,7 @@
 {/snippet}
 
 <div
-  class={cn('@container/sb flex h-9 shrink-0 items-center gap-0.5 bg-panel pb-1 text-ui-xs text-muted-foreground select-none', 'px-2')}
+  class={cn('@container/sb flex h-8 shrink-0 items-center gap-0.5 border-t border-border/50 bg-panel text-ui-xs text-muted-foreground select-none', 'px-2')}
   data-studio-region="statusbar"
 >
   <!-- ── Left group ──────────────────────────────────────────────────── -->
@@ -524,6 +525,7 @@
           contentClass="w-72"
           placeholder={$tx('sb.searchConnections', 'Search connections…')}
           items={connItems}
+          current={activeConnectionId}
           onselect={(it) => { const c = savedConnections.find((x) => x.id === it.value); if (c && c.id !== activeConnectionId) onswitchconnection(c) }}
         >
           {#snippet trigger(props)}
@@ -565,7 +567,7 @@
             <div class="border-t border-border/50 p-1">
               <button
                 type="button"
-                class="flex min-h-7 w-full items-center gap-2 rounded-sm px-2 text-ui-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                class="flex min-h-7 w-full items-center gap-2 rounded-menu-item px-2 text-ui-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 onclick={() => { connOpen = false; onconnect() }}
               >
                 <Icon name="wifi-off" class="size-3.5 shrink-0 text-muted-foreground" />
@@ -573,7 +575,7 @@
               </button>
               <button
                 type="button"
-                class="flex min-h-7 w-full items-center gap-2 rounded-sm px-2 text-ui-xs text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                class="flex min-h-7 w-full items-center gap-2 rounded-menu-item px-2 text-ui-xs text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                 onclick={() => { connOpen = false; ondisconnect() }}
               >
                 <Icon name="unplug" class="size-3.5 shrink-0" />
@@ -680,7 +682,7 @@
                     data-hl={dbHl === i ? '' : undefined}
                     aria-current={isCurrent ? 'true' : undefined}
                     class={cn(
-                      'flex h-7 w-full cursor-default items-center gap-2 rounded-sm px-2 text-left font-mono text-ui-xs transition-colors',
+                      'flex h-7 w-full cursor-default items-center gap-2 rounded-menu-item px-2 text-left font-mono text-ui-xs transition-colors',
                       isCurrent ? 'text-foreground' : 'text-foreground/80',
                       dbHl === i && 'bg-accent text-foreground',
                     )}
@@ -796,15 +798,16 @@
       <!-- Live mode toggle (experimental, only shown when enabled in Settings) -->
       {#if liveSupported && $appLiveMode}
         {@render sep()}
-        <!-- A pill: a ringed dot that breathes while it is watching, a hollow
-             one while it is not. The tooltip says how changes are detected. -->
+        <!-- A status-bar item like its neighbours, not a bordered capsule: a dot
+             that glows while it is watching and a hollow one while it is not.
+             The tooltip says how changes are detected. -->
         <button
           type="button"
           class={cn(
-            'mx-0.5 inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-ui-2xs font-medium transition-[background-color,color,border-color] duration-150',
+            'inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-ui-xs transition-colors',
             live
-              ? 'border-success/30 bg-success/10 text-success hover:bg-success/15'
-              : 'border-border/70 text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+              ? 'text-success hover:bg-success/10'
+              : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground',
           )}
           onclick={ontogglelive}
           aria-pressed={live}
@@ -814,14 +817,38 @@
         >
           <span class="relative flex size-2 shrink-0 items-center justify-center" aria-hidden="true">
             {#if live}
-              <span class="absolute inline-flex size-full rounded-full bg-success/60 motion-safe:animate-ping"></span>
-              <span class="relative inline-flex size-1.5 rounded-full bg-success"></span>
+              <span class="inline-flex size-1.5 rounded-full bg-success shadow-[0_0_0_3px_color-mix(in_oklab,var(--success)_22%,transparent)] motion-safe:animate-pulse"></span>
             {:else}
               <span class="inline-flex size-1.5 rounded-full border border-current"></span>
             {/if}
           </span>
           {$tx('sb.live', 'Live')}
         </button>
+      {/if}
+
+      <!-- Jump to the grid's edges. #133 dropped these for a quieter bar, and
+           the shortcuts alone left no way to find them. Below the timing in
+           priority: they go first at high zoom. -->
+      {#if showTableNav}
+        <div class="contents @max-[48rem]/sb:hidden">
+        {@render sep()}
+        <div class="flex items-center gap-px">
+          <button type="button" class={iconBtn} onclick={onscrolltabletop} title={`Go to top (${comboTitle('Mod+Up')})`} aria-label="Scroll to top">
+            <Icon name="chevrons-up" class="size-3.5 shrink-0" />
+          </button>
+          <button type="button" class={iconBtn} onclick={onscrolltablebottom} title={`Go to bottom (${comboTitle('Mod+Down')})`} aria-label="Scroll to bottom">
+            <Icon name="chevrons-down" class="size-3.5 shrink-0" />
+          </button>
+          <!-- Disabled rather than removed when the grid fits, so nothing to
+               their right shifts on every table open. -->
+          <button type="button" class={cn(iconBtn, 'disabled:pointer-events-none disabled:opacity-40')} disabled={!canScrollTableHorizontally} onclick={onscrolltableleft} title={`Go to first column (${comboTitle('Mod+Alt+Left')})`} aria-label="Scroll to first column">
+            <Icon name="chevrons-left" class="size-3.5 shrink-0" />
+          </button>
+          <button type="button" class={cn(iconBtn, 'disabled:pointer-events-none disabled:opacity-40')} disabled={!canScrollTableHorizontally} onclick={onscrolltableright} title={`Go to last column (${comboTitle('Mod+Alt+Right')})`} aria-label="Scroll to last column">
+            <Icon name="chevrons-right" class="size-3.5 shrink-0" />
+          </button>
+        </div>
+        </div>
       {/if}
 
       <!-- Last fetch timing, updates on every table load / refresh / query -->
@@ -974,7 +1001,7 @@
       <button
         type="button"
         class={cn(
-          'flex h-7 items-center gap-1.5 rounded-md px-1.5 text-ui-xs transition-[background-color,color,scale] duration-[120ms] ease-[var(--ease-out)] hover:bg-sidebar-accent/60 active:scale-[0.97]',
+          'flex h-7 items-center gap-1.5 rounded-md px-1.5 text-ui-xs hover:bg-sidebar-accent/60',
           tone === 'bad' ? 'text-destructive' : tone === 'fair' ? 'text-warning' : 'text-muted-foreground hover:text-foreground',
         )}
         onclick={onping}
@@ -1025,6 +1052,7 @@
       contentClass="w-64"
       placeholder={$tx('sb.searchModels', 'Search models…')}
       items={$aiProfiles.map((p) => ({ value: p.id, label: p.name, keywords: [p.model] }))}
+      current={$activeProfileId}
       onselect={(it) => setActiveProfile(it.value)}
     >
       {#snippet trigger(props)}
@@ -1047,7 +1075,7 @@
         <div class="border-t border-border/50 p-1">
           <button
             type="button"
-            class="flex min-h-7 w-full items-center gap-1.5 rounded-sm px-2 text-ui-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            class="flex min-h-7 w-full items-center gap-1.5 rounded-menu-item px-2 text-ui-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             onclick={() => { aiModelMenuOpen = false; onopenmodelsettings() }}
           >
             <Icon name="settings-2" class="size-3.5 shrink-0 text-muted-foreground" />

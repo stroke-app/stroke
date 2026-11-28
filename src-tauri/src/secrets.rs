@@ -259,18 +259,65 @@ fn write_file(path: &Path, map: &Map) -> Result<(), String> {
 // stale credential in front of a newer file.
 
 fn load_from(path: &Path, store: &dyn CredStore) -> Map {
+    read_durable(path, store).unwrap_or_default()
+}
+
+/// What the file or keychain holds right now. `Err` when the keychain refused
+/// to answer (a denied macOS prompt, a locked keyring): that is not the same
+/// as an empty vault, and must never be written back as one.
+fn read_durable(path: &Path, store: &dyn CredStore) -> Result<Map, String> {
     if let Some(map) = std::fs::read_to_string(path).ok().and_then(|s| parse_map(&s)) {
         // Move it into the keychain when that verifiably works.
         let _ = persist_to(path, store, &map);
-        return map;
+        return Ok(map);
     }
-    let map = read_vault(store).ok().flatten().unwrap_or_default();
+    let map = read_vault(store)?.unwrap_or_default();
     // A header + single chunk from an earlier version: fold it into one item so
     // later launches prompt once.
     if matches!(read_header(store), Ok(Some((_, Some(h)))) if h.chunks == 1) {
         let _ = write_vault(store, &map);
     }
-    map
+    Ok(map)
+}
+
+/// Changes this process made: a key set to a value, or removed (`None`).
+type Changes = HashMap<String, Option<String>>;
+
+fn diff(before: &Map, after: &Map) -> Changes {
+    let mut out = Changes::new();
+    for (k, v) in after {
+        if before.get(k) != Some(v) {
+            out.insert(k.clone(), Some(v.clone()));
+        }
+    }
+    for k in before.keys() {
+        if !after.contains_key(k) {
+            out.insert(k.clone(), None);
+        }
+    }
+    out
+}
+
+fn apply(map: &mut Map, changes: &Changes) {
+    for (k, v) in changes {
+        match v {
+            Some(v) => map.insert(k.clone(), v.clone()),
+            None => map.remove(k),
+        };
+    }
+}
+
+/// Apply `changes` to what is stored now and write the result back. Only the
+/// keys this process changed are touched, so a sign-in the other app (Stroke
+/// or Stroke Nightly, which share the vault) saved since this one started is
+/// kept. Returns the merged map. On `Err` nothing was written.
+fn commit(path: &Path, store: &dyn CredStore, changes: &Changes) -> Result<Map, String> {
+    let mut map = read_durable(path, store)?;
+    if !changes.is_empty() {
+        apply(&mut map, changes);
+        persist_to(path, store, &map)?;
+    }
+    Ok(map)
 }
 
 fn persist_to(path: &Path, store: &dyn CredStore, map: &Map) -> Result<(), String> {
@@ -289,35 +336,97 @@ fn persist_to(path: &Path, store: &dyn CredStore, map: &Map) -> Result<(), Strin
     Ok(())
 }
 
-fn load_durable(app: &tauri::AppHandle) -> Map {
-    load_from(&legacy_path(app), &Keychain)
+/// The durable vault, retried briefly when the keychain refuses: right after
+/// login, or after an update relaunches the app, the Secret Service can answer
+/// with an error for a moment while it unlocks.
+fn load_durable(app: &tauri::AppHandle) -> Result<Map, String> {
+    let path = legacy_path(app);
+    let mut last = String::new();
+    for attempt in 0..4 {
+        match read_durable(&path, &Keychain) {
+            Ok(map) => return Ok(map),
+            Err(e) => {
+                last = e;
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(250 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    log::warn!("secrets: keychain unreadable after retries: {last}");
+    Err(last)
+}
+
+/// The vault, or `Err` when the keychain could not be read. A failed read is
+/// not cached: it used to be stored as an empty vault for the rest of the run,
+/// which read as "signed out" and put up the sign-in screen after an update.
+pub(crate) fn try_read_all(app: &tauri::AppHandle) -> Result<Map, String> {
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = guard.as_ref() {
+        return Ok(map.clone());
+    }
+    let map = load_durable(app)?;
+    *guard = Some(map.clone());
+    Ok(map)
 }
 
 pub(crate) fn read_all(app: &tauri::AppHandle) -> Map {
-    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(map) = guard.as_ref() {
-        return map.clone();
-    }
-    let map = load_durable(app);
-    *guard = Some(map.clone());
-    map
+    try_read_all(app).unwrap_or_default()
 }
 
-fn write_unlocked(app: &tauri::AppHandle, map: &Map) -> Result<(), String> {
-    // Session cache is authoritative first, so reads right after this always see
-    // the new value regardless of what the durable backend does.
+// Changes not yet written because the durable store could not be read. They
+// are kept for this run and retried on the next write.
+static PENDING: Mutex<Option<Changes>> = Mutex::new(None);
+
+fn set_cache(map: &Map) {
     *cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(map.clone());
-    persist_to(&legacy_path(app), &Keychain, map)
 }
 
-/// Read, change and write the vault as one step. Use this for every change:
-/// a separate read and write can lose a concurrent update.
+/// Read, change and write the vault as one step. Use this for every change.
+///
+/// `f` runs on the session cache, but only the keys it changed are written,
+/// applied to a fresh read of the durable store. Stroke and Stroke Nightly
+/// share the vault and can run at once; writing the whole cached map back put
+/// every other key as it was when this process started, so one app signing in
+/// to Cloudflare was undone the next time the other saved anything, and both
+/// showed "Not connected" after a restart. When the store can't be read the
+/// change stays in this session only, rather than overwriting what is there.
 pub(crate) fn update<R>(app: &tauri::AppHandle, f: impl FnOnce(&mut Map) -> R) -> Result<R, String> {
     let _guard = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut map = read_all(app);
-    let r = f(&mut map);
-    write_unlocked(app, &map)?;
+    let before = read_all(app);
+    let mut after = before.clone();
+    let r = f(&mut after);
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    let changes = pending.get_or_insert_with(Changes::new);
+    changes.extend(diff(&before, &after));
+    match commit(&legacy_path(app), &Keychain, changes) {
+        Ok(merged) => {
+            *pending = None;
+            set_cache(&merged);
+        }
+        Err(e) => {
+            log::warn!("secrets: keychain unreadable, keeping the change for this session: {e}");
+            set_cache(&after);
+        }
+    }
     Ok(r)
+}
+
+/// The vault as stored right now, with this session's unsaved changes on
+/// top. For a refresh token: the other app may have rotated it since launch,
+/// and the cached one is then rejected. Falls back to the cache.
+pub(crate) fn read_fresh(app: &tauri::AppHandle) -> Map {
+    let _guard = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match read_durable(&legacy_path(app), &Keychain) {
+        Ok(mut map) => {
+            if let Some(changes) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                apply(&mut map, changes);
+            }
+            set_cache(&map);
+            map
+        }
+        Err(_) => read_all(app),
+    }
 }
 
 // ── Keychain access must never run on the caller's thread ────────────────────
@@ -349,6 +458,16 @@ pub(crate) async fn read_all_async(app: &tauri::AppHandle) -> Map {
     // A join error here means the closure panicked; an empty vault is the same
     // answer callers already handle for "nothing stored yet".
     off_thread(move || read_all(&app)).await.unwrap_or_default()
+}
+
+pub(crate) async fn try_read_all_async(app: &tauri::AppHandle) -> Result<Map, String> {
+    let app = app.clone();
+    off_thread(move || try_read_all(&app)).await.unwrap_or_else(|_| Err("vault read panicked".into()))
+}
+
+pub(crate) async fn read_fresh_async(app: &tauri::AppHandle) -> Map {
+    let app = app.clone();
+    off_thread(move || read_fresh(&app)).await.unwrap_or_default()
 }
 
 pub(crate) async fn update_async<R, F>(app: &tauri::AppHandle, f: F) -> Result<R, String>
@@ -420,10 +539,102 @@ pub async fn conn_secrets_write(app: tauri::AppHandle, json: String) -> Result<(
     .await
 }
 
+// Stroke and Stroke Nightly share this vault (same keychain service) and can
+// run at once, but each process trusts its own session cache. A write built
+// from that cache put back whatever the process read at launch, so one track
+// silently dropped passwords the other had saved since. The connection
+// secrets are therefore read fresh from the durable store before a merge, and
+// written as a merge: ids this app sends are replaced, ids it names as deleted
+// are removed, and every other id is left as the other app saved it.
+
+/// The connection secrets as the durable store holds them right now, or `None`
+/// when it can't be read (then the session cache is the best answer).
+fn fresh_conn_secrets(app: &tauri::AppHandle) -> Option<Option<String>> {
+    let path = legacy_path(app);
+    if let Some(map) = std::fs::read_to_string(&path).ok().and_then(|s| parse_map(&s)) {
+        return Some(map.get(CONN_SECRETS_KEY).cloned());
+    }
+    match read_vault(&Keychain) {
+        Ok(map) => Some(map.and_then(|m| m.get(CONN_SECRETS_KEY).cloned())),
+        Err(_) => None,
+    }
+}
+
+/// `base` (the stored `{ id: { field: secret } }`) with `set` applied (an empty
+/// object clears that id) and `removed` ids dropped. `None` when nothing is left.
+fn merge_conn_secrets(base: Option<&str>, set: &serde_json::Map<String, serde_json::Value>, removed: &[String]) -> Option<String> {
+    let mut map: serde_json::Map<String, serde_json::Value> = base
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    for (id, sec) in set {
+        if sec.as_object().is_some_and(|o| !o.is_empty()) {
+            map.insert(id.clone(), sec.clone());
+        } else {
+            map.remove(id);
+        }
+    }
+    for id in removed {
+        map.remove(id);
+    }
+    (!map.is_empty()).then(|| serde_json::Value::Object(map).to_string())
+}
+
+/// Like `conn_secrets_read`, but from the durable store, so secrets the other
+/// track saved after this one started are seen. Refreshes the session cache.
+#[tauri::command]
+pub async fn conn_secrets_read_fresh(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    update_async(&app.clone(), move |map| {
+        if let Some(fresh) = fresh_conn_secrets(&app) {
+            match &fresh {
+                Some(v) => map.insert(CONN_SECRETS_KEY.to_string(), v.clone()),
+                None => map.remove(CONN_SECRETS_KEY),
+            };
+        }
+        map.get(CONN_SECRETS_KEY).cloned()
+    })
+    .await
+}
+
+/// Merge this app's connection secrets into the vault: `set` is
+/// `{ id: { field: secret } }` for every connection this app has (an empty
+/// object clears that id), `removed` the ids it deleted.
+#[tauri::command]
+pub async fn conn_secrets_merge(app: tauri::AppHandle, set: String, removed: Vec<String>) -> Result<(), String> {
+    let set: serde_json::Value = serde_json::from_str(&set).map_err(|e| format!("Not JSON: {e}"))?;
+    let set = set.as_object().cloned().ok_or("Expected an object of connection secrets")?;
+    update_async(&app.clone(), move |map| {
+        let base = match fresh_conn_secrets(&app) {
+            Some(fresh) => fresh,
+            None => map.get(CONN_SECRETS_KEY).cloned(),
+        };
+        match merge_conn_secrets(base.as_deref(), &set, &removed) {
+            Some(v) => map.insert(CONN_SECRETS_KEY.to_string(), v),
+            None => map.remove(CONN_SECRETS_KEY),
+        };
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn connection_secrets_merge_keeps_the_other_tracks_ids() {
+        let base = r#"{"stable":{"password":"s"},"nightly":{"password":"n"},"old":{"password":"o"}}"#;
+        let set: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(r#"{"stable":{"password":"s2"},"cleared":{},"new":{"apiKey":"k"}}"#).unwrap();
+        let out: serde_json::Value =
+            serde_json::from_str(&merge_conn_secrets(Some(base), &set, &["old".into()]).unwrap()).unwrap();
+        assert_eq!(out["stable"]["password"], "s2");
+        assert_eq!(out["nightly"]["password"], "n", "an id this app never had is left alone");
+        assert_eq!(out["new"]["apiKey"], "k");
+        assert!(out.get("old").is_none() && out.get("cleared").is_none());
+        let empty = serde_json::Map::new();
+        assert_eq!(merge_conn_secrets(Some(r#"{"a":{"password":"x"}}"#), &empty, &["a".into()]), None);
+    }
 
     /// In-memory keychain with Windows' per-credential limit, and switches to
     /// make it refuse writes.
@@ -547,6 +758,48 @@ mod tests {
         assert_eq!(read_vault(&store).unwrap(), None);
         // Next launch.
         assert_eq!(load_from(&path, &store), big_map());
+    }
+
+    #[test]
+    fn a_write_keeps_keys_the_other_app_saved_since_launch() {
+        // Nightly started with only an AI key; Stable then signed in to
+        // Cloudflare. Nightly saving a connection must not undo that.
+        let store = MemStore::new(1 << 20);
+        let path = tmp_path("merge");
+        let at_launch = HashMap::from([("openai".to_string(), "sk".to_string())]);
+        write_vault(&store, &at_launch).unwrap();
+        let mut other = at_launch.clone();
+        other.insert("__cf_access_token__".into(), "cf".into());
+        write_vault(&store, &other).unwrap();
+
+        let mut mine = at_launch.clone();
+        mine.insert("__connection_secrets__".into(), "{}".into());
+        mine.remove("openai");
+        let merged = commit(&path, &store, &diff(&at_launch, &mine)).unwrap();
+        assert_eq!(merged["__cf_access_token__"], "cf");
+        assert_eq!(merged["__connection_secrets__"], "{}");
+        assert!(!merged.contains_key("openai"), "a removal still applies");
+        assert_eq!(read_vault(&store).unwrap(), Some(merged));
+    }
+
+    #[test]
+    fn an_unreadable_keychain_is_never_overwritten() {
+        struct Locked(MemStore);
+        impl CredStore for Locked {
+            fn get(&self, _: &str) -> Result<Option<String>, String> {
+                Err("User canceled the operation.".into())
+            }
+            fn set(&self, a: &str, v: &str) -> Result<(), String> { self.0.set(a, v) }
+            fn delete(&self, a: &str) -> Result<(), String> { self.0.delete(a) }
+            fn max_utf16(&self) -> usize { self.0.max_utf16() }
+        }
+        let store = Locked(MemStore::new(1 << 20));
+        store.0.slots.borrow_mut().insert(KEYCHAIN_ACCOUNT.into(), r#"{"__cf_access_token__":"cf"}"#.into());
+        let path = tmp_path("locked");
+        let changes = Changes::from([("openai".to_string(), Some("sk".to_string()))]);
+        assert!(commit(&path, &store, &changes).is_err());
+        assert_eq!(store.0.slots.borrow()[KEYCHAIN_ACCOUNT], r#"{"__cf_access_token__":"cf"}"#);
+        assert!(!path.exists());
     }
 
     #[test]

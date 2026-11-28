@@ -88,9 +88,12 @@ export function closePanel(el, prop) {
  * @returns {Promise<void>}
  */
 export function slidePanel(el, edge, open) {
-  if (!el || panelMotionOff() || typeof el.animate !== 'function') return Promise.resolve()
-  const prev = running.get(el)
-  prev?.cancel()
+  if (!el) return Promise.resolve()
+  // A close holds its last frame (off screen) until the caller hides the
+  // panel. Drop it first, even when this open doesn't animate: with Animate
+  // panels turned off in between, it kept the reopened dock out of view.
+  settlePanel(el)
+  if (panelMotionOff() || typeof el.animate !== 'function') return Promise.resolve()
   const away = edge === 'bottom' ? 'translateY(100%)' : 'translateX(100%)'
   const frames = open ? [{ transform: away }, { transform: 'none' }] : [{ transform: 'none' }, { transform: away }]
   const anim = el.animate(frames, { duration: PANEL_MS, easing: PANEL_EASE, fill: 'forwards' })
@@ -107,3 +110,78 @@ export function slidePanel(el, edge, open) {
   })
 }
 
+/**
+ * Cancel any slide still applied to a panel, so it sits where layout puts it.
+ * @param {HTMLElement | null | undefined} el
+ */
+export function settlePanel(el) {
+  if (!el) return
+  running.get(el)?.cancel()
+  running.delete(el)
+  try {
+    for (const a of el.getAnimations?.() ?? []) a.cancel()
+  } catch {}
+}
+
+export const PANEL_RESIZE_END_EVENT = 'stroke:panel-resize-end'
+
+let activeResizes = 0
+
+/**
+ * Mark an active pointer-driven panel drag so heavy panes (xterm.js, data grid)
+ * avoid per-frame refits and buffer reallocations while the handle moves.
+ * @param {string} [kind]
+ */
+export function beginPanelResize(kind = 'panel') {
+  activeResizes++
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-resizing', kind)
+  }
+}
+
+/**
+ * End a pointer-driven panel drag once the final size has been committed to
+ * the DOM, and notify listeners so deferred refits land in the same release.
+ */
+export function endPanelResize() {
+  activeResizes = Math.max(0, activeResizes - 1)
+  if (activeResizes > 0) return
+  if (typeof document !== 'undefined') {
+    document.documentElement.removeAttribute('data-resizing')
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PANEL_RESIZE_END_EVENT))
+  }
+}
+
+/** Whether any pointer-driven panel drag is currently in progress. */
+export function isPanelResizing() {
+  return activeResizes > 0 || (typeof document !== 'undefined' && document.documentElement.hasAttribute('data-resizing'))
+}
+
+/** Quiet time after the last window `resize` that ends a burst. */
+const WINDOW_RESIZE_SETTLE_MS = 150
+let windowResizeTracked = false
+
+/**
+ * Treat a burst of window resizes (the macOS zoom on a title-bar double-click,
+ * an edge drag, a maximize) as one panel drag: the data grid grows its canvas
+ * in steps instead of reallocating a full-window bitmap every frame, and the
+ * terminal holds its grid and refits once when the burst settles. Without it
+ * the zoom animation reflowed both on each of its frames and stuttered.
+ * Installs one listener per page; later calls do nothing.
+ */
+export function trackWindowResize() {
+  if (windowResizeTracked || typeof window === 'undefined') return
+  windowResizeTracked = true
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let timer = null
+  window.addEventListener('resize', () => {
+    if (timer === null) beginPanelResize('window')
+    else clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = null
+      endPanelResize()
+    }, WINDOW_RESIZE_SETTLE_MS)
+  })
+}

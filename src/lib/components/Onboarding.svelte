@@ -47,7 +47,7 @@
   ]
 
   const KEYS = [
-    { combo: 'Mod+K', label: 'Command palette' },
+    { combo: 'Mod+K', label: 'Command menu' },
     { combo: 'Mod+P', label: 'Find a table' },
     { combo: 'Mod+B', label: 'Toggle sidebar' },
   ]
@@ -109,7 +109,7 @@
     transition:fade={{ duration: 160 }}
   >
     <!-- Top row: drag region on macOS (traffic lights sit at its left), Skip at the right. -->
-    <header class="flex h-[52px] shrink-0 items-center justify-end px-5" data-tauri-drag-region>
+    <header class="flex h-(--app-titlebar-h) shrink-0 items-center justify-end px-4" data-tauri-drag-region>
       <!-- Plain text, no filled hover: skipping is the quiet way out, not an
            action that should compete with the step's own button. -->
       <button
@@ -163,7 +163,7 @@
               <div class="mt-9 flex items-center gap-2">
                 <button
                   type="button"
-                  class="inline-flex h-9 items-center gap-1.5 rounded-md bg-foreground px-4 text-ui-sm font-medium text-background transition-opacity hover:opacity-90"
+                  class="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-ui-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 active:bg-primary/80"
                   onclick={next}
                 >
                   Get started

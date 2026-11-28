@@ -1,11 +1,12 @@
 <script>
   import { errorText } from '$lib/utils.js'
+  import { appVersion as runningVersion, isNightlyVersion } from '$lib/build-track.js';
   import { tick, untrack } from "svelte";
   import { toastPosition, TOAST_POSITIONS } from '$lib/stores/toast-position.js'
   import ThemeBuilder from './ThemeBuilder.svelte';
   import AddThemeDialog from './AddThemeDialog.svelte';
   import { detectOs } from '$lib/platform.js';
-  import { facesFor, faceStack, normalizeFontSettings } from '$lib/fonts.js';
+  import { facesFor, faceStack, normalizeFontSettings, systemFonts, loadSystemFonts, SYSTEM_PREFIX } from '$lib/fonts.js';
   import { importedThemes, activeImportedId, removeImportedTheme, applyImportedTheme } from '$lib/stores/imported-themes.js';
   import { comboTitle } from '$lib/shortcuts.js'
   import Kbd from './Kbd.svelte'
@@ -130,7 +131,7 @@
     { id: 'database',     label: 'Database',     icon: 'database' },
     { id: 'appearance',   label: 'Appearance',   icon: 'sparkles' },
     { id: 'agent',        label: 'Agent',        icon: 'bot' },
-    { id: 'account',      label: 'Account & Sync', icon: 'cloud' },
+    { id: 'account',      label: 'Account & sync', icon: 'cloud' },
     { id: 'integrations', label: 'Integrations', icon: 'blocks' },
     { id: 'keybindings',  label: 'Keybindings',  icon: 'keyboard' },
     { id: 'snippets',     label: 'Snippets',     icon: 'braces' },
@@ -142,16 +143,29 @@
   let query = $state('');
   /** The search field has focus: its `/` hint steps aside. */
   let settingsSearchFocused = $state(false);
-  const q = $derived(query.trim().toLowerCase());
+  // The results follow the field after a short pause in typing: they render
+  // every matching row of every page, and the first letter matches nearly all
+  // of them (~440 ms a keystroke), so a burst of typing rendered each prefix
+  // in turn. Clearing the field applies at once.
+  let appliedQuery = $state('');
+  $effect(() => {
+    const next = query;
+    if (!next.trim()) { appliedQuery = ''; return; }
+    const t = setTimeout(() => { appliedQuery = next; }, 120);
+    return () => clearTimeout(t);
+  });
+  const q = $derived(appliedQuery.trim().toLowerCase());
   const searching = $derived(q.length > 0);
   /** Row visibility under the current search query. */
   // Every word, in any order: "page size" has to find "Rows per page ... page
   // size", and "theme dark" the dark theme row.
   const qWords = $derived(q.split(/\s+/).filter(Boolean));
+  // At word starts: anywhere, "port" found every Import, Export and Report.
   const show = (/** @type {string} */ title, /** @type {string} */ desc = '') => {
     if (!q) return true;
     const hay = `${title} ${desc}`.toLowerCase();
-    return qWords.every((w) => hay.includes(w));
+    const words = hay.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    return qWords.every((w) => words.some((x) => x.startsWith(w)) || (/[^\p{L}\p{N}]/u.test(w) && hay.includes(w)));
   };
   const activeCategory = $derived(CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0]);
   // A caller asking for a page (the command palette's "Keyboard shortcuts")
@@ -259,10 +273,17 @@
     settings = delta > 0 ? increaseZoom() : decreaseZoom();
   }
 
-  /** @param {import('$lib/stores/settings.js').FontId} font */
-  function setFont(font) {
-    if (font === settings.font) return;
-    settings = updateSettings({ font });
+  /** A pairing, or an installed family (`sys:` id) for the whole app. @param {string} id */
+  function setFont(id) {
+    const fonts = normalizeFontSettings(settings.fonts);
+    if (id.startsWith(SYSTEM_PREFIX)) {
+      if (id === fonts.app) return;
+      const mono = $systemFonts.find((f) => SYSTEM_PREFIX + f.family === id)?.mono === true;
+      settings = updateSettings({ fonts: { ...fonts, app: id, appMono: mono } });
+      return;
+    }
+    if (id === settings.font && !fonts.app) return;
+    settings = updateSettings({ font: /** @type {import('$lib/stores/settings.js').FontId} */ (id), fonts: { ...fonts, app: '', appMono: false } });
   }
 
   // ── Separate fonts and smoothing (src/lib/fonts.js) ──
@@ -274,27 +295,57 @@
     { key: 'chat', label: 'AI chat', desc: 'Your prompts and the replies.', kinds: ['sans', 'serif'], sample: 'Which customers ordered twice this week but never paid?' },
     { key: 'terminal', label: 'Terminal', desc: 'Database shells like psql and mysql in the Terminal tab.', kinds: ['mono'], sample: 'app=# \\dt public.*' },
   ]);
-  /** The faces this machine has, per surface; probing installed fonts once is enough. */
-  const faceLists = Object.fromEntries(FONT_SURFACE_ROWS.map((r) => [r.key, facesFor([...r.kinds])]));
+  // The installed families come from the backend once per launch.
+  loadSystemFonts();
+  /** The faces this machine has, per surface. */
+  const faceLists = $derived(Object.fromEntries(FONT_SURFACE_ROWS.map((r) => [r.key, facesFor([...r.kinds], { system: $systemFonts })])));
   const fontsCfg = $derived(normalizeFontSettings(settings.fonts));
   /** @param {Partial<import('$lib/fonts.js').FontSettings>} patch */
   function setFonts(patch) {
     settings = updateSettings({ fonts: { ...normalizeFontSettings(settings.fonts), ...patch } });
   }
-  /** The stack a surface draws in right now, for its preview. @param {string} key */
-  function surfaceStack(key) {
-    const own = faceStack(/** @type {any} */ (fontsCfg)[key]);
-    if (own) return own;
+  /**
+   * The stack a surface draws in right now, for its preview; with `own` false,
+   * the one it draws in on "Theme font".
+   * @param {string} key @param {boolean} [own]
+   */
+  function surfaceStack(key, own = true) {
     const preset = FONT_PRESETS[settings.font] ?? FONT_PRESETS[DEFAULT_FONT];
-    if (key === 'ui' || key === 'chat') return preset.sans;
-    if (key === 'grid') return preset.mono;
-    return 'var(--editor-font-family)';
+    const app = faceStack(fontsCfg.app, preset.sans);
+    const sans = app ?? preset.sans;
+    const mono = (fontsCfg.appMono && app) || preset.mono;
+    const picked = own ? faceStack(/** @type {any} */ (fontsCfg)[key], key === 'ui' || key === 'chat' ? sans : mono) : null;
+    if (picked) return picked;
+    if (key === 'ui' || key === 'chat') return sans;
+    return mono;
   }
   const smoothingDesc = detectOs() === 'macos'
     ? 'Grayscale draws thinner text than the macOS default. System uses the macOS smoothing.'
     : 'Grayscale draws thin, even text. System leaves it to the OS renderer.';
   // The default face leads the list (SF Pro on a Mac, Geist elsewhere).
   const fontEntries = Object.entries(FONT_PRESETS).sort(([a], [b]) => Number(b === DEFAULT_FONT) - Number(a === DEFAULT_FONT));
+  /** Pairings named after their code face draw that name in it. */
+  const MONO_NAMED = new Set(['mono', 'fira', 'source']);
+  /** The main Font menu: the pairings, then every family on this machine. */
+  const fontItems = $derived([
+    ...fontEntries.map(([id, preset]) => ({
+      value: id,
+      label: preset.label,
+      desc: preset.description,
+      font: MONO_NAMED.has(id) ? preset.mono : preset.sans,
+      group: $tx('set.font.group.pairings', 'Pairings'),
+      keywords: [preset.label, preset.description, id === 'mono' ? 'monospace' : 'sans', ...(preset.keywords ?? [])],
+    })),
+    // A fixed-width family sets the whole app; any other sets the interface
+    // and leaves data and code in the pairing's mono. The group says which.
+    ...[true, false].flatMap((mono) => $systemFonts.filter((f) => f.mono === mono).map((f) => ({
+      value: SYSTEM_PREFIX + f.family,
+      label: f.family,
+      font: `"${f.family}", ${mono ? 'monospace' : 'sans-serif'}`,
+      group: mono ? $tx('set.font.group.systemMono', 'Monospace on this computer: the whole app') : $tx('set.font.group.systemSans', 'On this computer: the interface'),
+      keywords: [f.family, mono ? 'monospace mono' : 'sans', 'system installed'],
+    }))),
+  ]);
   const iconStyleEntries = Object.entries(ICON_STYLES);
   const iconSetEntries = Object.entries(ICON_SETS);
   const tableStyleEntries = Object.entries(TABLE_STYLES);
@@ -656,14 +707,9 @@
   // Stable and Nightly are separate apps (own name and data), so the track is
   // which app runs: switching installs the other one if needed, opens it and
   // quits this one.
-  let appVersion = $state('')
-  const onNightly = $derived(/-nightly\./.test(appVersion))
-  $effect(() => {
-    void import('@tauri-apps/api/app')
-      .then((m) => m.getVersion())
-      .then((v) => { appVersion = v })
-      .catch(() => {})
-  })
+  // The one copy of the version (build-track.js), shared with the title bar.
+  const appVersion = $derived($runningVersion)
+  const onNightly = $derived(isNightlyVersion(appVersion))
 
   /** A check asked for from here came back with nothing: say so on the button. */
   let upToDate = $state(false)
@@ -752,7 +798,7 @@
           {#key searching ? '__search__' : category}
             <div class="settings-pane">
               <h2 class="mb-6 text-ui-lg font-semibold tracking-tight text-foreground">
-                {searching ? `Results for "${query.trim()}"` : $t('settings.nav.' + activeCategory.id)}
+                {searching ? `Results for "${appliedQuery.trim()}"` : $t('settings.nav.' + activeCategory.id)}
               </h2>
 
               {#if searching}
@@ -1400,7 +1446,7 @@
       <div class="min-w-0">
         <p class="text-ui-sm font-medium text-foreground">Update track</p>
         <p class="mt-0.5 text-ui-xs leading-relaxed text-muted-foreground">
-          Nightly is built every night from the newest code. Each track is its own app with its own settings, so switching leaves the other as it is.
+          Nightly is built every night from the newest code. Each track is its own app with its own settings, so switching leaves the other as it is. Saved connections are shared by both.
         </p>
       </div>
       <div class="shrink-0">
@@ -1530,15 +1576,12 @@
       </div>
       <SelectMenu
         ariaLabel="Font family"
-        value={settings.font}
-        onValueChange={(v) => { if (v) setFont(/** @type {import('$lib/stores/settings.js').FontId} */ (v)); }}
-        items={fontEntries.map(([id, preset]) => ({ value: id, label: preset.label, sans: preset.sans, keywords: [preset.label, preset.description, id === 'mono' ? 'monospace' : 'sans', ...(preset.keywords ?? [])] }))}
+        value={fontsCfg.app || settings.font}
+        onValueChange={(v) => { if (v) setFont(String(v)); }}
+        items={fontItems}
+        contentClass="w-80"
         searchPlaceholder="Search fonts…"
-      >
-        {#snippet lead(it)}
-          <span class="flex size-5 shrink-0 items-center justify-center rounded border border-border/40 bg-muted/30 text-ui-2xs font-semibold text-foreground/70" style="font-family: {it.sans}" aria-hidden="true">Aa</span>
-        {/snippet}
-      </SelectMenu>
+      />
     </div>
   {/if}
 
@@ -1564,15 +1607,11 @@
                 value={current || 'theme'}
                 onValueChange={(v) => setFonts({ [row.key]: v && v !== 'theme' ? v : '' })}
                 items={[
-                  { value: 'theme', label: $tx('set.font.theme', 'Theme font'), sans: surfaceStack(row.key === 'ui' || row.key === 'chat' ? 'ui' : row.key === 'grid' ? 'grid' : 'code'), keywords: ['theme', 'default'] },
-                  ...faceLists[row.key].map((f) => ({ value: f.id, label: f.label, sans: f.stack, keywords: [f.label, f.kind] })),
+                  { value: 'theme', label: $tx('set.font.theme', 'Theme font'), font: surfaceStack(row.key, false), keywords: ['theme', 'default'] },
+                  ...faceLists[row.key].map((f) => ({ value: f.id, label: f.label, font: f.stack, group: f.installed ? $tx('set.font.group.system', 'On this computer') : $tx('set.font.group.builtin', 'Built in'), keywords: [f.label, f.kind] })),
                 ]}
                 searchPlaceholder="Search fonts…"
-              >
-                {#snippet lead(it)}
-                  <span class="flex size-5 shrink-0 items-center justify-center rounded border border-border/40 bg-muted/30 text-ui-2xs font-semibold text-foreground/70" style="font-family: {it.sans}" aria-hidden="true">Aa</span>
-                {/snippet}
-              </SelectMenu>
+              />
             </div>
             <!-- What the surface will look like, in its face. -->
             <p
@@ -1591,7 +1630,7 @@
         <p class="text-ui-sm font-medium text-foreground">{$tx('set.Font smoothing', 'Font smoothing')}</p>
         <p class="mt-0.5 text-ui-xs leading-relaxed text-muted-foreground">{$tx(detectOs() === 'macos' ? 'set.smoothing.desc.mac' : 'set.smoothing.desc', smoothingDesc)}</p>
       </div>
-      {@render segmented('Font smoothing', [{ value: 'grayscale', label: $tx('set.smoothing.grayscale', 'Grayscale') }, { value: 'system', label: $tx('set.smoothing.system', 'System') }], fontsCfg.smoothing, (v) => setFonts({ smoothing: v }))}
+      {@render segmented('Font smoothing', [{ value: 'system', label: $tx('set.smoothing.system', 'System') }, { value: 'grayscale', label: $tx('set.smoothing.grayscale', 'Grayscale') }], fontsCfg.smoothing, (v) => setFonts({ smoothing: v }))}
     </div>
   {/if}
 
@@ -1915,12 +1954,20 @@
       />
     </div>
   {/if}
-  {#if show('Animate panels', 'Slide the terminal and the AI panel open and closed')}
+  {#if show('Inset content panel', 'Page in a rounded panel inset from the window, Linear layout')}
+    {@render switchRow(
+      'Inset content panel',
+      'The page sits in a rounded panel, with the sidebar, title bar and status bar around it on one background. Off, regions meet at hairlines.',
+      settings.insetLayout === true,
+      () => { settings = updateSettings({ insetLayout: settings.insetLayout !== true }); },
+    )}
+  {/if}
+  {#if show('Animate panels', 'Slide the sidebar, the terminal and the AI panel; menus and dialogs ease in')}
     {@render switchRow(
       'Animate panels',
-      'The terminal dock and the AI panel slide open and closed. Off, they appear at once.',
-      settings.animatePanels === true,
-      () => { settings = updateSettings({ animatePanels: settings.animatePanels !== true }); },
+      'The sidebar, the terminal dock and the AI panel slide, and menus and dialogs ease in. Off, everything appears at once.',
+      settings.slidePanels === true,
+      () => { settings = updateSettings({ slidePanels: settings.slidePanels !== true }); },
     )}
   {/if}
   {#if isMacOs && show('Press ⌘Q twice to quit', 'Quit confirm command q hold double press')}
@@ -2107,8 +2154,8 @@
     <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
       {#if bindingFor('theme.next')}{@render shortcut(bindingFor('theme.next'), $t('settings.kbd.cycleTheme'))}{/if}
       {#if bindingFor('theme.prev')}{@render shortcut(bindingFor('theme.prev'), $t('settings.kbd.prevTheme'))}{/if}
-      {@render shortcut('Mod+Plus', $t('settings.kbd.zoom'))}
-      {@render shortcut('Mod+Minus', $t('settings.kbd.zoom'))}
+      {@render shortcut('Mod+Plus', $t('settings.kbd.zoomIn'))}
+      {@render shortcut('Mod+Minus', $t('settings.kbd.zoomOut'))}
       {@render shortcut('Mod+0', $t('settings.kbd.resetZoom'))}
     </div>
   {/if}
@@ -2187,7 +2234,7 @@
     </div>
     <div class="mt-4 flex items-center gap-4 border-t border-border/40 px-6 py-4">
       <p class="min-w-0 flex-1 text-ui-xs leading-relaxed text-muted-foreground">
-        Connections and settings stay with each app. Signed in, synced ones follow you.
+        Both apps share saved connections and their passwords. Settings stay with each app; signed in, synced ones follow you.
       </p>
       <div class="flex shrink-0 items-center gap-2">
         <Button type="button" variant="outline" disabled={switchBusy} onclick={() => (switchTo = null)}>Cancel</Button>

@@ -5,6 +5,7 @@
 	import { cn } from "$lib/utils.js";
 	import X from '@lucide/svelte/icons/x';
 	import { installFocusTracker, getLastExternalFocus } from "$lib/focus-tracker.js";
+	import { beginDialogOpen, endDialogOpen } from "$lib/dialog-open.js";
 
 	let {
 		ref = $bindable(null),
@@ -26,6 +27,14 @@
 		 * scrolls (html is overflow-hidden), so the lock guards nothing.
 		 */
 		preventScroll = false,
+		/** Classes for this dialog's overlay (the command menu's is clear). */
+		overlayClass = '',
+		/**
+		 * Mark <html> while open, so Linux hides the scrollbars behind the
+		 * dialog. A small centred dialog that covers no scrollbar skips it: the
+		 * flip restyles every scroll area in the app on open and close.
+		 */
+		markOpen = true,
 		/** @type {((e: Event) => void) | undefined} */
 		onCloseAutoFocus,
 		...restProps
@@ -35,6 +44,15 @@
 	// returns focus to a Dialog.Trigger automatically, but programmatically-opened
 	// dialogs (no trigger) would otherwise drop focus to <body>.
 	installFocusTracker();
+
+	// This wrapper mounts with its Dialog.Root, open or not, so the marker
+	// follows the content element instead: bits-ui sets `ref` while the dialog
+	// is drawn and back to null when it closes.
+	$effect(() => {
+		if (!ref || !markOpen) return;
+		beginDialogOpen();
+		return () => endDialogOpen();
+	});
 
 	/** @param {Event} e */
 	function handleCloseAutoFocus(e) {
@@ -50,17 +68,15 @@
 </script>
 
 <DialogPortal {...portalProps}>
-	<Dialog.Overlay />
+	<Dialog.Overlay class={overlayClass} />
 	<DialogPrimitive.Content
 		bind:ref
 		{preventScroll}
 		data-slot="dialog-content"
 		onCloseAutoFocus={handleCloseAutoFocus}
 		class={cn(
-			"bg-background text-foreground data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 ease-out flex flex-col gap-4 rounded-2xl border border-border/60 p-5 text-ui-sm elevate-3-rim w-full max-w-[calc(100%-2rem)] h-fit fixed inset-0 m-auto z-50 outline-none",
-			motion === 'pop'
-				? "data-closed:zoom-out-[0.96] data-open:zoom-in-[0.96] data-open:slide-in-from-bottom-1 duration-200"
-				: "duration-150",
+			"bg-background text-foreground data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 ease-out flex flex-col gap-4 rounded-xl border border-border/70 p-5 text-ui-sm elevate-3-rim w-full max-w-[calc(100%-2rem)] h-fit fixed inset-0 m-auto z-50 outline-none",
+			motion === 'pop' ? "duration-100" : "duration-75",
 			className
 		)}
 		{...restProps}

@@ -1,5 +1,6 @@
 <script>
   import { errorText } from '$lib/utils.js'
+  import { toastConnectionRemoved } from "$lib/connection-undo.js";
   import { tick, untrack, onDestroy } from "svelte";
   import Icon from "./Icon.svelte";
   import CloudflareLogin from "./CloudflareLogin.svelte";
@@ -43,6 +44,8 @@
     connectInflux,
     testFirestore,
     connectFirestore,
+    testConvex,
+    connectConvex,
     testSpanner,
     connectSpanner,
     testBigquery,
@@ -91,6 +94,7 @@
   import { ScrollArea } from "$lib/components/ui/scroll-area/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Dialog as DialogPrimitive } from "bits-ui";
+  import { beginDialogOpen, endDialogOpen } from "$lib/dialog-open.js";
   import ResizeHandle from "./ResizeHandle.svelte";
   import { cn } from "$lib/utils.js";
   import { IS_MAC, comboTitle } from '$lib/shortcuts.js';
@@ -101,7 +105,6 @@
   import { PROVIDERS, providerBuildConnection, providerWarm, providerToSaved, AUTH_FAILURE } from "$lib/providers.js";
   import { appBoringConnectionBar } from "$lib/stores/settings.js";
   import { providerOf, engineLabel, engineId } from "$lib/connection-provider.js";
-  import ConfirmDialog from "./ConfirmDialog.svelte";
   import { engineTint } from "$lib/engine-tint.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import { ODBC_PRESETS, GENERIC_ODBC, odbcPreset, presetOfDriverId, pickDriver, presetConnectionString } from "$lib/odbc-presets.js";
@@ -119,6 +122,8 @@
     initialEngine = $bindable(""),
     /** A saved connection to open straight into its form (sidebar Edit…). */
     initialEditId = $bindable(""),
+    /** Open on the New connection form (the sidebar's + on Connections). */
+    initialNew = $bindable(false),
     /**
      * A connection string handed over from outside (a stroke:// link or the
      * command line): read as if pasted, so the form opens filled in. Nothing
@@ -230,6 +235,7 @@
         { id: "cassandra", label: "Cassandra", desc: "Wide-column store (CQL)" },
         { id: "scylladb", label: "ScyllaDB", desc: "Cassandra-compatible wide-column store (CQL)" },
         { id: "firestore", label: "Firestore", desc: "Google Cloud document database" },
+        { id: "convex-url", label: "Convex (URL + key)", desc: "Self-hosted, local or cloud deployment with its admin key" },
         { id: "neo4j", label: "Neo4j", desc: "Graph database, also Aura (over HTTP)", beta: true },
         { id: "influxdb", label: "InfluxDB", desc: "Time series, 1.x, 2.x and 3.x (read-only)", beta: true },
       ],
@@ -287,6 +293,11 @@
           label: "PostHog",
           desc: "Product analytics in HogQL, read-only",
         },
+        {
+          id: "convex",
+          label: "Convex",
+          desc: "Reactive backend database, connect with a team token",
+        },
       ],
     },
   ];
@@ -323,6 +334,7 @@
     "nile",
     "upstash",
     "posthog",
+    "convex",
     "d1",
     "spanner",
     "bigquery",
@@ -341,6 +353,7 @@
     "cassandra",
     "scylladb",
     "firestore",
+    "convex-url",
   ];
   const driverItems = DRIVER_ORDER.map((id) =>
     ALL_DRIVERS.find((d) => d.id === id),
@@ -355,7 +368,7 @@
 
   // Provider (sign-in) ids are surfaced as cards on their own tab, so keep them
   // out of the manual Type dropdown.
-  const PROVIDER_IDS = ["neon", "supabase", "planetscale", "prisma", "tidb", "turso", "railway", "nile", "upstash", "posthog"];
+  const PROVIDER_IDS = ["neon", "supabase", "planetscale", "prisma", "tidb", "turso", "railway", "nile", "upstash", "posthog", "convex"];
   // Providers temporarily turned off (shown as a disabled tab, not connectable).
   /** @type {Set<string>} */
   const DISABLED_TABS = new Set();
@@ -419,7 +432,9 @@
     /** @type {any[]} */
     const out = [];
     for (const [kind, conns] of byKind) {
-      const open = !!savedQuery.trim() || !closedFolders.has(kind);
+      // The folder holding the connection being edited shows it, whatever the
+      // folder's saved state: a closed one hid which row the form belongs to.
+      const open = !!savedQuery.trim() || !closedFolders.has(kind) || (!!editingId && conns.some((c) => c.id === editingId));
       const first = conns[0];
       const mark = first.filePath === ":memory:" && (first.type === "sqlite" || first.type === "duckdb") ? `${first.type}-memory` : engineId(first);
       out.push({ key: `folder:${kind}`, header: true, kind, mark, count: conns.length, open });
@@ -565,6 +580,9 @@
   // Cassandra: contact points and an optional default keyspace.
   let cqlHosts = $state("127.0.0.1:9042");
   let cqlKeyspace = $state("");
+  // Convex by hand: the deployment URL and its admin or deploy key.
+  let cxUrl = $state("");
+  let cxKey = $state("");
   // Firestore: project, optional database, and how to sign in.
   let fsProject = $state("");
   let fsDatabase = $state("");
@@ -849,7 +867,7 @@
 
 
   /** Providers with an account flow, in the order they are offered. */
-  const PROVIDER_CARDS = ["neon", "supabase", "prisma", "planetscale", "tidb", "turso", "railway", "nile", "upstash", "posthog", "d1"];
+  const PROVIDER_CARDS = ["neon", "supabase", "prisma", "planetscale", "tidb", "turso", "railway", "nile", "upstash", "posthog", "convex", "d1"];
 
   /** Names for providers a URI can identify but the catalog has no card for. */
   const PROVIDER_LABELS = { "prisma-postgres": "Prisma Postgres" };
@@ -1033,6 +1051,11 @@
     // opening the picker and closing again doesn't ask about discarding changes
     // nobody made. Only editing a saved connection can be dirty.
     if (!editingId) baseline = snapshot();
+    // The form's first field takes the caret, its default selected so typing
+    // replaces it. Focus stayed in the picker's search, and the first key
+    // typed filtered the saved list instead. File engines have no host field;
+    // focusField does nothing there.
+    if (entryMode === "manual") void tick().then(() => focusField("cn-host"));
   }
 
   /** Back to the picker, keeping whatever has been typed so far. */
@@ -1294,6 +1317,8 @@
       };
     if (dbType === "mongodb")
       return { type: "mongodb", name: nm, uri: mongoUri.trim(), database: mongoDb.trim(), ...(ssh && { ssh }) };
+    if (dbType === "convex-url")
+      return { type: "convex", name: nm, url: cxUrl.trim(), apiKey: cxKey.trim() };
     if (dbType === "firestore")
       return {
         type: "firestore",
@@ -1460,7 +1485,9 @@
       description: fix ? fix.hint : msg,
       // Unrecognised failures show the driver's own words, so they get the
       // monospace treatment the toast already has for raw output.
-      ...(fix ? {} : { code: true }),
+      // A sentence of the app's own ("The saved credentials ... were
+      // rejected.") reads as prose; only raw output gets monospace.
+      ...(fix || /^[A-Z][^\n]{0,400}[.!?]$/.test(msg.trim()) ? {} : { code: true }),
       duration: 9000,
       ...(fix?.action
         ? { action: { label: fix.actionLabel, onClick: fix.action } }
@@ -1484,7 +1511,11 @@
         conn.filePath === ":memory:" &&
         (conn.type === "sqlite" || conn.type === "duckdb")
           ? `${conn.type}-memory`
-          : engineId(conn) || "postgres";
+          // Convex by hand has its own form; through the provider it opens
+          // on the provider's page.
+          : conn.type === "convex" && !conn.provider
+            ? "convex-url"
+            : engineId(conn) || "postgres";
       dbType = t;
       name = conn.name ?? "";
       host = conn.host ?? "127.0.0.1";
@@ -1510,6 +1541,8 @@
       mongoDb = conn.type === "mongodb" ? (conn.database ?? "") : "";
       fsProject = conn.projectId ?? "";
       fsDatabase = conn.type === "firestore" ? (conn.database ?? "") : "";
+      cxUrl = conn.type === "convex" ? (conn.url ?? "") : "";
+      cxKey = conn.type === "convex" ? (conn.apiKey ?? "") : "";
       fsAuth = conn.auth ?? "serviceAccount";
       fsKeyFile = conn.keyFile ?? "";
       fsEmulator = conn.emulatorHost ?? "localhost:8080";
@@ -1609,6 +1642,8 @@
       d1Oauth = false;
       libsqlUrl = "";
       libsqlToken = "";
+      cxUrl = "";
+      cxKey = "";
       couchUrl = "http://localhost:5984";
       ifxVersion = "2";
       ifxOrg = "";
@@ -1832,6 +1867,7 @@
     cassandra:   { database: "", user: "" },
     scylladb:    { database: "", user: "" },
     firestore:   { database: "", user: "" },
+    "convex-url": { database: "", user: "" },
     spanner:     { database: "", user: "" },
     bigquery:    { database: "", user: "" },
     snowflake:   { database: "", user: "" },
@@ -2064,6 +2100,11 @@
       return where && odbcMode === "fields" ? `${activeDriver.label} · ${where}` : activeDriver.label;
     }
     if (dbType === "firestore") return fsProject.trim() || "Firestore";
+    // A cloud deployment by its name (happy-otter-123); a local one keeps its port.
+    if (dbType === "convex-url")
+      return ((h) => (/^(\d+\.){3}\d+(:\d+)?$|^localhost(:\d+)?$/.test(h) ? h : h.split(".")[0]))(
+        cxUrl.trim().replace(/^\w+:\/\//, "").split("/")[0],
+      ) || "Convex";
     if (dbType === "influxdb") return database.trim() ? `${database.trim()} · InfluxDB` : "InfluxDB";
     if (dbType === "neo4j") {
       const at = couchUrl.trim().replace(/^\w+:\/\//, "").split(/[/:]/)[0];
@@ -2108,6 +2149,15 @@
   );
 
   /** @param {string} id */
+  /** Focus the open form's first visible field. @returns {boolean} whether one took focus */
+  function focusFirstFormField() {
+    const el = [...document.querySelectorAll('[data-connection-modal] input[id^="cn-"], [data-connection-modal] textarea[id^="cn-"]')]
+      .find((x) => x instanceof HTMLElement && x.getClientRects().length > 0 && !(/** @type {HTMLInputElement} */ (x).disabled));
+    if (!(el instanceof HTMLElement)) return false;
+    el.focus();
+    return document.activeElement === el;
+  }
+
   function focusField(id) {
     // Some engine forms prefix their field ids (cn-ch-*, cn-mssql-*, cn-redis-*);
     // fall through to the visible engine's variant so the one-click error fixes
@@ -2279,6 +2329,7 @@
     if (conn.type === "bigquery") return [[conn.projectId, conn.dataset].filter(Boolean).join("."), conn.auth === "emulator" ? "emulator" : null].filter(Boolean).join(" · ") || "—";
     if (conn.type === "spanner") return [conn.instanceId && conn.databaseId ? `${conn.instanceId}/${conn.databaseId}` : conn.projectId, conn.auth === "emulator" ? "emulator" : null].filter(Boolean).join(" · ") || "—";
     if (conn.type === "firestore") return [conn.projectId, conn.auth === "emulator" ? "emulator" : null].filter(Boolean).join(" · ") || "—";
+    if (conn.type === "convex") return String(conn.url ?? "").replace(/^https?:\/\//, "") || "—";
     if (conn.type === "cassandra") return [conn.hosts, conn.keyspace].filter(Boolean).join(" · ") || "—";
     if (conn.type === "dynamodb") return conn.endpoint || [conn.profile, conn.region].filter(Boolean).join(" · ") || "AWS";
     return conn.database || "—";
@@ -2308,6 +2359,8 @@
       clipboardDismissed = "";
       // Arriving from an engine chip skips the picker - that choice is already made.
       if (initialEngine) { pickEngine(initialEngine); initialEngine = ""; }
+      else if (initialNew) newConnectionForm();
+      initialNew = false;
       if (initialEditId) {
         const conn = saved.find((c) => c.id === initialEditId);
         initialEditId = "";
@@ -2331,24 +2384,26 @@
     });
   });
 
-  // Deleting also clears the connection's history, saved queries, charts and
-  // chats (purgeConnectionData), so it is asked first rather than done on click.
-  /** @type {{ id: string, name: string, fromKeyboard: boolean } | null} */
-  let pendingDelete = $state(null);
-  let confirmDeleteOpen = $state(false);
-
+  // Deleting asks nothing: the row goes now and the toast offers Undo. The
+  // purge of its history, saved queries, charts and chats waits out the undo
+  // window (removeConnection's `undoable`).
   /** @param {string} id @param {boolean} [fromKeyboard] */
   function handleDelete(id, fromKeyboard = false) {
     const conn = saved.find((c) => c.id === id);
-    pendingDelete = { id, name: conn?.name || conn?.database || conn?.host || conn?.filePath || "this connection", fromKeyboard };
-    confirmDeleteOpen = true;
+    if (!conn) return;
+    pendingDelete = { id, fromKeyboard };
+    confirmDelete();
+    toastConnectionRemoved(conn, () => { saved = loadSavedConnections().sort(byLastConnected); });
   }
+
+  /** @type {{ id: string, fromKeyboard: boolean } | null} */
+  let pendingDelete = null;
 
   function confirmDelete() {
     if (!pendingDelete) return;
     const { id, fromKeyboard } = pendingDelete;
     pendingDelete = null;
-    saved = removeConnection(id).sort(byLastConnected);
+    saved = removeConnection(id, { undoable: true }).sort(byLastConnected);
     if (id === lastId) {
       lastId = null;
       setLastConnectionId(null);
@@ -2392,6 +2447,7 @@
     if (conn.type === "elasticsearch" || conn.type === "opensearch") return connectElastic(conn);
     if (conn.type === "cassandra") return connectCassandra(conn);
     if (conn.type === "firestore") return connectFirestore(conn);
+    if (conn.type === "convex") return connectConvex(conn);
     if (conn.type === "spanner") return connectSpanner(conn);
     if (conn.type === "bigquery") return connectBigquery(conn);
     if (conn.type === "snowflake") return connectSnowflake(conn);
@@ -2961,6 +3017,7 @@
       }
       else if (p.type === "cassandra") await testCassandra(p);
       else if (p.type === "firestore") await testFirestore(p);
+      else if (p.type === "convex") await testConvex(p);
       else if (p.type === "spanner") await testSpanner(p);
       else if (p.type === "bigquery") await testBigquery(p);
       else if (p.type === "snowflake") await testSnowflake(p);
@@ -3164,6 +3221,8 @@
       apiToken,
       libsqlUrl,
       libsqlToken,
+      cxUrl,
+      cxKey,
       readOnly,
       sshEnabled,
       sshHost,
@@ -3201,6 +3260,7 @@
     if (dbType === "influxdb") return [couchUrl, database].filter(Boolean).join(" · ") || "—";
     if (isCqlForm) return cqlHosts || "—";
     if (dbType === "firestore") return fsProject || "—";
+    if (dbType === "convex-url") return cxUrl.replace(/^https?:\/\//, "") || "—";
     if (dbType === "spanner") return [fsProject, spInstance, spDatabase].filter(Boolean).join("/") || "—";
     if (dbType === "bigquery") return [fsProject, bqDataset].filter(Boolean).join(".") || "—";
     if (dbType === "snowflake") return [sfAccount, database].filter(Boolean).join(" · ") || "—";
@@ -3381,6 +3441,14 @@
       /* browser/non-Tauri env */
     }
   }
+  // Same open-dialog marker as ui/dialog's DialogContent: set while the
+  // dialog element is drawn, so app.css can hide the scrollbars behind it.
+  let dialogContentEl = $state(/** @type {HTMLElement | null} */ (null));
+  $effect(() => {
+    if (!dialogContentEl) return;
+    beginDialogOpen();
+    return () => endDialogOpen();
+  });
 </script>
 
 <!-- ⌘R / Ctrl+R rescans what's running locally while the dialog is open. The
@@ -3914,6 +3982,7 @@
       class="fixed inset-x-0 z-50 bg-black/65 data-open:animate-in data-closed:animate-out data-open:fade-in-0 data-closed:fade-out-0 ease-out duration-150"
     />
     <DialogPrimitive.Content
+      bind:ref={dialogContentEl}
       data-connection-modal
       style={modalInset}
       class="fixed inset-x-0 z-50 flex bg-background text-foreground outline-none data-open:animate-in data-closed:animate-out data-open:fade-in-0 data-closed:fade-out-0 data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] ease-out duration-200"
@@ -3923,6 +3992,9 @@
         // keyboard it drew a focus box around that icon in the header.
         if (!savedSearchEl) return;
         e.preventDefault();
+        // Opened onto one connection's form (Edit, from a failed connect):
+        // its first field, which is what is being fixed.
+        if (editingId && focusFirstFormField()) return;
         savedSearchEl.focus();
       }}
       onEscapeKeydown={(e) => {
@@ -3985,7 +4057,7 @@
                  the rail's far end, and in a 48px row against the panel's 40px,
                  it jumped across and down on every collapse. -->
             <div
-              class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1.5 ps-3 pe-2", isMacChrome && "ps-[92px]")}
+              class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1.5 ps-3 pe-2", isMacChrome && "ps-[78px]")}
               data-tauri-drag-region="deep"
             >
               <button
@@ -4312,7 +4384,7 @@
                lights' centre line instead of floating at an offset. It is also
                the window's drag area here. -->
           <div
-            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && !railOpen && "ps-[92px]")}
+            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && !railOpen && "ps-[78px]")}
             data-tauri-drag-region="deep"
           >
             {#if !railOpen}
@@ -4458,7 +4530,7 @@
                   bind:open={enginePickerOpen}
                   items={engineItems}
                   placeholder="Search databases…"
-                  contentClass="w-[26rem]"
+                  contentClass="w-72"
                   align="start"
                   onselect={(it) => pickEngine(it.value)}
                 >
@@ -4478,23 +4550,23 @@
                         {editingId ? name || activeDriver.label : activeDriver.label}
                       </span>
                       {#if activeDriver.beta}
-                        <span class="shrink-0 rounded-sm bg-primary/10 px-1 text-ui-3xs font-medium text-primary">Beta</span>
+                        <span class="shrink-0 text-ui-3xs text-muted-foreground">Beta</span>
                       {/if}
                       <Icon name="chevron-down" class="size-3.5 shrink-0 text-muted-foreground" />
                     </button>
                   {/snippet}
                   {#snippet item(it)}
                     <DbIcon id={it.value} class={cn("size-4 shrink-0", engineTint(it.value))} />
-                    <!-- No category per row: "Hosting providers" printed down five
-                         rows in a row was noise beside names that already say what
-                         they are. The category still matches in search (keywords). -->
-                    <span class="min-w-0 shrink-0 truncate">{it.label}</span>
+                    <!-- The name and nothing else. Each row used to carry its
+                         one-line blurb and a blue Beta chip too, and thirty rows
+                         of three texts read as clutter. The blurb (and the
+                         category) still match in search and show on hover. -->
+                    <span class="min-w-0 flex-1 truncate" title={it.desc}>{it.label}</span>
                     {#if it.beta}
-                      <span class="shrink-0 rounded-sm bg-primary/10 px-1 text-ui-3xs font-medium text-primary">Beta</span>
+                      <span class="shrink-0 text-ui-3xs text-muted-foreground">Beta</span>
                     {/if}
-                    <span class="min-w-0 flex-1 truncate text-ui-3xs text-muted-foreground">{it.desc}</span>
                     {#if it.value === dbType}
-                      <Icon name="check" class="size-3.5 shrink-0 text-primary" />
+                      <Icon name="check" class="size-3.5 shrink-0 text-muted-foreground" />
                     {/if}
                   {/snippet}
                 </SearchableMenu>
@@ -5723,6 +5795,19 @@
                               <Input id="cn-mongo-db" bind:value={mongoDb} placeholder="the string's, else the first one found" spellcheck="false" autocomplete="off" class={cn(inp, "font-mono")} />
                             </div>
 
+                            <!-- ── Convex (URL + key) ─────────────────────── -->
+                          {:else if dbType === "convex-url"}
+                            <div>
+                              <label for="cn-cx-url" class={lbl}>Deployment URL</label>
+                              <Input id="cn-cx-url" bind:value={cxUrl} placeholder="https://happy-otter-123.convex.cloud" spellcheck="false" autocomplete="off" class={cn(inp, "font-mono")} />
+                              <p class="mt-1 text-ui-3xs text-muted-foreground">The cloud URL, a self-hosted backend, or <span class="font-mono">http://127.0.0.1:3210</span> for <span class="font-mono">npx convex dev --local</span>.</p>
+                            </div>
+                            <div>
+                              <label for="cn-cx-key" class={lbl}>Deploy key or admin key</label>
+                              <PasswordInput id="cn-cx-key" bind:value={cxKey} placeholder="prod:happy-otter-123|ey…" class={inp} />
+                              <p class="mt-1 text-ui-3xs text-muted-foreground">Create a deploy key in the deployment's settings in the Convex dashboard. Self-hosted backends print an admin key with <span class="font-mono">generate_admin_key.sh</span>.</p>
+                            </div>
+
                             <!-- ── Firestore ──────────────────────────────── -->
                           {:else if dbType === "firestore" || dbType === "spanner" || dbType === "bigquery"}
                             {#if dbType === "bigquery"}
@@ -6402,7 +6487,7 @@
                    buttons at a single gap, which is how "Resume" ends up looking like
                    a peer of "Connect". 4px inside a group against 20px between them
                    is the 1:5 ratio that makes the split legible without a divider. -->
-                <div class="ml-auto flex shrink-0 items-center gap-5">
+                <div class="ml-auto flex min-w-0 items-center gap-5">
                   {#if activeConnectionName || (lastId && saved.find((c) => c.id === lastId))}
                   <div class="flex min-w-0 items-center gap-1">
                   <!-- Ending the live session belongs next to resuming it: both act
@@ -6425,7 +6510,7 @@
                     {@const lastConn = saved.find((c) => c.id === lastId)}
                     <Button
                       variant="ghost"
-                      class="max-w-[12.5rem] text-muted-foreground"
+                      class="min-w-0 shrink max-w-[17.5rem] text-muted-foreground"
                       disabled={isBusy}
                       title={`Resume ${lastConn.name} (${comboTitle('Mod+Shift+Enter')})`}
                       aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
@@ -6625,18 +6710,6 @@
   </DialogPrimitive.Portal>
 </DialogPrimitive.Root>
 
-<ConfirmDialog
-  bind:open={confirmDeleteOpen}
-  icon="trash-2"
-  title="Delete connection?"
-  description={`"${pendingDelete?.name ?? ''}" will be removed from your saved connections.`}
-  note="Its query history, saved queries, charts and AI chats are deleted with it. This can't be undone."
-  confirmLabel="Delete"
-  confirmIcon="trash-2"
-  variant="destructive"
-  onconfirm={confirmDelete}
-  oncancel={() => (pendingDelete = null)}
-/>
 
 <style>
   /* The modal is portalled to <body>, outside #app, so it never inherits the

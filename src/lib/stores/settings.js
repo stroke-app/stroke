@@ -30,28 +30,23 @@ import { DEFAULT_EDITOR_THEME, normalizeEditorTheme } from '$lib/themes/editor-t
 const STORAGE_KEY = 'stroke:settings'
 
 /**
- * Whether the OS should own scrolling, when the user has expressed no preference.
- *
- * Eased scrolling is ours: wheel deltas are accumulated and `scrollTop` is walked
- * toward the target one frame at a time. That is a real improvement over a
- * discrete mouse wheel, which otherwise jumps a fixed notch with no motion at all.
- *
- * It is the wrong thing on macOS. The OS has ALREADY applied momentum and rubber
- * banding to a trackpad's deltas by the time they reach us, so easing them again
- * is a second filter on top of a filter: every gesture trails its fingers by the
- * length of our ease, which is exactly what "the scrolling feels laggy" describes.
- * It also costs a non-passive wheel listener, which puts the main thread in front
- * of every tick on the one platform whose compositor did not need it.
- *
- * So: OS-owned on macOS, eased elsewhere. Either way Settings → Appearance →
- * Native scrolling is the override, and an explicit choice always wins over this.
+ * Native OS scrolling by default on every platform (macOS, Windows, Linux).
+ * Modern desktops and Precision Touchpads already apply native momentum and
+ * scroll physics; intercepting wheel events with a non-passive JS listener
+ * feels floaty and adds latency. Users with a notched desktop mouse who prefer
+ * JS easing can still opt in via Settings -> Appearance -> Native scrolling.
  */
 export function defaultNativeScroll() {
-  return detectOs() === 'macos'
+  return true
+}
+
+/** Panels slide where WebKit composites on the GPU (macOS, Windows), not on Linux. */
+export function defaultSlidePanels() {
+  return false
 }
 
 /** One-shot marker for the migration in `loadSettings` (see there for why). */
-const SCROLL_DEFAULT_KEY = 'stroke:scroll-default-v2'
+const SCROLL_DEFAULT_KEY = 'stroke:scroll-default-v3'
 const scrollDefaultApplied = () => {
   try { return localStorage.getItem(SCROLL_DEFAULT_KEY) === '1' } catch { return true }
 }
@@ -144,7 +139,7 @@ function pushProxySettings(proxy) {
     .catch((e) => { _proxySent = ''; console.warn('proxy settings not applied:', e) })
 }
 
-/** @typedef {{ theme: ThemeId, zoom: number, font: FontId, iconStyle: IconStyleId, iconSet: IconSetId, tableStyle: TableStyleId, jsonTheme: JsonThemeId, editorTheme: import('$lib/themes/editor-themes.js').EditorThemeId, mcpAutoStart: boolean, launchAtLogin: boolean, autoUpdate: boolean, autoReconnectOnStartup: boolean, previewDmlBeforeApply: boolean, defaultDataView: string, paginationMode: string, maxQueryHistory: number, connectTimeoutMs: number, socketTimeoutMs: number, maxAllowedPacket: number, sessionTimezone: string, displayTimezone: string, vimMode: boolean, cmdkAiEnabled: boolean, liveModeEnabled: boolean, sidebarStyle: SidebarStyleId, aiInTab: boolean, lazyWideColumns: boolean, nullSortOrder: string, agentChatFontSize: number, agentCodeFontSize: number, agentThinkingStyle: string, agentShowQueryCards: boolean, agentWebAccess: boolean, tableTextAlign: string, telemetry: boolean, jsonWordWrap: boolean, nativeScroll: boolean, rowSpacing: RowSpacingId, motion: MotionId, animatePanels: boolean, quitGuard: boolean, reopenTabs: boolean, multiConnection: boolean, studioShare: boolean, treeFocusOnSwitch: boolean, boringConnectionBar: boolean, zebraRows: boolean, showRowNumbers: boolean, showRelationColumns: boolean, showMenuBar: boolean, numberGrouping: boolean, imagePreview: boolean, openUrlsOnClick: boolean, highlightActiveRow: boolean, fkAutoExpandJson: boolean, gridFontSize: number, autoSaveQueries: boolean, streamResults: boolean, sqlUndo: boolean, sidebarComments: boolean, sidebarRememberGroups: boolean, sqlFormat: import('$lib/sql-format-options.js').SqlFormatOptions, sqlEditor: import('$lib/sql-editor-options.js').SqlEditorOptions, shareDefaults: Record<string, any> | null, proxy: ProxySettings, fonts: import('$lib/fonts.js').FontSettings }} AppSettings */
+/** @typedef {{ theme: ThemeId, zoom: number, font: FontId, iconStyle: IconStyleId, iconSet: IconSetId, tableStyle: TableStyleId, jsonTheme: JsonThemeId, editorTheme: import('$lib/themes/editor-themes.js').EditorThemeId, mcpAutoStart: boolean, launchAtLogin: boolean, autoUpdate: boolean, autoReconnectOnStartup: boolean, previewDmlBeforeApply: boolean, defaultDataView: string, paginationMode: string, maxQueryHistory: number, connectTimeoutMs: number, socketTimeoutMs: number, maxAllowedPacket: number, sessionTimezone: string, displayTimezone: string, vimMode: boolean, cmdkAiEnabled: boolean, liveModeEnabled: boolean, sidebarStyle: SidebarStyleId, aiInTab: boolean, lazyWideColumns: boolean, nullSortOrder: string, agentChatFontSize: number, agentCodeFontSize: number, agentThinkingStyle: string, agentShowQueryCards: boolean, agentWebAccess: boolean, tableTextAlign: string, telemetry: boolean, jsonWordWrap: boolean, nativeScroll: boolean, rowSpacing: RowSpacingId, motion: MotionId, slidePanels: boolean, insetLayout: boolean, quitGuard: boolean, reopenTabs: boolean, multiConnection: boolean, studioShare: boolean, treeFocusOnSwitch: boolean, boringConnectionBar: boolean, zebraRows: boolean, showRowNumbers: boolean, showRelationColumns: boolean, showMenuBar: boolean, numberGrouping: boolean, imagePreview: boolean, openUrlsOnClick: boolean, highlightActiveRow: boolean, fkAutoExpandJson: boolean, gridFontSize: number, autoSaveQueries: boolean, streamResults: boolean, sqlUndo: boolean, sidebarComments: boolean, sidebarRememberGroups: boolean, sqlFormat: import('$lib/sql-format-options.js').SqlFormatOptions, sqlEditor: import('$lib/sql-editor-options.js').SqlEditorOptions, shareDefaults: Record<string, any> | null, proxy: ProxySettings, fonts: import('$lib/fonts.js').FontSettings }} AppSettings */
 
 /**
  * UI type scale in design pixels: `[step, font-size, line-height?]`, matching
@@ -181,20 +176,20 @@ export const FONT_PRESETS = {
   // headings. Data and SQL stay in JetBrains Mono. All three ship with the app.
   claude: {
     label: 'Claude',
-    description: 'Inter + Source Serif headings',
+    description: 'Inter + Source Serif titles',
     sans: '"Inter Variable", ui-sans-serif, system-ui, sans-serif',
     mono: '"JetBrains Mono Variable", ui-monospace, monospace',
     heading: '"Source Serif 4 Variable", ui-serif, Georgia, serif',
   },
   geist: {
     label: 'Geist',
-    description: 'Clean variable sans',
+    description: 'Geist + Geist Mono',
     sans: '"Geist Variable", ui-sans-serif, system-ui, sans-serif',
     mono: '"Geist Mono Variable", ui-monospace, monospace',
   },
   serif: {
     label: 'Serif',
-    description: 'Editorial serif UI',
+    description: 'Serif + system mono',
     sans: 'ui-serif, "New York", "Iowan Old Style", Georgia, "Times New Roman", serif',
     mono: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace',
   },
@@ -203,7 +198,7 @@ export const FONT_PRESETS = {
   // UI font (Segoe UI, Cantarell, ...).
   apple: {
     label: IS_MAC ? 'SF Pro' : IS_WINDOWS ? 'Segoe UI' : 'System',
-    description: IS_MAC ? 'macOS system font + SF Mono' : IS_WINDOWS ? 'Windows system font + JetBrains Mono' : "Your system's UI font + JetBrains Mono",
+    description: IS_MAC ? 'SF Pro + SF Mono' : IS_WINDOWS ? 'Segoe UI + JetBrains Mono' : 'System UI + JetBrains Mono',
     keywords: ['SF Pro', 'San Francisco', 'Apple', 'Segoe UI', 'Windows', 'System', 'macOS', 'native'],
     sans: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
     // A Mac has SF Mono. Windows and Linux get the JetBrains Mono that ships
@@ -223,7 +218,7 @@ export const FONT_PRESETS = {
   },
   mono: {
     label: 'Mono',
-    description: 'All-monospace terminal feel',
+    description: 'JetBrains Mono, Inter menus',
     sans: '"JetBrains Mono Variable", ui-monospace, monospace',
     mono: '"JetBrains Mono Variable", ui-monospace, monospace',
     // Data and panels stay monospace. Paragraphs of chat prose read badly set
@@ -236,7 +231,7 @@ export const FONT_PRESETS = {
   // The four below also ship with the app (fontsource imports in app.css).
   fira: {
     label: 'Fira Code',
-    description: 'Inter + Fira Code ligatures',
+    description: 'Inter + Fira Code',
     sans: '"Inter Variable", ui-sans-serif, system-ui, sans-serif',
     mono: '"Fira Code Variable", ui-monospace, monospace',
   },
@@ -248,7 +243,7 @@ export const FONT_PRESETS = {
   },
   space: {
     label: 'Space Grotesk',
-    description: 'Geometric sans + JetBrains Mono',
+    description: 'Space Grotesk + JetBrains Mono',
     sans: '"Space Grotesk Variable", ui-sans-serif, system-ui, sans-serif',
     mono: '"JetBrains Mono Variable", ui-monospace, monospace',
   },
@@ -277,6 +272,9 @@ export const FONT_PRESETS = {
 // UI here, each hinted for its platform's renderer. Geist, a web font, drew
 // thin and soft on Windows next to everything else on screen. Linux keeps
 // Geist, since its system UI font varies by desktop.
+// The system face on macOS (SF Pro) and Windows (Segoe UI). Linux has no
+// system face worth the name - it resolved to DejaVu or Liberation - so it
+// gets Geist, which ships with the app.
 export const DEFAULT_FONT = IS_MAC || IS_WINDOWS ? 'apple' : 'geist'
 /** @returns {FontId} */
 function normalizeFont(/** @type {unknown} */ id) {
@@ -617,10 +615,16 @@ export const DEFAULT_SETTINGS = {
   nativeScroll: defaultNativeScroll(),
   rowSpacing: DEFAULT_ROW_SPACING,
   motion: DEFAULT_MOTION,
-  // The terminal dock and the AI panel slide open and closed. Off by default:
-  // on Linux the slide dropped frames, and an instant panel reads as fast.
-  // (Was `panelMotion`, on by default; renamed so every install starts off.)
-  animatePanels: false,
+  // The sidebar, the terminal dock and the AI panel slide open and closed.
+  // Off everywhere: panels appear at once, which reads faster. (Was a platform
+  // default, on for macOS and Windows; `stroke:panels-static-v1` turns that
+  // stored `true` off once.)
+  slidePanels: defaultSlidePanels(),
+  // The page sits in a rounded panel inset from the window, the sidebar, title
+  // and status bars around it on one canvas. Off (the default): the flat
+  // layout, edge to edge. Was `insetPanel`, on by default for one release;
+  // the new key starts everyone back on flat.
+  insetLayout: false,
   quitGuard: true,
   reopenTabs: true,
   multiConnection: false,
@@ -979,11 +983,17 @@ export function loadSettings() {
       if (font === 'claude' || font === 'mono') { font = DEFAULT_FONT; settingsMigrated = true }
       markFontGeistDefaultApplied()
     }
-    // Windows moves to its system face once, from the Geist default it had.
+    // Windows & Linux move to the OS system face once, from the Geist default they had.
     try {
       if (IS_WINDOWS && localStorage.getItem('stroke:font-windows-system-v1') !== '1') {
         if (font === 'geist') { font = DEFAULT_FONT; settingsMigrated = true }
         localStorage.setItem('stroke:font-windows-system-v1', '1')
+      }
+      // Linux goes back to Geist once: the system face it was moved to drew
+      // as DejaVu or Liberation. Only the old default moves; a pick stays.
+      if (!IS_MAC && !IS_WINDOWS && localStorage.getItem('stroke:font-linux-geist-v1') !== '1') {
+        if (font === 'apple') { font = 'geist'; settingsMigrated = true }
+        localStorage.setItem('stroke:font-linux-geist-v1', '1')
       }
     } catch {}
     const iconStyle = normalizeIconStyle(parsed.iconStyle)
@@ -1030,7 +1040,16 @@ export function loadSettings() {
     }
     const rowSpacing = normalizeRowSpacing(parsed.rowSpacing)
     const motion = normalizeMotion(parsed.motion)
-    const animatePanels = parsed.animatePanels === true
+    let slidePanels = typeof parsed.slidePanels === 'boolean' ? parsed.slidePanels : defaultSlidePanels()
+    // The slide was on by default on macOS and Windows. Turn it off once;
+    // anyone who turns it back on afterwards keeps it.
+    try {
+      if (localStorage.getItem('stroke:panels-static-v1') !== '1') {
+        if (slidePanels) { slidePanels = false; settingsMigrated = true }
+        localStorage.setItem('stroke:panels-static-v1', '1')
+      }
+    } catch {}
+    const insetLayout = parsed.insetLayout === true
     const quitGuard = parsed.quitGuard !== false
     const reopenTabs = parsed.reopenTabs !== false
     const multiConnection = parsed.multiConnection === true
@@ -1083,7 +1102,7 @@ export function loadSettings() {
     const agentShowQueryCards = parsed.agentShowQueryCards === true
     const agentWebAccess = parsed.agentWebAccess === true
     const tableTextAlign = TABLE_ALIGN_IDS.includes(parsed.tableTextAlign) ? parsed.tableTextAlign : DEFAULT_TABLE_ALIGN
-    _settingsCache = { theme, zoom, font, iconStyle, iconSet, tableStyle, jsonTheme, editorTheme, mcpAutoStart, launchAtLogin, autoUpdate, autoReconnectOnStartup, previewDmlBeforeApply, defaultDataView, paginationMode, maxQueryHistory, connectTimeoutMs, socketTimeoutMs, maxAllowedPacket, sessionTimezone, displayTimezone, vimMode, cmdkAiEnabled, liveModeEnabled, sidebarStyle, aiInTab, lazyWideColumns, nullSortOrder, agentChatFontSize, agentCodeFontSize, agentThinkingStyle, agentShowQueryCards, agentWebAccess, tableTextAlign, telemetry, jsonWordWrap, nativeScroll, rowSpacing, motion, animatePanels, quitGuard, reopenTabs, multiConnection, studioShare, treeFocusOnSwitch, boringConnectionBar, zebraRows, showRowNumbers, showRelationColumns, showMenuBar, numberGrouping, imagePreview, openUrlsOnClick, highlightActiveRow, fkAutoExpandJson, gridFontSize, autoSaveQueries, streamResults, sqlUndo, sidebarComments, sidebarRememberGroups, sqlFormat, sqlEditor, shareDefaults, proxy, fonts }
+    _settingsCache = { theme, zoom, font, iconStyle, iconSet, tableStyle, jsonTheme, editorTheme, mcpAutoStart, launchAtLogin, autoUpdate, autoReconnectOnStartup, previewDmlBeforeApply, defaultDataView, paginationMode, maxQueryHistory, connectTimeoutMs, socketTimeoutMs, maxAllowedPacket, sessionTimezone, displayTimezone, vimMode, cmdkAiEnabled, liveModeEnabled, sidebarStyle, aiInTab, lazyWideColumns, nullSortOrder, agentChatFontSize, agentCodeFontSize, agentThinkingStyle, agentShowQueryCards, agentWebAccess, tableTextAlign, telemetry, jsonWordWrap, nativeScroll, rowSpacing, motion, slidePanels, insetLayout, quitGuard, reopenTabs, multiConnection, studioShare, treeFocusOnSwitch, boringConnectionBar, zebraRows, showRowNumbers, showRelationColumns, showMenuBar, numberGrouping, imagePreview, openUrlsOnClick, highlightActiveRow, fkAutoExpandJson, gridFontSize, autoSaveQueries, streamResults, sqlUndo, sidebarComments, sidebarRememberGroups, sqlFormat, sqlEditor, shareDefaults, proxy, fonts }
     // A migrated value is saved at once, or the next launch reads the old one.
     if (settingsMigrated) {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(_settingsCache)) } catch {}
@@ -1124,21 +1143,33 @@ export function saveSettings(settings) {
  * @param {{ sans: string, mono: string, reading?: string, chrome?: string }} preset
  */
 function applyFontSurfaces(root, fonts, preset) {
-  const pick = (/** @type {string} */ id) => (fonts.separate ? faceStack(id) : null)
-  const ui = pick(fonts.ui)
+  // An installed family picked as the app font: a proportional one sets the
+  // interface, a fixed-width one sets everything, data and code included.
+  const appFamily = faceStack(fonts.app, preset.sans)
+  const appMono = appFamily && fonts.appMono ? faceStack(fonts.app, preset.mono) : null
+  const sans = appFamily ?? preset.sans
+  const mono = appMono ?? preset.mono
+  if (appFamily) {
+    setStyleVar(root, '--font-sans', sans)
+    setStyleVar(root, '--font-chrome', sans)
+    setStyleVar(root, '--heading-font', sans)
+    if (appMono) setStyleVar(root, '--font-mono', mono)
+  }
+  const pick = (/** @type {string} */ id, /** @type {string} */ fallback) => (fonts.separate ? faceStack(id, fallback) : null)
+  const ui = pick(fonts.ui, sans)
   if (ui) {
     setStyleVar(root, '--font-sans', ui)
     // The chrome and headings go with the interface face.
     setStyleVar(root, '--font-chrome', ui)
     setStyleVar(root, '--heading-font', ui)
   }
-  setStyleVar(root, '--reading-font', pick(fonts.chat) ?? ui ?? preset.reading ?? preset.sans)
-  // Unset, each falls back where it always did: the editor to its own code
-  // face (app.css), the grid to the preset's mono, the terminal to the editor.
-  setOrClearVar(root, '--editor-font-family', pick(fonts.code))
-  setOrClearVar(root, '--grid-font', pick(fonts.grid))
-  setOrClearVar(root, '--terminal-font', pick(fonts.terminal))
-  setAttr(root, 'data-smoothing', fonts.smoothing === 'system' ? 'system' : null)
+  setStyleVar(root, '--reading-font', pick(fonts.chat, sans) ?? ui ?? appFamily ?? preset.reading ?? preset.sans)
+  // Unset, each follows the font's mono (app.css): the editor and the grid
+  // directly, the terminal through the editor.
+  setOrClearVar(root, '--editor-font-family', pick(fonts.code, mono))
+  setOrClearVar(root, '--grid-font', pick(fonts.grid, mono))
+  setOrClearVar(root, '--terminal-font', pick(fonts.terminal, mono))
+  setAttr(root, 'data-smoothing', fonts.smoothing === 'grayscale' ? 'grayscale' : 'system')
 }
 
 /** @param {HTMLElement} el @param {string} prop @param {string | null} value */
@@ -1344,7 +1375,8 @@ function applySettingsNow(settings, root, theme, zoom, dark) {
   const font = normalizeFont(settings.font)
   setStyleVar(root, '--font-sans', FONT_PRESETS[font].sans)
   // For CSS that depends on the face (the Windows weight bump is Geist's, not Segoe's).
-  setAttr(root, 'data-font', font)
+  // An installed family is drawn at its own weight, as the system faces are.
+  setAttr(root, 'data-font', normalizeFontSettings(settings.fonts).app ? 'custom' : font)
   setStyleVar(root, '--font-mono', FONT_PRESETS[font].mono)
   setStyleVar(root, '--heading-font', FONT_PRESETS[font].heading ?? FONT_PRESETS[font].sans)
   setStyleVar(root, '--reading-font', FONT_PRESETS[font].reading ?? FONT_PRESETS[font].sans)
@@ -1368,7 +1400,8 @@ function applySettingsNow(settings, root, theme, zoom, dark) {
   // query in app.css decides; the other two override it in either direction.
   const motion = normalizeMotion(settings.motion)
   setAttr(root, 'data-motion', motion === 'system' ? null : motion)
-  setAttr(root, 'data-panel-motion', settings.animatePanels === true ? null : 'off')
+  setAttr(root, 'data-panel-motion', settings.slidePanels === true ? null : 'off')
+  setAttr(root, 'data-layout', settings.insetLayout === true ? 'inset' : null)
   // macOS ⌘Q: a second press (or a held key) quits. The menu lives in Rust.
   if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('set_quit_guard', { on: settings.quitGuard !== false })).catch(() => {})
   setStore(appMotion, motion)

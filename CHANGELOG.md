@@ -4,6 +4,283 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.9.2] - 2026-11-28
+
+### Changes
+- Give the title bar and sidebar footer room at the edges (#450)
+
+
+## [3.9.1] - 2026-11-28
+
+### Changes
+- Add Count of rows as a chart value (#449)
+
+
+## [3.9.0] - 2026-11-28
+
+### Changes
+- Fix the blank terminal dock and hung psql sessions (#448)
+
+
+## [3.8.9] - 2026-11-27
+
+### Changes
+- Explain why the Arch update could not ask for a password (#447)
+
+
+## [3.8.8] - 2026-11-27
+
+### Bug Fixes
+- The sign-in screen could appear after an update or a restart when the system keyring answered slowly at launch. The app now retries the keyring and stays signed in on its signed account cache meanwhile.
+- With the table search focused, clicking the filter, sort or column icons beside it often missed: the field shrank on blur and the icons slid under the pointer. The field no longer changes width on focus.
+- Scrolling a large table into rows still loading stuttered while those rows faded in. They now appear in one frame.
+- A toast with a long message squeezed its text into a narrow column beside its button; the button now goes under the text. Connection errors written as plain sentences are no longer set in monospace.
+
+### Changes
+- The flat layout is back as the default. The inset content panel is still in Settings, Appearance.
+- Geist is the default font on Linux.
+- Focused fields show a firmer 2px accent edge.
+- The status bar is shorter, the Live toggle is a plain status item, the Linux title bar is 32px, and the close-with-unsaved-changes dialog uses the app's own buttons.
+
+
+## [3.8.7] - 2026-11-27
+
+### Bug Fixes
+- Stop in Find in database left each table's search running on the server, holding connections. Stopping, or starting a new search, now cancels them (Postgres).
+
+### Changes
+- The command menu opens in under 100 ms on Linux: it appears without a fade, over the page without dimming it.
+- The sidebar's table list is one Tab stop: the arrow keys move through the tables, Tab leaves for the grid and Shift+Tab goes back to the filter.
+- Applying a single cell edit saves it at once and offers Undo, which puts the old value back. Several changes, deletes and new rows still open the review first.
+
+
+## [3.8.6] - 2026-11-27
+
+### New Features
+
+#### Layout and motion
+- **Inset content panel** - The page sits in a rounded panel, with the sidebar, title bar and status bar around it on one background. Settings, Appearance, Inset content panel turns it off.
+- **Sliding sidebar** - Ctrl+B / ⌘B slides the sidebar out and back while the page moves into the space. Menus grow from the button that opened them and dialogs settle into place. On by default on macOS and Windows; Settings, Appearance, Animate panels. While the sidebar is hidden, a button at the start of the tab bar brings it back.
+- **Back and forward** - Move through the tabs you visited with the ‹ › buttons at the start of the tab bar, or Ctrl+[ and Ctrl+] (⌘[ and ⌘]).
+- **New tab button** - A + after the last tab.
+- **Rename a query editor tab** - Double-click it, or right-click and Rename Tab. The name stays when the app reopens.
+
+#### Keyboard and search
+- **Shortcuts in tooltips** - Every tooltip shows its shortcut as keys, and the next tooltip along a toolbar appears at once.
+- **Looser command search** - Type letters with some left out: "stng" finds Settings. The pages you picked last sit at the top of an empty command menu.
+- **Table row keys** - On a focused sidebar table, Space peeks at its columns, P pins it, X selects it and Ctrl+C / ⌘C copies its name.
+- **Recent tables** - The new tab page lists the tables you opened last.
+- **Searchable tab list** - The menu at the end of the tab bar has a search field and opens on the tab in front.
+
+### Bug Fixes
+- Clearing AI chat history deleted every conversation with no way back. It offers Undo now, as clearing the activity log does. Key changes in the document and DynamoDB editors ask first.
+- The sidebar filter shrank to a few letters beside the schema picker.
+- Success, warning, error, info and accent text, and highlighted SQL, now read clearly in every theme.
+- At the smallest window size the SQL results pane kept its width and its toolbar stayed whole.
+- ? and Ctrl+? / ⌘? never opened the keyboard shortcuts.
+- A connection that fails because nothing answered says where, instead of showing the driver's full report. The connection being opened shows a spinner in the sidebar, and clicking another one meanwhile says it is still connecting.
+- / focuses the sidebar's table filter on pages without a search of their own (it went to the connection search).
+- After clicking a button, the browser's own tooltip no longer shows over the menu it opened.
+- The command menu kept its groups in a fixed order whatever you typed, so "ai" put Advisor first and Enter opened it. The best match now comes first, and two letters no longer match inside the middle of a hidden keyword.
+- Back and forward stopped at pages that put the caret in their editor on their own (the SQL editor, an empty JSON viewer).
+- Each snapshot on the Schema timeline shows its table count again.
+- The theme list in the command menu opened at the top with the current theme out of sight, and every dropdown opened on its first row. Both open on the current choice now, scrolled into view.
+- The theme picker previewed whatever rose to the top as you typed, so typing a name repainted the whole app at each letter. Only arrow keys and the pointer preview now.
+- Settings searches and other search fields lit up purple instead of the accent colour on most Linux and Windows screens.
+- The Resume button on the connect screen cut the connection name short with room to spare.
+- In the sidebar's More menu, Recent's count sat where its shortcut belongs.
+- Typing "queries" in Go to page opened Instance insights: a command whose keywords start with the word now ranks above one whose keywords end with it.
+- After a new row was discarded, the next Add left the caret on the Add button. A new row also put the caret in a uuid key with a default instead of the first column it needs.
+- Ctrl+Shift+6 showed Find & replace with the caret still in the grid.
+- The AI model picker opened on Stroke Free instead of the model in use.
+- A connection's hover card printed the engine's id (sqlite) instead of its name.
+- With the database unreachable, a table refresh waited over a minute with every control greyed out, and a SQL Stop sat on Stopping. The refresh button stops a slow load, a first load offers Stop after 6 seconds, and Stop ends a run whose cancel goes unanswered.
+- The Enums tab called every enum unused, and Find in database cut a long value before the match it found.
+- The Enums tab and Database info: enum values read as one run of words, and a 1.4 GB database said 1444 MB.
+- The New snapshot window had no focus, Escape or dialog role, and Enter in its title did nothing.
+- After choosing an engine, the first key typed filtered the saved connections instead of going into Host.
+- With the pointer resting over the command menu or a select menu, typing moved the highlight to whatever row slid under the pointer, and Enter picked that row. The best match keeps the highlight until the pointer moves.
+- Ctrl+F on a page with its own search (activity log, extensions, saved queries) went to the sidebar filter.
+- A computed SQLite column (sum(x), a CASE) showed null as its type, and the ghost semicolon sat after a run's timing instead of against the statement.
+- A bar chart of 20 rows in the results pane printed all 20 values over one another; values that would collide are left out.
+- SQLite query plans showed rows 0 and own cost 0.00 on every step, numbers SQLite never gives.
+- Find in database could sit on "Searching 184 of 185 tables" with no word on which table and no way out. It names the last tables it is reading and offers Stop, keeping what was found.
+- Security's roles header said 0 roles while they loaded.
+- Two queries separated only by a blank line ran as one and failed with a syntax error; the error now offers Add ;, which splits them and runs the one at the caret. A trailing comment ending in all, as or in no longer hides the missing ; warning.
+- A table opened from the command menu takes the keyboard in its grid, and the ORM runner puts the caret in its code when it comes to the front, as the SQL editor does.
+- Ctrl+Shift+G opened the code editor's own search bar inside the SQL editor and the ORM runner instead of Find in database, the command the menus list on it.
+
+### Changes
+- Deleting a saved connection, AI chat, dashboard, dashboard card, saved chart, saved table view, virtual column, diagram or schema snapshot, or clearing the activity log or chat history, asks nothing and offers Undo for 8 seconds instead.
+- Every dialog's main button is drawn in the accent colour.
+- Toolbars group their buttons with space instead of thin dividers, and empty-state headings are larger and lighter.
+- Shortcuts print the same way in every menu row, radio and checkbox rows included.
+- On a new install, notifications appear in the bottom right corner, clear of the tab bar. Settings, Appearance moves them.
+- A notification's Undo, or any other action, sits beside its message.
+- Dialogs and the command menu are white in light themes (they took the grey of the page around the panel) and a step lighter than the page in dark ones. Every page in the content panel now shares one background; the AI view, Advisor and Diagrams sat a shade darker.
+- The command menu, the Schema explorer and switching between tables are faster. Typing in the command menu takes about half the time per letter it did, and drilling into Tables or Connections starts with an empty search.
+- Grid checkboxes show on the row you point at, and on every row once you select one.
+- Empty pages share one design, with the first step as a button. Diagrams, Dashboard and Schema timeline hide their lists and toolbars until there is something in them.
+- Picking a "Did you mean" name after a failed SELECT runs it again, so the error gives way to the rows. A write still waits for Run.
+- Search tables, Go to page and the theme picker in the command menu take a third to half the time per letter, and moving through grid cells with the arrow keys does less work per key.
+- Tooltips wait for the pointer to move, so a button that slides under a still cursor no longer pops one up.
+- The Snippets settings and the result map use the app's own select menu instead of the system one.
+- The sidebar's connections take arrow keys from the search, and the row with focus shows it.
+- Closing a notebook with unsaved changes offers Undo.
+- Data diff picks its connection, database, schema and table from the app's select menu, and every table row's menu offers Open in schema diagram.
+- A new notebook opens with the caret in its cell, Recent table names use the full row width, and the peek card shows long table names whole.
+- Searching Settings or the keyboard shortcuts matches at the start of words, so "port" no longer lists every Import and Export, and "tab" no longer lists Switch database.
+- Both export menus list each format with a short description and without a repeated icon. Ctrl+Shift+E is named Toggle AI panel, which is what it opens.
+- Menus and dialogs lost their leftover icon tiles and repeated row icons; the tab menu, Relations headers and Structure view's Unique column read like the rest of the app, and Structure says No default where a NOT NULL column has none.
+- Empty Dashboard, Policies and Charts pages show one way to add the first item instead of two.
+- Show / hide columns keeps the keyboard on the row just toggled.
+- The schema diagram remembers its layout: a schema laid out before opens at once after a restart instead of spending seconds on Laying out the diagram. Any change to its tables or settings lays it out again.
+- Labels that were still in Title Case read in sentence case like the rest: query editor tabs, the Security tabs, Account & sync, Instance insights table headers, Local servers and the MCP server window.
+- A failed connect offers Edit, which opens that connection's settings with the caret in its first field.
+- An empty table offers Add row, and the command menu has the table's Structure, which was only in the toolbar's overflow menu.
+- The ORM runner, activity log, record view and role SQL dialog use the shared search field, segmented filter and keycaps; search icons sit at the same inset in every hand-built search box.
+- The structure view on read-only engines drops its dropdown arrows, and its tabs share one font. Data diff marks its row filter with the structure view's pill.
+- The relation tree's table list and a role's grants load behind skeletons instead of a spinner.
+- Reset (or Alt+Backspace) on staged table edits offers Undo for 8 seconds instead of losing them for good.
+- The command menu finds Close tab, Close other tabs, Reopen closed tab, Pin tab, New table, the open table's Filter, Sort, Columns, Add row, Find and replace, Refresh, views (Table, JSON, Record, Text, Chart) and Open in SQL editor, the SQL editor's Run all, Run statement, Format, Save and Begin transaction, and Zoom and Full screen. The open tabs list closes tabs as well as switching to them.
+- Typing on the New tab page opens the command menu with the typed letters already in its search.
+
+
+## [3.8.5] - 2026-11-26
+
+### Changes
+- Disable the DMA-buf renderer at the start of main on Linux (#443)
+
+
+## [3.8.4] - 2026-11-25
+
+### Bug Fixes
+
+#### Sidebar
+- **Table icons line up with their names** - The icon box stayed 14px while the icon inside grew to 19px, so every table icon sat a few pixels low. The box now matches the icon.
+- **Name tooltips only when the name is cut off** - Hovering a table showed its full name below the row, covering the next one, even when nothing was hidden. It now shows only for a truncated name (or one with a comment), beside the row.
+
+#### Status bar
+- **Jump buttons are back** - Go to top, go to bottom, first column and last column sit in the status bar again on table tabs. They were dropped with the quieter status bar in #133.
+
+
+## [3.8.3] - 2026-11-25
+
+### Bug Fixes
+
+#### Account
+- **Sign-in page in the browser** - The tab that opens after signing in to Stroke now uses the same card as the database-provider sign-ins: the Stroke name and mark, a status pill, the next step, and light and dark themes.
+
+#### Settings
+- **No System Events prompt on macOS** - Opening Settings no longer asks to let Stroke control System Events. Launch at login now uses a LaunchAgent file instead of an AppleScript login item, so it needs no permission. Re-enable the switch once if it was on before.
+
+#### Interface
+- **Title bar lines up with the traffic lights when zoomed** - On macOS the title bar row grew with the app zoom while the traffic lights stayed put, so above 100% the icons sat below them. The row now only grows as much as its buttons need.
+- **Nullable column in the structure editor** - The YES/NO picker drew its own boxed field inside each cell. It is flush with the cell again, like the type and default columns, and its chevron shows on hover.
+- **Smoother window zoom and resize** - Double-clicking the title bar on macOS, maximizing, or dragging the window edge no longer reallocates the data grid's canvas and refits the terminal on every frame. The grid grows its canvas in steps and the terminal refits once the window settles, the way panel drags already worked.
+
+#### Terminal
+- **Terminal on password-less connections** - The terminal no longer fails with "missing field `password`" on a connection that saves no password (local trust auth), and it now passes the keychain password through to psql, mysql and sqlcmd.
+
+#### Window
+- **Title-bar double-click follows macOS settings** - Double-clicking the title bar now does what System Settings > Desktop & Dock > "Double-click a window's title bar to" says: zoom, fill, minimize, or nothing, with the system's own animation. It always zoomed before.
+- **No disk write during a resize** - Saving the window's size and position no longer writes to disk on the main thread while the window is resizing or zooming.
+
+
+## [3.8.2] - 2026-11-24
+
+### Changes
+- **Larger icons again** - Icons are back to the size they were before 3.7.6 (14, 17 and 19px instead of 12, 14 and 16px at 100% zoom), and the status bar and the sidebar's bottom row are back to 36px with full-size buttons and text.
+- **Removed: Connection page in a tab** - The Labs option from 3.8.1 is gone; the connection page opens as it did before.
+- **Tidier sidebar foot** - Chats and Connections at the bottom of the sidebar each start on a thin divider instead of a gap, so the table list ends clearly and the folded headers sit evenly.
+
+### Fixes
+- **Tables with large JSON or text columns open in a fraction of the time** - A big value is now sent as its size, decided from Postgres's stored size without reading the value, and loads when you open the cell. Before, each medium-sized value was decompressed and converted to text twice just to cut a short preview: a 1,762-row resume table took 12.6 s to load, and now takes under a second on the server.
+- **Rows on screen come first** - Windows of rows are about 600 KB instead of 2 MB, and rows you scroll to while their window is still downloading are fetched on their own, so a slow link no longer leaves the grid on skeletons for seconds.
+- **Medium tables stream in full** - A table of a few thousand wide rows streams in windows instead of one large response, and a table under 10,000 rows keeps loading the rest in the background until every row is in.
+- **No double fetch on first open** - The first page of a table now comes back in the order the rest of the table loads in, so it is kept instead of fetched again. When that order is not known yet, the first fetch is a 20-row measure instead of a full screen.
+
+
+## [3.8.1] - 2026-11-24
+
+### Changes
+- **Connection page in a tab (Labs, off by default)** - Settings > Labs > Connection page in a tab. Adding or editing a connection opens a Connect tab beside your tables and queries, with the sidebar's own list of connections next to it; a half-filled form or a provider sign-in like Neon stays put while you look at another tab. With nothing connected, the window shows your saved connections and the connect page in one view under a Connect tab, instead of the first-run page and a dialog over it.
+
+### Fixes
+- **Letters like g and y are no longer cut off** - Tab titles and the names in the sidebar's lists (tables, views, databases, saved queries, the tree) clipped the bottom of descenders, more so with a font that sits low like Source Code Pro. They now have room, and the rows stay the same height.
+- **Menu rows fit their menu's corners** - The highlight on a menu row had tighter corners than the menu around it, so the gap at each corner was uneven (most visible on Disconnect in the connection menu). Every dropdown, right-click, select and searchable menu now uses one panel radius, and its rows use that radius minus the padding between them.
+- **Menus open above the connection page** - The account menu, the workspace menu and other menus opened from the title bar drew behind the connection page and the provider sign-in pages, so they looked like they did nothing. Menus, popovers, selects and tooltips now sit above every page and dialog.
+
+
+## [3.8.0] - 2026-11-24
+
+### Bug Fixes
+- **Editing a cell no longer changes how its value looks** - The cell editor draws the value in the grid's own colour, so it stops looking brighter and larger the moment editing starts, and the field inside drops its default vertical padding so the text stays on the canvas text's pixels.
+- **Smooth panel resizing** - Dragging the terminal dock, sidebars or a split pane no longer refits the terminal and reallocates the data grid on every frame. The terminal holds its grid during the drag and refits once on release, and window resizes fit once the drag settles. The terminal dock has a proper handle with a wider grab area, and double-clicking it resets the height.
+
+### Changes
+- **A calmer database picker** - In the connection form's database menu, each row is now the engine's icon and name. The one-line descriptions moved to a hover tooltip and still match in search, and Beta is plain grey text instead of a blue badge. The menu is narrower to match.
+- **Clearer field edges** - Text fields, dropdown triggers and search boxes have a more visible 1px edge (22% of the text colour, up from 16%), and focus stays one crisp accent edge.
+- **A narrower sidebar** - The left sidebar now drags down to 200px (270px on macOS, where it clears the window buttons) instead of stopping at 320px. Tabs that no longer fit move into the "more" menu at the end of the tab row.
+- **Fonts installed on your computer** - The Font menu in Settings > Appearance now lists every font installed on the machine, each name drawn in its own face. A monospace font sets the whole app; any other font sets the interface and leaves data and code in the pairing's code font. The Separate fonts pickers list them too.
+- **Font pairings name their faces** - Each pairing in the Font menu now says which two fonts it sets, for example "Inter + Source Code Pro".
+- **Less style work on every change** - Linux no longer re-checks a whole-document selector on every DOM change to hide scrollbars behind an open dialog; an attribute on the window root does it instead. Text uses the browser's default rendering mode, which keeps WebKit's fast text path while kerning stays on.
+
+### Fixes
+- **The SQL editor and terminal follow the Font setting** - They were pinned to JetBrains Mono, so picking Source Code Pro or Fira Code changed the data grid but not the editor.
+
+
+## [3.7.9] - 2026-11-24
+
+### Changes
+- **Stroke Nightly's title bar** - The night sky behind the title bar and the line along the top of the window are gone. Nightly now says "Stroke Nightly" in the title bar instead, where Stable says "Stroke".
+
+
+## [3.7.8] - 2026-11-24
+
+### Bug Fixes
+- **Connections are shared by Stroke and Stroke Nightly** - A connection added in one app was missing in the other, and opening Stable then dropped Nightly's saved passwords from the keychain the two share. Both apps now use one saved list, and each save merges with it, so both can stay open side by side: coming back to a window shows what the other one added, edited or deleted, with its password. Nightly's own list is merged in on first launch, and a copy of it is kept.
+
+### Changes
+- **Stroke Nightly looks like Nightly** - Its title bar has a night sky behind it: a violet glow from the left, stars that twinkle out of step, and now and then a shooting star. A 1px violet to amber line runs along the top of the window. Light themes keep the glow and the line without the stars. Stable looks as before, and the sky holds still with reduced motion turned on.
+
+
+## [3.7.7] - 2026-11-24
+
+### Bug Fixes
+- **Title bar at high zoom** - The title bar zooms with the rest of the app again. At 200% its menus, workspace switcher, window buttons and, on macOS, the open tabs stayed at 100% next to a 200% sidebar. The sidebar's top row now stays level with the bar and fits its buttons at every zoom.
+- **Zoom pill no longer sticks** - The zoom level pill could stay on screen for good after clicking Reset or when it opened under the pointer. It now closes 2 seconds after the pointer leaves it, and right away on Reset, Escape, a click elsewhere, or when the window loses focus. It sits just under the title bar.
+
+
+## [3.7.6] - 2026-11-24
+
+### New Features
+
+#### Connections
+- **Convex** - Connect to Convex two ways. The Convex provider card signs in with Convex in the browser, lists every cloud deployment on the team you authorize (production, development and previews), and creates a deploy key named Stroke for the one you pick. Convex (URL + key) connects any deployment by its URL and a deploy or admin key, including self-hosted backends and `npx convex dev --local`.
+- **Browse and edit Convex tables** - Tables and their document counts in the sidebar, newest documents first, filters like `age > 30 AND plan == "pro"`, inline cell edits, and insert, replace and delete. Int64 values show and edit as whole numbers without losing precision.
+- **Convex console** - Run a deployed function with its arguments, `messages:list {"limit": 5}`, or read a table with `users.limit(20)` and `users.get("<id>")`. A function can write, so read-only mode and the MCP server's read-only access refuse function calls.
+
+### Bug Fixes
+- Rejected tokens for PostHog, Xata and SingleStore no longer ask to check "the email and API key": the message names that provider's own fields.
+
+### Changes
+- **Stable release notes** - Updating from one stable version to the next lists every change in between, instead of only the newest version's.
+- **What's new after a long update** - Updating across more than 8 versions (stable to stable) lists every change since your old version, grouped as New, Fixed and Improved, instead of the newest 8 versions and a count of the rest.
+
+#### Look and feel
+- **Desktop density** - Text, icons and bars are smaller and tighter, closer to native desktop apps. The base text size is 14px instead of 16px, icons render at their real 12, 14 and 16px sizes, corners are tighter, and the macOS title bar is 38px (36px on Windows and Linux).
+- **Quieter motion** - Buttons no longer shrink when pressed, dialogs fade in instead of zooming, tooltips lose the arrow and bounce, and the sidebar loader is a spinner.
+- **System font and scrolling by default** - Unless changed in Settings, Stroke uses the system UI font with the OS's own text smoothing, and native scrolling on every platform. Trackpads always scroll natively, even with eased mouse-wheel scrolling turned on.
+
+#### Window
+- **Window size and position are remembered** - Stroke reopens where it was, at the same size, instead of opening maximized every time.
+- **Native window chrome** - Windows 11 keeps its window shadow and rounded corners, uses Mica for the glass effect, and gets Fluent caption buttons. Linux gets round GTK-style window buttons and a 1px border on unmaximized windows. On macOS the glass dims with the window when another app has focus, like Finder.
+- **Unfocused window** - The title bar and sidebar dim slightly when Stroke isn't the active window.
+- **Menu mnemonics** - On Windows and Linux, Alt+F, E, V, T and H open the menus, and holding Alt underlines their letters.
+- **Linux GPU rendering** - Stroke now uses GPU compositing on Linux, and falls back to software rendering only after a launch that failed to draw or when `WEBKIT_DISABLE_DMABUF_RENDERER=1` is set.
+
+
 ## [3.7.5] - 2026-11-23
 
 ### Bug Fixes

@@ -320,7 +320,7 @@ pub async fn open_dashboard_window(app: tauri::AppHandle, dashboard_id: String, 
     }
     #[cfg(not(target_os = "macos"))]
     {
-        builder = builder.decorations(false);
+        builder = builder.decorations(false).shadow(true);
     }
     let window = builder.build().map_err(|e| e.to_string())?;
     let surface = crate::surface_for_theme(window.theme().unwrap_or(tauri::Theme::Dark));
@@ -367,7 +367,7 @@ pub async fn open_new_window(app: tauri::AppHandle) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        builder = builder.decorations(false);
+        builder = builder.decorations(false).shadow(true);
     }
 
     let window = builder.build().map_err(|e| e.to_string())?;
@@ -1091,6 +1091,28 @@ pub async fn firestore_request(
     crate::db::firestore::request(&cfg, &method, &path, body.as_ref()).await
 }
 
+// ── Convex ────────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn test_convex(config: crate::db::convex::ConvexConfig) -> Result<(), String> {
+    crate::db::convex::ping(&config).await
+}
+
+#[tauri::command]
+pub async fn connect_convex_db(state: Db<'_>, config: crate::db::convex::ConvexConfig) -> Result<(), String> {
+    crate::db::connection::connect_convex(state, config).await
+}
+
+/// One of the dashboard's system functions (`db::convex::SYSTEM` only).
+#[tauri::command]
+pub async fn convex_call(state: Db<'_>, path: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let cfg = match require_conn(&state)? {
+        ActiveConnection::Doc(crate::db::docdb::DocConn::Convex(cfg)) => cfg,
+        _ => return Err("Not connected to Convex".into()),
+    };
+    crate::db::convex::system_call(&cfg, &path, args).await
+}
+
 // ── Cassandra ─────────────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -1698,6 +1720,20 @@ pub async fn pg_get_table_rows(
         fetch_tag,
     )
     .await
+}
+
+/// Stop the row fetches tagged with a group starting with `group_prefix`, on
+/// the server too: Find in database's Stop. Postgres only (other engines do not
+/// tag fetches); elsewhere nothing is running under a tag and this returns 0.
+#[tauri::command]
+pub async fn pg_cancel_row_fetches(state: Db<'_>, group_prefix: String) -> Result<usize, String> {
+    if group_prefix.is_empty() {
+        return Ok(0);
+    }
+    match crate::db::connection::require_pool(&state) {
+        Ok(pool) => Ok(crate::db::cancel_row_fetches(&pool, &group_prefix)),
+        Err(_) => Ok(0),
+    }
 }
 
 /// Background row count for the main grid (see `count_table_rows`). Called
@@ -2376,7 +2412,7 @@ pub async fn disable_autostart(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn get_autostart_status(app: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
-    // On macOS this runs osascript (~300 ms measured): keep it off the async workers.
+    // Reads a file on macOS and Linux and the registry on Windows; kept off the async workers anyway.
     tokio::task::spawn_blocking(move || app.autolaunch().is_enabled().map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
@@ -2550,12 +2586,9 @@ pub fn set_window_glass(window: tauri::WebviewWindow, enabled: bool, dark: bool)
                 .set_effects(
                     EffectsBuilder::new()
                         .effect(Effect::Sidebar)
-                        // Always frosted. Following the window's active state
-                        // turned the glass into flat grey whenever another app
-                        // had focus - which read as the theme not working, most
-                        // of all in light, where the inactive material is a
-                        // plain pale grey.
-                        .state(EffectState::Active)
+                        // Follow native macOS active/inactive material dimming
+                        // just like Finder and system windows.
+                        .state(EffectState::FollowsWindowActiveState)
                         .build(),
                 )
                 .map_err(|e| e.to_string())?;
@@ -2567,7 +2600,21 @@ pub fn set_window_glass(window: tauri::WebviewWindow, enabled: bool, dark: bool)
             window.set_background_color(Some(surface)).map_err(|e| e.to_string())?;
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::window::{Effect, EffectsBuilder};
+        let theme = if dark { tauri::Theme::Dark } else { tauri::Theme::Light };
+        if enabled {
+            let _ = window.set_theme(Some(theme));
+            let _ = window.set_effects(EffectsBuilder::new().effect(Effect::Mica).build());
+        } else {
+            let _ = window.set_effects(None);
+            let _ = window.set_theme(None);
+            let surface = crate::surface_for_theme(theme);
+            let _ = window.set_background_color(Some(surface));
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = (window, enabled, dark);
     Ok(())
 }
@@ -2667,4 +2714,80 @@ fn write_parquet(
     ))
     .map_err(|e| format!("Couldn't write the Parquet file: {e}"))?;
     Ok(())
+}
+
+/// What a title-bar double-click does, the way every Mac app does it: the
+/// System Settings choice "Double-click a window's title bar to" (Desktop &
+/// Dock), stored as `AppleActionOnDoubleClick` = `Maximize` (Zoom), `Fill`,
+/// `Minimize` or `None`. Tauri's drag-region script always zoomed instead, so a
+/// Mac set to minimize, or to do nothing, still got the zoom animation.
+///
+/// Runs AppKit's own `performZoom:` / `performMiniaturize:`, so the animation is
+/// the system's. Elsewhere it toggles maximize, which is what Windows and the
+/// Linux desktops do on a title-bar double-click.
+#[tauri::command]
+pub fn title_bar_double_click(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let ns_window = window.ns_window().map_err(|e| e.to_string())? as usize;
+        window
+            .run_on_main_thread(move || unsafe { mac_title_bar_double_click(ns_window as *mut std::ffi::c_void) })
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if !window.is_resizable().unwrap_or(true) {
+            return Ok(());
+        }
+        let result = if window.is_maximized().unwrap_or(false) { window.unmaximize() } else { window.maximize() };
+        result.map_err(|e| e.to_string())
+    }
+}
+
+/// `AppleActionOnDoubleClick` from the global domain, or `None` when unset.
+#[cfg(target_os = "macos")]
+unsafe fn mac_double_click_action() -> Option<String> {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::msg_send;
+    let defaults_cls = AnyClass::get(c"NSUserDefaults")?;
+    let string_cls = AnyClass::get(c"NSString")?;
+    let defaults: *mut AnyObject = msg_send![defaults_cls, standardUserDefaults];
+    if defaults.is_null() {
+        return None;
+    }
+    let key: *mut AnyObject = msg_send![string_cls, stringWithUTF8String: c"AppleActionOnDoubleClick".as_ptr()];
+    let value: *mut AnyObject = msg_send![defaults, stringForKey: key];
+    if !value.is_null() {
+        let utf8: *const std::ffi::c_char = msg_send![value, UTF8String];
+        if !utf8.is_null() {
+            return Some(std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned());
+        }
+    }
+    // Before macOS 10.11 the only choice was "minimize" (a bool).
+    let old_key: *mut AnyObject = msg_send![string_cls, stringWithUTF8String: c"AppleMiniaturizeOnDoubleClick".as_ptr()];
+    let minimize: bool = msg_send![defaults, boolForKey: old_key];
+    minimize.then(|| "Minimize".to_string())
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn mac_title_bar_double_click(ns_window: *mut std::ffi::c_void) {
+    use objc2::runtime::AnyObject;
+    use objc2::msg_send;
+    let win = ns_window as *mut AnyObject;
+    if win.is_null() {
+        return;
+    }
+    let nil: *mut AnyObject = std::ptr::null_mut();
+    match mac_double_click_action().as_deref() {
+        Some("None") => {}
+        Some("Minimize") => {
+            let _: () = msg_send![win, performMiniaturize: nil];
+        }
+        // "Maximize" is the Zoom choice and the default. "Fill" (macOS 15)
+        // fills the screen, which is what zoom does for this window too.
+        _ => {
+            let _: () = msg_send![win, performZoom: nil];
+        }
+    }
 }
