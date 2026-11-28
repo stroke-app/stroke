@@ -3513,7 +3513,7 @@
 
     <!-- Footer: app-wide controls as plain icons, the same row height as the
          status bar beside it (h-8), so the two share one centre line. -->
-    <div class="flex h-8 shrink-0 items-center gap-0.5 border-t border-sidebar-border/50 px-2">
+    <div class="flex h-8 shrink-0 items-center gap-1 border-t border-sidebar-border/50 px-3">
       <button type="button" class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" title={withShortcut('Settings', 'settings.open')} aria-label="Settings" onclick={onopensettings}><Icon name="settings" class="size-3.5 shrink-0" /></button>
       <button type="button" class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" title={$isCurrentThemeDark ? 'Light theme' : 'Dark theme'} aria-label="Toggle theme" onclick={() => toggleLightDark()}><Icon name={$isCurrentThemeDark ? 'sun' : 'moon'} class="size-3.5 shrink-0" /></button>
       <button type="button" class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" title={withShortcut('Keyboard shortcuts', 'help.shortcuts')} aria-label="Keyboard shortcuts" onclick={onopenshortcuts}><Icon name="keyboard" class="size-3.5 shrink-0" /></button>
@@ -3523,7 +3523,7 @@
              there isn't. Ready means downloaded; Restart installs it. -->
         <button
           type="button"
-          class="ml-auto inline-flex h-6 items-center gap-1 rounded-full bg-primary px-2.5 text-ui-2xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          class="ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-primary px-2.5 text-ui-2xs font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           title={updateState === 'ready' ? 'The update is downloaded. Restart to install it.' : 'A new version of Stroke is available'}
           onclick={oncheckupdates}
         >

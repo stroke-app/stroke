@@ -111,7 +111,7 @@
   style) floating over this bar, so it only reserves space for them here.
 -->
 <div
-  class="studio-chrome relative flex shrink-0 items-center border-b border-border/50 bg-panel h-(--app-titlebar-h) {isMac ? 'pr-[calc(10px*var(--app-scale))]' : 'pl-[calc(10px*var(--app-scale))] pr-0'} select-none"
+  class="studio-chrome relative flex shrink-0 items-center border-b border-border/50 bg-panel h-(--app-titlebar-h) {isMac ? 'pr-[calc(14px*var(--app-scale))]' : 'pl-[calc(10px*var(--app-scale))] pr-0'} select-none"
   data-studio-chrome
   style:--spacing="calc(4px * var(--app-scale, 1))"
   data-studio-region="titlebar"
@@ -178,7 +178,7 @@
   <div class={isMac && tabStrip ? 'w-2 shrink-0' : 'min-w-0 flex-1'} data-tauri-drag-region></div>
 
   <!-- Right: trial pill + Chat -->
-  <div class="flex shrink-0 items-center gap-[calc(4px*var(--app-scale))] self-stretch" bind:clientWidth={rightW}>
+  <div class="flex shrink-0 items-center gap-[calc(8px*var(--app-scale))] self-stretch" bind:clientWidth={rightW}>
 
     <!-- Workspace, then the app menu (account, settings, theme, help). -->
     <WorkspaceSwitcher {connections} compact />
