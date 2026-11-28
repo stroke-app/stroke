@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.9.2] - 2026-11-28
+
+### Changes
+- Give the title bar and sidebar footer room at the edges (#450)
+
+
 ## [3.9.1] - 2026-11-28
 
 ### Changes
