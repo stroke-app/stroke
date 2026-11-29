@@ -4384,7 +4384,7 @@
                lights' centre line instead of floating at an offset. It is also
                the window's drag area here. -->
           <div
-            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && !railOpen && "ps-[78px]")}
+            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && "pe-4", isMacChrome && !railOpen && "ps-[78px]")}
             data-tauri-drag-region="deep"
           >
             {#if !railOpen}
