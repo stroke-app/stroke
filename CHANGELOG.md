@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.9.3] - 2026-11-29
+
+### Changes
+- Keep edge controls clear of the macOS window corners (#453)
+
+
 ## [3.9.2] - 2026-11-28
 
 ### Changes
