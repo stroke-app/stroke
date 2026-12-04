@@ -477,6 +477,22 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
+      # flake.nix packages the stable .deb (packaging/nix/package.nix), so its
+      # version and hash follow each release in the same commit as Scoop's.
+      - name: Update packaging/nix/sources.json
+        env:
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          VERSION="${TAG#v}"
+          URL="https://github.com/stroke-app/stroke/releases/download/${TAG}/stroke_${VERSION}_amd64.deb"
+          curl -fsSL -o stroke.deb "$URL"
+          HASH="sha256-$(openssl dgst -sha256 -binary stroke.deb | base64 -w0)"
+          rm -f stroke.deb
+          VERSION="$VERSION" URL="$URL" HASH="$HASH" node -e '
+            const { VERSION: version, URL: url, HASH: hash } = process.env
+            require("fs").writeFileSync("packaging/nix/sources.json", JSON.stringify({ version, url, hash }, null, 2) + "\n")'
+          cat packaging/nix/sources.json
+
       - name: Update bucket/stroke.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -523,11 +539,11 @@ jobs:
 
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bucket/stroke.json
+          git add bucket/stroke.json packaging/nix/sources.json
           if git diff --cached --quiet; then
-            echo "Scoop manifest already current."
+            echo "Scoop manifest and Nix sources already current."
           else
-            git commit -m "chore(scoop): stroke v${VERSION}"
+            git commit -m "chore(scoop, nix): stroke v${VERSION}"
             git push origin HEAD
           fi
 

@@ -1,0 +1,189 @@
+# Install Stroke on the popular distros and check that it opens.
+#
+# Each job starts a fresh container of one distro, installs one Linux build
+# (.deb, .rpm, AppImage, the AUR layout, or the Nix package) the way a user
+# would, and runs scripts/linux-launch-check.sh: Stroke has to show its window
+# under Xvfb within two minutes, with a drawn page in it.
+#
+# Pull requests that touch Linux packaging or startup build this checkout the
+# same way release.yml does. "Run workflow" with a tag tests a published
+# release instead (no build).
+
+name: Linux launch check
+
+on:
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - packaging/**
+      - scripts/linux-launch-check.sh
+      - scripts/appimage-strip-host-libs.sh
+      - src-tauri/tauri.conf.json
+      - src-tauri/tauri.linux.conf.json
+      - src-tauri/src/main.rs
+      - src-tauri/src/display_backend.rs
+      - .github/workflows/linux-launch.yml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to test, e.g. v3.9.2 (blank builds this branch)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-launch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The three Linux files, either built here or downloaded from a release.
+  packages:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the release
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir out
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D out \
+            -p '*_amd64.deb' -p '*.x86_64.rpm' -p '*_amd64.AppImage'
+
+      - uses: actions/setup-node@v5
+        if: inputs.tag == ''
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.tag == ''
+
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.tag == ''
+        with:
+          workspaces: src-tauri
+
+      # Same system packages and build as release.yml's Linux job.
+      - name: Build
+        if: inputs.tag == ''
+        env:
+          NO_STRIP: '1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf squashfs-tools build-essential
+          npm ci
+          npx tauri build --bundles deb,rpm,appimage
+          B=src-tauri/target/release/bundle
+          bash scripts/appimage-strip-host-libs.sh "$(ls $B/appimage/*.AppImage | head -1)"
+          mkdir out
+          cp $B/deb/*.deb $B/rpm/*.rpm $B/appimage/*.AppImage out/
+
+      - name: Name the files
+        run: |
+          cd out
+          mv *.deb stroke.deb
+          mv *.rpm stroke.rpm
+          mv *.AppImage stroke.AppImage
+          ls -la
+          # Menus file an entry with no category under "Other", or hide it.
+          dpkg-deb --fsys-tarfile stroke.deb | tar -xO --wildcards '*.desktop' | tee /dev/stderr \
+            | grep -q '^Categories=.\+' || echo "::warning::the .desktop entry has no Categories"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: out/
+          retention-days: 3
+
+  distro:
+    needs: packages
+    runs-on: ubuntu-latest
+    name: ${{ matrix.image }} (${{ matrix.format }})
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:24.04', format: deb }
+          - { image: 'ubuntu:22.04', format: deb }
+          - { image: 'ubuntu:24.04', format: appimage }
+          - { image: 'debian:12', format: deb }
+          - { image: 'debian:13', format: deb }
+          - { image: 'debian:13', format: appimage }
+          - { image: 'fedora:41', format: rpm }
+          - { image: 'fedora:latest', format: rpm }
+          - { image: 'fedora:latest', format: appimage }
+          - { image: 'almalinux:10', format: rpm }
+          - { image: 'opensuse/tumbleweed', format: rpm }
+          - { image: 'opensuse/tumbleweed', format: appimage }
+          - { image: 'archlinux:latest', format: aur }
+          - { image: 'archlinux:latest', format: appimage }
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: pkg
+
+      - name: Install and launch
+        env:
+          OUT: launch-check
+        run: |
+          case "${{ matrix.format }}" in
+            deb|aur) FILE=pkg/stroke.deb ;;
+            rpm) FILE=pkg/stroke.rpm ;;
+            appimage) FILE=pkg/stroke.AppImage ;;
+          esac
+          bash scripts/linux-launch-check.sh "${{ matrix.format }}" "$FILE"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-${{ strategy.job-index }}-${{ matrix.format }}
+          path: launch-check/
+          retention-days: 7
+
+  # NixOS has no /lib64 loader and no /usr/lib, so only the flake works there.
+  # Nix on Ubuntu has the same store layout, so this is a fair stand-in.
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Build the flake
+        run: |
+          nix build .#stroke -L
+          ls -la result/bin result/share/applications
+          grep -q '^Categories=Development;' result/share/applications/stroke.desktop
+          test -f result/share/icons/hicolor/256x256/apps/stroke.png
+          # Nothing may reach outside the Nix store for its loader.
+          nix shell nixpkgs#patchelf -c patchelf --print-interpreter result/bin/.stroke-wrapped | grep -q '^/nix/store/'
+
+      - name: Launch
+        env:
+          OUT: launch-check
+        run: |
+          # NixOS puts the system's Mesa at /run/opengl-driver (hardware.graphics),
+          # where Nix's libglvnd looks for EGL and GL drivers. Do the same here.
+          nix build nixpkgs#mesa -o mesa
+          sudo ln -sfn "$(readlink -f mesa)" /run/opengl-driver
+          # Only the X server and screenshot tools come from Ubuntu; Stroke
+          # and every library it loads come from the Nix store.
+          bash scripts/linux-launch-check.sh bin "$(readlink -f result)/bin/stroke"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-nix
+          path: launch-check/
+          retention-days: 7
