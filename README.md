@@ -132,6 +132,32 @@ Or download an installer from [Releases](https://github.com/stroke-app/stroke/re
 | Ubuntu 22.04+, Debian 12+ | `.deb` |
 | Fedora 41+, RHEL 10 | `.rpm` |
 | Arch and any distro with glibc 2.35+ | `.AppImage` |
+| NixOS | the flake, below |
+
+<details id="nixos">
+<summary><b>NixOS and Nix</b></summary>
+<br>
+
+NixOS has no `/lib64` loader, so the AppImage and the packages can't start there. The flake in this repo wraps the stable `.deb` with Nix's own WebKitGTK:
+
+```bash
+nix run github:stroke-app/stroke              # try it
+nix profile install github:stroke-app/stroke  # install it
+```
+
+Without flakes turned on, add `--extra-experimental-features 'nix-command flakes'` after `nix`.
+
+Or add it to a flake-based system configuration:
+
+```nix
+inputs.stroke.url = "github:stroke-app/stroke";
+# in the NixOS module:
+environment.systemPackages = [ inputs.stroke.packages.x86_64-linux.default ];
+```
+
+The package follows stable releases, and updates come through Nix rather than from inside the app.
+
+</details>
 
 Every feature is free for 30 days. After that, [Stroke Pro](https://stroke.click/pricing) is $9.99 once, with every update included.
 
