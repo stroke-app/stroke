@@ -12,6 +12,10 @@
 #
 # Runs as root in a fresh distro container (CI) or as a user with sudo.
 # Writes the screenshot and log to $OUT (default ./launch-check).
+#
+# The session is X11 (Xvfb) where the distro still has an X server, and
+# Wayland (headless weston) where it doesn't: RHEL 10 and its rebuilds ship
+# Wayland only, like the GNOME desktop they run.
 
 set -euo pipefail
 
@@ -24,27 +28,33 @@ mkdir -p "$OUT"
 SUDO=""
 [ "$(id -u)" = 0 ] || SUDO="sudo"
 
-# Xvfb, xwininfo and ImageMagick, plus the package itself with its
+# The display server and screenshot tools, what every desktop has anyway
+# (Mesa's EGL and GL drivers, fonts: the AppImage takes these from the host,
+# and a base container image has neither), and the package itself with its
 # dependencies, through whatever package manager this distro has.
+SESSION=x11
 if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   $SUDO apt-get update -qq
-  $SUDO apt-get install -y -qq xvfb x11-utils imagemagick dbus-x11 ca-certificates >/dev/null
+  $SUDO apt-get install -y -qq xvfb x11-utils imagemagick dbus-x11 ca-certificates \
+    libegl1 libgl1 libgl1-mesa-dri fonts-dejavu-core >/dev/null
   [ "$FORMAT" = deb ] && $SUDO apt-get install -y -qq "$FILE" >/dev/null
 elif command -v dnf >/dev/null; then
-  # RHEL and its rebuilds keep ImageMagick in EPEL.
   if grep -qE '^ID_LIKE=.*rhel' /etc/os-release; then
+    # RHEL 10 and its rebuilds have no X server, only Wayland; weston is in EPEL.
     $SUDO dnf install -y -q epel-release >/dev/null
-    $SUDO dnf config-manager --set-enabled crb >/dev/null 2>&1 || true
+    $SUDO dnf install -y -q weston dbus-daemon findutils mesa-libEGL mesa-dri-drivers dejavu-sans-fonts >/dev/null
+    SESSION=wayland
+  else
+    $SUDO dnf install -y -q xorg-x11-server-Xvfb xwininfo ImageMagick dbus-x11 findutils \
+      mesa-libEGL mesa-libGL mesa-dri-drivers dejavu-sans-fonts >/dev/null
   fi
-  $SUDO dnf install -y -q xorg-x11-server-Xvfb xwininfo ImageMagick dbus-x11 findutils >/dev/null
   [ "$FORMAT" = rpm ] && $SUDO dnf install -y -q "$FILE" >/dev/null
 elif command -v zypper >/dev/null; then
-  $SUDO zypper -q -n install xorg-x11-server-Xvfb xwininfo ImageMagick dbus-1 >/dev/null
+  $SUDO zypper -q -n install xorg-x11-server-Xvfb xwininfo ImageMagick dbus-1 \
+    Mesa-libEGL1 Mesa-libGL1 Mesa-dri dejavu-fonts >/dev/null
   [ "$FORMAT" = rpm ] && $SUDO zypper -q -n --no-gpg-checks install "$FILE" >/dev/null
 elif command -v pacman >/dev/null; then
-  # A desktop always has Mesa and fonts; a base container doesn't, and the
-  # AppImage takes both from the host.
   $SUDO pacman -Syu --noconfirm --needed -q xorg-server-xvfb xorg-xwininfo imagemagick \
     mesa fontconfig ttf-dejavu libarchive >/dev/null
   # The same dependencies and files packaging/aur/stroke-bin/PKGBUILD.in installs.
@@ -72,14 +82,28 @@ esac
 export HOME="$(mktemp -d)"
 export XDG_RUNTIME_DIR="$HOME/run"
 mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-unset WAYLAND_DISPLAY
+unset WAYLAND_DISPLAY DISPLAY GDK_BACKEND XDG_STATE_HOME
 
 APP=""
-export DISPLAY=:99
-Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
-XVFB=$!
-trap 'kill "$APP" "$XVFB" 2>/dev/null || true' EXIT
-for _ in $(seq 50); do xwininfo -root >/dev/null 2>&1 && break; sleep 0.2; done
+SERVER=""
+trap 'kill $APP $SERVER 2>/dev/null || true' EXIT
+if [ "$SESSION" = wayland ]; then
+  weston --backend=headless --renderer=pixman --socket=wayland-9 --width=1600 --height=1000 \
+    >"$OUT/weston.log" 2>&1 &
+  SERVER=$!
+  export WAYLAND_DISPLAY=wayland-9
+  for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-9" ] && break; sleep 0.2; done
+else
+  export DISPLAY=:99
+  Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
+  SERVER=$!
+  for _ in $(seq 50); do xwininfo -root >/dev/null 2>&1 && break; sleep 0.2; done
+fi
+
+# On Wayland, Stroke leaves this marker at startup and reveal_window, called
+# by the page's first finished screen, removes it (src-tauri/src/display_backend.rs).
+PENDING="$HOME/.local/state/$(basename "$BIN" | tr 'A-Z' 'a-z' | sed -E 's/^\.//; s/-wrapped$//; s/\.appimage$//; s/_[0-9].*//')-display/wayland-pending"
+[ "$FORMAT" = appimage ] && PENDING="$HOME/.local/state/stroke-display/wayland-pending"
 
 launch=("$BIN")
 command -v dbus-run-session >/dev/null && launch=(dbus-run-session -- "$BIN")
@@ -93,12 +117,22 @@ for _ in $(seq "$TIMEOUT"); do
     tail -40 "$OUT/app.log" >&2
     exit 1
   fi
-  for id in $(xwininfo -root -tree 2>/dev/null | awk '/"Stroke"/ {print $1}'); do
-    if xwininfo -id "$id" 2>/dev/null | grep -q 'Map State: IsViewable'; then
-      shown="$id"
-      break 2
+  if [ "$SESSION" = wayland ]; then
+    # The folder appears when Stroke starts; the marker goes when it draws.
+    # use-x11 would mean it gave up on Wayland.
+    state="$(dirname "$PENDING")"
+    if [ -d "$state" ] && [ ! -e "$PENDING" ] && [ ! -e "$state/use-x11" ]; then
+      shown=wayland
+      break
     fi
-  done
+  else
+    for id in $(xwininfo -root -tree 2>/dev/null | awk '/"Stroke"/ {print $1}'); do
+      if xwininfo -id "$id" 2>/dev/null | grep -q 'Map State: IsViewable'; then
+        shown="$id"
+        break 2
+      fi
+    done
+  fi
   sleep 1
 done
 
@@ -106,6 +140,14 @@ if [ -z "$shown" ]; then
   echo "FAIL: no Stroke window after ${TIMEOUT}s" >&2
   tail -40 "$OUT/app.log" >&2
   exit 1
+fi
+
+if [ "$SESSION" = wayland ]; then
+  # Still running a few seconds after its first screen, natively on Wayland.
+  sleep 5
+  kill -0 "$APP" 2>/dev/null || { echo "FAIL: Stroke exited after its first screen" >&2; tail -40 "$OUT/app.log" >&2; exit 1; }
+  echo "OK: Stroke opened on Wayland (the page's first screen cleared $(basename "$(dirname "$PENDING")")/wayland-pending)"
+  exit 0
 fi
 
 # Let the first screen settle, then make sure it isn't a blank surface.
