@@ -51,7 +51,7 @@ elif command -v dnf >/dev/null; then
   fi
   [ "$FORMAT" = rpm ] && $SUDO dnf install -y -q "$FILE" >/dev/null
 elif command -v zypper >/dev/null; then
-  $SUDO zypper -q -n install xorg-x11-server-Xvfb xwininfo ImageMagick dbus-1 \
+  $SUDO zypper -q -n install xorg-x11-server-Xvfb xwininfo ImageMagick dbus-1 gawk \
     Mesa-libEGL1 Mesa-libGL1 Mesa-dri dejavu-fonts >/dev/null
   [ "$FORMAT" = rpm ] && $SUDO zypper -q -n --no-gpg-checks install "$FILE" >/dev/null
 elif command -v pacman >/dev/null; then
