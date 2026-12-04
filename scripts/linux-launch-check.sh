@@ -28,31 +28,36 @@ mkdir -p "$OUT"
 SUDO=""
 [ "$(id -u)" = 0 ] || SUDO="sudo"
 
-# The display server and screenshot tools, what every desktop has anyway
-# (Mesa's EGL and GL drivers, fonts: the AppImage takes these from the host,
-# and a base container image has neither), and the package itself with its
-# dependencies, through whatever package manager this distro has.
+# The display server and screenshot tools, what every desktop has anyway,
+# and the package itself with its dependencies, through whatever package
+# manager this distro has. The AppImage takes these from the host, as
+# linuxdeploy's excludelist intends, and a base container image lacks them:
+#   libc, libstdc++, libEGL/GL/gbm/drm (Mesa), X11/xcb, wayland-client,
+#   fontconfig/freetype/harfbuzz/fribidi (GTK pulls these), expat, zlib,
+#   gmp, libgpg-error, libcom_err.
 SESSION=x11
 if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   $SUDO apt-get update -qq
   $SUDO apt-get install -y -qq xvfb x11-utils imagemagick dbus-x11 ca-certificates \
-    libegl1 libgl1 libgl1-mesa-dri fonts-dejavu-core >/dev/null
+    libegl1 libgl1 libgl1-mesa-dri libgbm1 libgtk-3-0 libgpg-error0 libcom-err2 libgmp10 \
+    fonts-dejavu-core >/dev/null
   [ "$FORMAT" = deb ] && $SUDO apt-get install -y -qq "$FILE" >/dev/null
 elif command -v dnf >/dev/null; then
   if grep -qE '^ID_LIKE=.*rhel' /etc/os-release; then
     # RHEL 10 and its rebuilds have no X server, only Wayland; weston is in EPEL.
     $SUDO dnf install -y -q epel-release >/dev/null
-    $SUDO dnf install -y -q weston dbus-daemon findutils mesa-libEGL mesa-dri-drivers dejavu-sans-fonts >/dev/null
+    $SUDO dnf install -y -q weston dbus-daemon findutils mesa-libEGL mesa-dri-drivers dejavu-sans-fonts \
+      gtk3 libgpg-error libcom_err gmp >/dev/null
     SESSION=wayland
   else
     $SUDO dnf install -y -q xorg-x11-server-Xvfb xwininfo ImageMagick dbus-x11 findutils \
-      mesa-libEGL mesa-libGL mesa-dri-drivers dejavu-sans-fonts >/dev/null
+      mesa-libEGL mesa-libGL mesa-libgbm mesa-dri-drivers dejavu-sans-fonts gtk3 libgpg-error libcom_err gmp >/dev/null
   fi
   [ "$FORMAT" = rpm ] && $SUDO dnf install -y -q "$FILE" >/dev/null
 elif command -v zypper >/dev/null; then
   $SUDO zypper -q -n install xorg-x11-server-Xvfb xwininfo ImageMagick dbus-1 gawk \
-    Mesa-libEGL1 Mesa-libGL1 Mesa-dri dejavu-fonts >/dev/null
+    Mesa-libEGL1 Mesa-libGL1 Mesa-dri libgbm1 dejavu-fonts libgtk-3-0 libgpg-error0 libcom_err2 libgmp10 >/dev/null
   [ "$FORMAT" = rpm ] && $SUDO zypper -q -n --no-gpg-checks install "$FILE" >/dev/null
 elif command -v pacman >/dev/null; then
   $SUDO pacman -Syu --noconfirm --needed -q xorg-server-xvfb xorg-xwininfo imagemagick \
