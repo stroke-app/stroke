@@ -294,6 +294,7 @@
     windowKeepCount,
     windowsFullyCovered,
   } from '$lib/row-window.js'
+  import { WindowRequests } from '$lib/window-requests.js'
   import {
     buildForeignKeyFilters,
     buildReverseForeignKeyFilters,
@@ -2463,14 +2464,9 @@
   let _windowOrder = null
   /** @type {Set<number>} */
   let _windowLoaded = new Set()
-  /** @type {Set<number>} */
-  let _windowFetching = new Set()
-  /** Windows in flight to the database, not read from the mirror. Only these
-   *  are slow enough for fillVisibleGap to race. @type {Set<number>} */
-  let _windowRemote = new Set()
+  let requests = new WindowRequests()
   /** Windows wanted but not yet started, nearest-to-viewport first. @type {number[]} */
   let _windowQueue = []
-  let _windowInFlight = 0
   /** Last visible window + travel direction, so prefetch runs ahead of the scroll. */
   let _lastFirstW = 0
   let _lastDir = 1
@@ -2523,6 +2519,7 @@ let rowSearch = $state('')
   onDestroy(() => {
     if (filterDebounceTimer) clearTimeout(filterDebounceTimer)
     if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+    abandonWindowRequests()
   })
 
 
@@ -7583,15 +7580,20 @@ let rowSearch = $state('')
     }
   }
 
+  function abandonWindowRequests() {
+    _windowSeq++
+    requests.dispose()
+    requests = new WindowRequests()
+    _windowQueue = []
+    if (_visRangeTimer) clearTimeout(_visRangeTimer)
+    _visRangeTimer = null
+  }
+
   /** Tear down windowing (switching to a normal / small load). */
   function resetWindowing() {
     windowed = false
-    _windowSeq++
+    abandonWindowRequests()
     _windowLoaded = new Set()
-    _windowFetching = new Set()
-    _windowRemote = new Set()
-    _windowQueue = []
-    _windowInFlight = 0
     _windowSlow = false
     _windowBase = 0
     _windowCount = 0
@@ -7620,12 +7622,8 @@ let rowSearch = $state('')
    * @param {TableTabState} s
    */
   function restoreWindowing(s) {
-    _windowSeq++
+    abandonWindowRequests()
     _windowLoaded = new Set(s.windowedLoaded ?? [])
-    _windowFetching = new Set()
-    _windowRemote = new Set()
-    _windowQueue = []
-    _windowInFlight = 0
     _windowSlow = false
     _windowRows = s.windowRows && s.windowRows > 0 ? s.windowRows : WINDOW_ROWS_DEFAULT
     _windowBase = s.windowBase ?? 0
@@ -7644,12 +7642,8 @@ let rowSearch = $state('')
 
   /** Install a fresh windowed view over `count` rows starting at absolute `base`. */
   function beginWindowing(base, count, rowsPerWindow, bytesPerRow = 0, order = null) {
-    _windowSeq++
+    abandonWindowRequests()
     _windowLoaded = new Set()
-    _windowFetching = new Set()
-    _windowRemote = new Set()
-    _windowQueue = []
-    _windowInFlight = 0
     _windowSlow = false
     _windowRows = rowsPerWindow
     _windowBase = base
@@ -7773,7 +7767,7 @@ let rowSearch = $state('')
    *  Window `w` covers view rows [w*_windowRows, …), which live at absolute table
    *  offset _windowBase + that - the view can be a page, not just the whole table. */
   async function fetchWindow(w) {
-    if (!windowed || w < 0 || _windowLoaded.has(w) || _windowFetching.has(w)) return
+    if (!windowed || w < 0 || _windowLoaded.has(w) || requests.busy(w)) return
     const start = w * _windowRows
     if (start >= _windowCount) return
     const limit = Math.min(_windowRows, _windowCount - start)
@@ -7783,8 +7777,8 @@ let rowSearch = $state('')
     const keyset = anchor === null || !seek
       ? null
       : { column: seek.column, value: String(anchor), sqlType: seek.sqlType, after: true, desc: seek.desc }
-    _windowFetching.add(w)
-    _windowInFlight++
+    const pending = requests
+    pending.fetching.add(w)
     // Re-queued after giving up (a scroll, or the pill's Retry) - it's loading
     // again, so the grid should say so rather than keep showing the error.
     if (_windowFailed.delete(w)) syncWindowStatus()
@@ -7803,7 +7797,7 @@ let rowSearch = $state('')
         } catch { /* dropped or unreadable: the remote path below */ }
         if (seq !== _windowSeq) return
       }
-      if (!local) _windowRemote.add(w)
+      if (!local) pending.remote.add(w)
       // A jump to rows nothing has loaded near: put the screenful up first. The
       // whole window is 10,000 rows, ~1.5 MB, most of a second over a far
       // link, for the ~30 rows on screen. Those are asked for alone (a few
@@ -7814,7 +7808,7 @@ let rowSearch = $state('')
       // tenth of a second. Worth it whenever the window is heavy or the link slow.
       const heavyWindow = limit * (_windowBytesPerRow || 0) > SCREENFUL_FIRST_BYTES || _windowSlow
       if (!local && (limit > VIEWPORT_FIRST_MIN || heavyWindow) && _visStart >= start && _visStart < start + limit && rows[_visStart] === undefined) {
-        _screenfulInFlight++
+        pending.screenfuls++
         const from = Math.max(start, _visStart - 20)
         const count = Math.min(start + limit, Math.max(_visEnd, _visStart) + 60) - from
         try {
@@ -7826,23 +7820,22 @@ let rowSearch = $state('')
           tracePoint(`window ${start} screenful ${got.length} rows ${Math.round(performance.now() - t0)}ms`)
         } catch { /* the full window below still runs */ }
         finally {
-          _screenfulInFlight = Math.max(0, _screenfulInFlight - 1)
+          pending.screenfuls--
           // Scrolled while it was out: whatever is still missing on screen.
           if (seq === _windowSeq) fillVisibleGap(_visStart, _visEnd)
         }
       }
+      if (seq !== _windowSeq) return
       const data = local ? { rows: local } : await getTableRows(activeSchema, activeTable, limit, _windowBase + start, { ...currentRowQuery(false), keyset, fetchTag: windowFetchTag() })
+      if (seq !== _windowSeq) return
       // Rolling, so the measure tracks the connection rather than latching on the
-      // first deep page. Recorded even for a superseded fetch - the round-trip
-      // was just as slow whether or not its rows are still wanted. Only for a
-      // remote fetch: a local read says nothing about the connection.
+      // first deep page. Local reads say nothing about the connection.
       if (!local) {
         const ms = performance.now() - t0
         _windowMs = _windowMs ? _windowMs * 0.65 + ms * 0.35 : ms
         _windowSlow = _windowMs > WINDOW_SLOW_MS
       }
       tracePoint(`window ${start} ${local ? 'local' : keyset ? 'seek' : 'offset'} ${Math.round(performance.now() - t0)}ms`)
-      if (seq !== _windowSeq) return // table / query changed while in flight
       const fetched = data.rows ?? []
       for (let i = 0; i < fetched.length; i++) rows[start + i] = fetched[i]
       _windowLoaded.add(w)
@@ -7867,20 +7860,19 @@ let rowSearch = $state('')
       if (tries > WINDOW_RETRIES) {
         _windowFailed.add(w)
       } else {
-        setTimeout(() => {
+        pending.retry(w, tries, () => {
           if (!windowed || seq !== _windowSeq || _windowLoaded.has(w)) return
           _windowQueue.unshift(w)
           pumpWindowQueue()
-        }, 300 * 2 ** (tries - 1))
+        })
       }
     } finally {
-      _windowFetching.delete(w)
-      _windowRemote.delete(w)
-      // Clamped: a reset (new query) zeroes the counter while requests are still
-      // in flight, and their finallys must not drive it negative.
-      _windowInFlight = Math.max(0, _windowInFlight - 1)
-      syncWindowStatus()
-      pumpWindowQueue()
+      pending.fetching.delete(w)
+      pending.remote.delete(w)
+      if (seq === _windowSeq) {
+        syncWindowStatus()
+        pumpWindowQueue()
+      }
     }
   }
 
@@ -7892,7 +7884,7 @@ let rowSearch = $state('')
    */
   function pumpWindowQueue() {
     const cap = _windowSlow ? 1 : WINDOW_MAX_INFLIGHT
-    while (windowed && _windowInFlight < cap && _windowQueue.length > 0) {
+    while (windowed && requests.fetching.size < cap && _windowQueue.length > 0) {
       const i = nextStartableWindow()
       if (i < 0) break
       const w = _windowQueue.splice(i, 1)[0]
@@ -7910,42 +7902,22 @@ let rowSearch = $state('')
    * this (startMirror), so they keep loading on demand.
    */
   function fillRemainingWindows() {
-    if (!windowed || _windowInFlight > 0 || _windowQueue.length > 0) return
+    if (!windowed || requests.fetching.size > 0 || _windowQueue.length > 0) return
     if (_windowCount >= MIRROR_MIN_ROWS || _windowBase !== 0) return
     for (let w = 0; w * _windowRows < _windowCount; w++) {
-      if (_windowLoaded.has(w) || _windowFetching.has(w) || _windowFailed.has(w)) continue
+      if (_windowLoaded.has(w) || requests.busy(w) || _windowFailed.has(w)) continue
       void fetchWindow(w)
       return
     }
   }
 
-  /**
-   * Which queued window to start next, or -1 to wait for one in flight.
-   *
-   * The queue is built viewport-first, so its head is what the user is looking
-   * at and always starts. The rest is read-ahead, and on a seekable view (see
-   * windowSeek) read-ahead is worth *waiting* for: a window whose predecessor
-   * has landed is an index seek, while firing four deep-OFFSET queries in
-   * parallel is four full index walks for the same rows. Nothing can wait
-   * forever - with nothing in flight to produce an anchor, the head starts on
-   * the offset path.
-   */
   function nextStartableWindow() {
     const seek = windowSeek()
-    let head = -1
-    for (let i = 0; i < _windowQueue.length; i++) {
-      const w = _windowQueue[i]
-      if (_windowLoaded.has(w) || _windowFetching.has(w)) continue
-      if (head < 0) {
-        if (!seek || _windowInFlight === 0) return i
-        head = i
-        continue
-      }
-      if (windowAnchor(w, seek) !== null) return i
-    }
-    // head >= 0 here only while something is in flight, so waiting costs at most
-    // one round-trip - after which that fetch's anchor may make read-ahead cheap.
-    return seek ? -1 : head
+    return requests.next(
+      _windowQueue, _windowLoaded,
+      Math.floor(_visStart / _windowRows), Math.floor(_visEnd / _windowRows),
+      seek ? (w) => windowAnchor(w, seek) !== null : null,
+    )
   }
 
   /** Publish fetcher state for the grid's loading pill, only on a real change. */
@@ -8018,7 +7990,7 @@ let rowSearch = $state('')
     // Rebuilt (not appended) every emit, so windows already scrolled past drop out
     // of the queue instead of being fetched after the user has left them.
     _windowQueue = want.filter(
-      (w) => w >= 0 && w * _windowRows < _windowCount && !_windowLoaded.has(w) && !_windowFetching.has(w),
+      (w) => w >= 0 && w * _windowRows < _windowCount && !_windowLoaded.has(w) && !requests.busy(w),
     )
     pumpWindowQueue()
     fillVisibleGap(start, end)
@@ -8029,6 +8001,8 @@ let rowSearch = $state('')
     }, 300)
   }
 
+  /** Most a gap fetch carries: one quick round trip, not a window. */
+  const GAP_MAX_BYTES = 160_000
   /**
    * Rows on screen that no fetch will paint soon: their window is already on
    * its way, but it started for another part of the screen (the screenful
@@ -8037,16 +8011,11 @@ let rowSearch = $state('')
    * home link, on skeletons). Ask for exactly those rows, alone, the way a
    * jump does. Same load generation, so it never cancels the window it is
    * racing; whichever lands first fills the gap and the other skips filled
-   * rows. One at a time, re-checked when it lands.
+   * rows. One at a time, re-checked after progress or a viewport change.
+   * @param {number} start @param {number} end
    */
-  let _gapInFlight = false
-  /** Most a gap fetch carries: one quick round trip, not a window. */
-  const GAP_MAX_BYTES = 160_000
-  /** Screenful-first fetches running (fetchWindow): they already cover the screen. */
-  let _screenfulInFlight = 0
-  /** @param {number} start @param {number} end */
   function fillVisibleGap(start, end) {
-    if (_gapInFlight || _screenfulInFlight > 0 || !windowed || !activeTable) return
+    if (requests.gap || requests.screenfuls > 0 || !windowed || !activeTable) return
     const last = Math.min(end, _windowCount - 1)
     let from = -1
     for (let i = Math.max(0, start); i <= last; i++) if (rows[i] === undefined) { from = i; break }
@@ -8059,7 +8028,7 @@ let rowSearch = $state('')
     // every large table starts one on open, empty: rows 100-130 then waited
     // ~2 s for the whole 600 KB first window on a 4 Mbit link.
     const w = Math.floor(from / _windowRows)
-    if (!_windowRemote.has(w)) return
+    if (!requests.remote.has(w)) return
     // Read ahead in the direction of travel: two screens, so a steady scroll
     // finds the next rows already here instead of asking for each screenful
     // as it arrives. Capped by bytes, so wide rows don't make it a window.
@@ -8073,22 +8042,22 @@ let rowSearch = $state('')
     const seq = _windowSeq
     const schema = activeSchema
     const table = activeTable
-    _gapInFlight = true
+    const pending = requests
+    pending.gap = true
+    let filled = 0
     const t0 = performance.now()
     getTableRows(schema, table, count, _windowBase + begin, { ...currentRowQuery(false), fetchTag: windowFetchTag() })
       .then((head) => {
         if (seq !== _windowSeq) return
         const got = head.rows ?? []
-        let filled = 0
         for (let i = 0; i < got.length; i++) if (rows[begin + i] === undefined) { rows[begin + i] = got[i]; filled++ }
         if (filled) dataVersion++
         tracePoint(`window gap ${begin}+${got.length} rows ${Math.round(performance.now() - t0)}ms`)
       })
       .catch(() => { /* the window still lands */ })
       .finally(() => {
-        _gapInFlight = false
-        // Scrolled on while it was out: fill what is on screen now.
-        if (seq === _windowSeq) fillVisibleGap(_visStart, _visEnd)
+        const recheck = pending.finishGap(filled, start !== _visStart || end !== _visEnd)
+        if (seq === _windowSeq && recheck) fillVisibleGap(_visStart, _visEnd)
       })
   }
 
@@ -8145,7 +8114,7 @@ let rowSearch = $state('')
     /** Owner is on screen - only then may this load touch the shared editor state. */
     const isActive = () => ownerTabId === activeTabId
     patchTableTab(ownerTabId ?? '', { loadingRows: true, error: '' })
-    _windowSeq++ // discard any window fetches in flight from a prior query
+    abandonWindowRequests()
     loadingRows = true
     _infiniteRows = []
     if (!keepScroll) {
@@ -10768,26 +10737,6 @@ let rowSearch = $state('')
       await saveExportFile(csv, filename, 'csv')
     } catch (e) {
       toast.error('Could not export', { description: errorText(e) })
-    }
-  }
-
-  /** @param {string} tableName */
-  async function handleGenerateTestData(tableName) {
-    try {
-      const cols = await getTableColumnStructure(activeSchema, tableName)
-      const colNames = cols.map((c) => `"${c.name}"`).join(',\n  ')
-      const colPlaceholders = cols.map((c) => {
-        const t = columnType(c)
-        if (t.includes('int') || t.includes('serial')) return '0'
-        if (t.includes('bool')) return 'true'
-        if (t.includes('date') || t.includes('timestamp')) return `'${new Date().toISOString().slice(0, 10)}'`
-        if (t.includes('numeric') || t.includes('float') || t.includes('double') || t.includes('decimal')) return '0.0'
-        return `'sample_${c.name}'`
-      }).join(',\n  ')
-      const sql = `-- Generated test data template for ${tableName}\nINSERT INTO "${tableName}" (\n  ${colNames}\n) VALUES (\n  ${colPlaceholders}\n);`
-      await openQueryInEditor(sql)
-    } catch (e) {
-      toast.error('Could not generate test data', { description: errorText(e) })
     }
   }
 

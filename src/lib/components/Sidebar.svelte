@@ -270,22 +270,6 @@
     null
   );
 
-  // Section open/collapsed state - persisted across sidebar toggles
-  const SIDEBAR_EXPAND_KEY = 'stroke:sidebar-sections'
-  function loadSidebarSections() {
-    try {
-      const raw = localStorage.getItem(SIDEBAR_EXPAND_KEY)
-      if (raw) return JSON.parse(raw)
-    } catch {}
-    return { tables: true, views: false, matViews: false }
-  }
-  function saveSidebarSection(key, value) {
-    try {
-      const current = loadSidebarSections()
-      localStorage.setItem(SIDEBAR_EXPAND_KEY, JSON.stringify({ ...current, [key]: value }))
-    } catch {}
-  }
-
   const databasesOpen = $derived(sidebarTab === 'databases')
   /** @type {import('$lib/databases.js').DatabaseEntry[]} */
   let dbEntries = $state([]);
