@@ -429,7 +429,7 @@
   // Bumped wherever `items` is replaced (not in an effect: `+=` reads it too,
   // and an effect that reads and writes the same state re-runs forever).
   let dataVersion = $state(0)
-  let gridSelected = $state(/** @type {Set<number>} */ (new Set()))
+  let gridSelected = $state(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set()))
   let focusedRow = $state(/** @type {number | null} */ (null))
   let inspectorRow = $state(/** @type {number | null} */ (null))
   // The grid's "Open in inspector" opens the item; while open, follow the focus.

@@ -25,7 +25,7 @@
     /** Column indices that hold shapes (see spatialColumns). */
     spatial = /** @type {number[]} */ ([]),
     /** Selected row indices, shared with the grid. */
-    selected = /** @type {Set<number>} */ (new Set()),
+    selected = /** @type {import('$lib/row-selection.js').RowSelection} */ (new Set()),
     /** @type {(row: number | null, additive: boolean) => void} */
     onselect = () => {},
     /** @type {() => void} */

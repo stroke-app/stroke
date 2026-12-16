@@ -1,4 +1,5 @@
 <script>
+  import { toggleSelection } from '$lib/row-selection.js'
   import { tx } from '$lib/i18n.js'
   import { comboTitle } from '$lib/shortcuts.js'
   import { isPlainRead } from '$lib/sql-write.js'
@@ -490,7 +491,7 @@
   /** Names the running plan so Stop reaches it. @type {string | null} */
   let explainQueryId = $state(null)
   let explainError = $state('')
-  let selected = $state(new Set())
+  let selected = $state(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set()))
 
   /** @typedef {{ columns: any[], rows: any[][], message: string, queryMs: number, sql: string, error: string, errorPosition: number | null }} ResultSet */
 
@@ -661,10 +662,7 @@
       return
     }
     if (additive) {
-      const next = new Set(selected)
-      if (next.has(row)) next.delete(row)
-      else next.add(row)
-      selected = next
+      selected = toggleSelection(selected, row)
     } else {
       selected = new Set([row])
     }

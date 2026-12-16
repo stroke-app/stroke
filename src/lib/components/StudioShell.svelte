@@ -294,6 +294,8 @@
     windowKeepCount,
     windowsFullyCovered,
   } from '$lib/row-window.js'
+  import { readExportRows } from '$lib/table-export-rows.js'
+  import { cloneSelection, sortedIndices } from '$lib/row-selection.js'
   import { WindowRequests } from '$lib/window-requests.js'
   import {
     buildForeignKeyFilters,
@@ -2640,7 +2642,7 @@ let rowSearch = $state('')
     return !!tabId && (_busyJobs.get(tabId)?.size ?? 0) > 0
   }
   let error = $state('')
-  let selected = $state(new Set())
+  let selected = $state(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set()))
   /** @type {number | null} */
   let focusedRow = $state(null)
   /** Visible-column index of the focused cell. Held here (not just inside the
@@ -3390,7 +3392,7 @@ let rowSearch = $state('')
       // applyTableSnapshot only trusts it while that tab is genuinely busy.
       loadingRows,
       error,
-      selected: new Set(selected),
+      selected: cloneSelection(selected),
       focusedRow,
       focusedCol,
       inspectorRow,
@@ -3432,7 +3434,7 @@ let rowSearch = $state('')
     previewColumns = s.previewColumns ?? []
     loadingRows = !!s.loadingRows && isTabBusy(tabId)
     error = s.error
-    selected = new Set(s.selected)
+    selected = cloneSelection(s.selected)
     focusedRow = s.focusedRow
     focusedCol = s.focusedCol ?? null
     inspectorRow = s.inspectorRow ?? null
@@ -8061,28 +8063,6 @@ let rowSearch = $state('')
       })
   }
 
-  /** Fetch the full ordered result set in chunks (windowed export/copy path).
-   *  Chunked coarser than the scroll windows - nothing is being rendered meanwhile,
-   *  so throughput matters more than latency - but still by BYTES, since 50k rows
-   *  of a table with an embedding column is most of a gigabyte in one response. */
-  const EXPORT_CHUNK_MAX = 50_000
-  const EXPORT_TARGET_BYTES = 20_000_000
-  async function fetchAllRows(onProgress) {
-    const chunk = _windowBytesPerRow > 0
-      ? Math.max(500, Math.min(EXPORT_CHUNK_MAX, Math.round(EXPORT_TARGET_BYTES / _windowBytesPerRow)))
-      : EXPORT_CHUNK_MAX
-    /** @type {any[]} */
-    const out = []
-    for (let off = 0; off < total; off += chunk) {
-      const data = await getTableRows(activeSchema, activeTable, chunk, off, currentRowQuery(false))
-      const r = data.rows ?? []
-      for (let i = 0; i < r.length; i++) out.push(r[i])
-      onProgress?.(out.length)
-      if (r.length < chunk) break
-    }
-    return out
-  }
-
   /**
    * @param {{ keepScroll?: boolean }} [opts]
    *   keepScroll - used by live refresh: re-run the *current* query (filters,
@@ -8631,7 +8611,7 @@ let rowSearch = $state('')
   function shareTableView(mode) {
     const visibleIdxs = columns.map((_, i) => i).filter((i) => !hiddenColumns.has(columns[i].name))
     const picked = (selected.size > 0 && selected.size < rows.length)
-      ? [...selected].sort((a, b) => a - b).map((i) => rows[i]).filter(Boolean)
+      ? sortedIndices(selected).map((i) => rows[i]).filter(Boolean)
       : rows.filter(Boolean)
     const cols = visibleIdxs.map((i) => ({ name: columns[i].name, type: columns[i].dataType ?? columns[i].data_type }))
     const cells = picked.map((r) => visibleIdxs.map((i) => r[i]))
@@ -8651,37 +8631,35 @@ let rowSearch = $state('')
   async function handleExport(format) {
     if (exportingData) return
     exportingData = true
-    // Windowed results keep only a few resident windows, so read the full
-    // ordered set from the server for export instead of the sparse client array.
-    let sourceRows = rows
-    // Paged mode holds only the page on screen. An export is of the table (with
-    // its filters and sort), so read the rest too; it used to save the one page
-    // and say "Exported 100 rows" of a table that has 5,000.
-    const wholeTable = windowed || (selected.size === 0 && total > rows.length)
-    if (wholeTable) {
-      const fetchId = toast.info('Fetching all rows for export…', { duration: 60 * 60 * 1000 })
+    const table = activeTable
+    const schema = activeSchema
+    const tab = activeTabId
+    const session = connection
+    const seq = _windowSeq
+    const visibleIdxs = columns.map((_, i) => i).filter((i) => !hiddenColumns.has(columns[i].name))
+    const exportColumns = visibleIdxs.map((i) => columns[i])
+    const project = visibleIdxs.length !== columns.length
+    const filename = buildExportFilename(table, format)
+    let exportRows = rows
+    if (windowed || selected.size || total > rows.length) {
+      const query = currentRowQuery(false)
+      const fetchId = toast.info(selected.size ? 'Preparing selected rows…' : 'Fetching all rows for export…', { duration: 60 * 60 * 1000 })
       try {
-        sourceRows = await fetchAllRows()
+        exportRows = await readExportRows({
+          rows, selected, total, base: windowed ? _windowBase : currentOffset,
+          bytesPerRow: _windowBytesPerRow,
+          current: () => seq === _windowSeq && tab === activeTabId && session === connection && table === activeTable && schema === activeSchema,
+          read: async (limit, offset) => (await getTableRows(schema, table, limit, offset, query)).rows ?? [],
+        })
       } catch (e) {
-        toast.dismiss(fetchId)
         exportingData = false
         toast.error('Export failed', { description: errorText(e) })
         return
+      } finally {
+        toast.dismiss(fetchId)
       }
-      toast.dismiss(fetchId)
     }
-    const exportRows = (selected.size > 0 && selected.size < sourceRows.length)
-      ? [...selected].sort((a, b) => a - b).map((i) => sourceRows[i]).filter(Boolean)
-      : sourceRows
-    // Export only the columns the user has left visible. Rows are positional
-    // arrays, so filter the column list AND project each row's cells by the
-    // original column index (mirrors dataViewRows for the json/text views).
-    const visibleIdxs = columns.map((_, i) => i).filter((i) => !hiddenColumns.has(columns[i].name))
-    const exportColumns = visibleIdxs.map((i) => columns[i])
-    const exportCells = visibleIdxs.length === columns.length
-      ? exportRows
-      : exportRows.map((r) => visibleIdxs.map((i) => r[i]))
-    const filename = buildExportFilename(activeTable, format)
+    const exportCells = project ? exportRows.map((r) => visibleIdxs.map((i) => r[i])) : exportRows
     const n = exportRows.length
     // Small exports build instantly; only large ones need the async/progress path.
     const LARGE = 20000
@@ -8709,16 +8687,16 @@ let rowSearch = $state('')
       }
       const saved = content
         ? await saveExportFile(content, filename, format)
-        : await exportRowsAs(format, exportColumns, exportCells, activeTable || 'exported_table')
+        : await exportRowsAs(format, exportColumns, exportCells, table || 'exported_table')
       toast.dismiss(toastId)
       if (saved) {
         toast.success(`Exported ${formatCompactCount(n)} rows`, { description: filename })
-        recordActivity({ type: 'export', title: `Exported ${activeTable} as ${format.toUpperCase()}`, schema: activeSchema, table: activeTable ?? undefined, rowCount: n, success: true, detail: filename })
+        recordActivity({ type: 'export', title: `Exported ${table} as ${format.toUpperCase()}`, schema, table: table ?? undefined, rowCount: n, success: true, detail: filename })
       }
     } catch (e) {
       toast.dismiss(toastId)
       toast.error('Export failed', { description: errorText(e) })
-      recordActivity({ type: 'export', title: `Failed to export ${activeTable} as ${format.toUpperCase()}`, schema: activeSchema, table: activeTable ?? undefined, success: false, error: String(e) })
+      recordActivity({ type: 'export', title: `Failed to export ${table} as ${format.toUpperCase()}`, schema, table: table ?? undefined, success: false, error: String(e) })
     } finally {
       exportingData = false
     }

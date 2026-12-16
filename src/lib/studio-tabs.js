@@ -1,5 +1,6 @@
 /** @typedef {'table' | 'sql' | 'ddl' | 'welcome' | 'ai' | 'schema' | 'orm' | 'security' | 'logs' | 'extensions' | 'extension-detail' | 'backup' | 'json' | 'charts' | 'dashboard' | 'erd' | 'reltree' | 'diagrams' | 'search' | 'notebook' | 'schema-timeline' | 'data-diff' | 'migrations' | 'insights' | 'objects' | 'redis' | 'dynamodb' | 'docs' | 'license' | 'orm-schema' | 'map' | 'advisor' | 'golf' | 'terminal' | 'shortcuts' | 'shares' | 'queries'} StudioTabKind */
 
+import { cloneSelection } from './row-selection.js'
 import { loadDefaultPageSize } from '$lib/table-query.js'
 
 /** @typedef {import('$lib/table-query.js').TableSort} TableSort */
@@ -23,7 +24,7 @@ import { loadDefaultPageSize } from '$lib/table-query.js'
  * @property {number} queryMs
  * @property {boolean} loadingRows
  * @property {string} error
- * @property {Set<number>} selected
+ * @property {import('./row-selection.js').RowSelection} selected
  * @property {number | null} focusedRow
  * @property {number | null} [focusedCol] - focused column, in *visible* column space
  * @property {number | null} inspectorRow
@@ -93,7 +94,7 @@ export function cloneTableTabState(state) {
     rowFilters: state.rowFilters,
     rowSort: state.rowSort,
     // Sets must be new instances so mutations don't bleed between tabs
-    selected: new Set(state.selected),
+    selected: cloneSelection(state.selected),
     hiddenColumns: new Set(state.hiddenColumns),
     editingCell: state.editingCell ? { ...state.editingCell } : null,
     expandedRows: [...(state.expandedRows ?? [])],

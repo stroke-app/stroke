@@ -50,7 +50,7 @@
   // Local, throwaway bindable state so DataTable's editing/selection machinery
   // has somewhere to write. Background panes are read-only, so nothing here is
   // persisted back to the tab.
-  let selected = $state(new Set())
+  let selected = $state(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set()))
   let focusedRow = $state(/** @type {number | null} */ (null))
   let inspectorRow = $state(/** @type {number | null} */ (null))
   let editingCell = $state(/** @type {any} */ (null))

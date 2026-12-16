@@ -1,4 +1,6 @@
 <script>
+  import { editKey, fillColumn, setStagedValue } from '$lib/column-fill.js'
+  import { selectAllRows, extendSelection, toggleSelection, sortedIndices, rowsAreLoaded } from '$lib/row-selection.js'
   import Kbd from './Kbd.svelte'
   import { isReadOnly, guardWrite } from '$lib/stores/read-only.js';
   import { isPanelResizing } from '$lib/panel-motion.js';
@@ -194,7 +196,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     primaryKey = [],
     foreignKeys = [],
     saving = false,
-    selected = $bindable(new Set()),
+    selected = $bindable(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set())),
     /** @type {number | null} */
     focusedRow = $bindable(null),
     /** Visible-column index of the focused cell (null = no cell focus). Bindable
@@ -1979,10 +1981,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     tick().then(() => tableContainer?.focus({ preventScroll: true }));
   }
 
-  /** Stable map key for a staged edit. */
-  const editKey = (/** @type {number} */ rowIdx, /** @type {number} */ colIdx) => `${rowIdx}:${colIdx}`;
-
-  /** The value a cell currently shows: the staged edit if any, else the DB value. */
   /** An expanded row's JSON, staged edits included. `_version` is only there so
    *  the template re-reads it when a row is swapped in place. */
   function expandedRecord(/** @type {number} */ rowIdx, /** @type {number} */ _version) {
@@ -2005,13 +2003,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       return;
     }
     const next = new Map(pendingEdits);
-    const key = editKey(rowIdx, colIdx);
-    const dbValue = rows[rowIdx]?.[colIdx];
-    if (valuesEqual(value, dbValue)) {
-      next.delete(key);
-    } else {
-      next.set(key, { rowIdx, colIdx, value, original: dbValue });
-    }
+    setStagedValue(next, { rowIdx, colIdx, value, original: rows[rowIdx]?.[colIdx] });
     pendingEdits = next;
   }
 
@@ -2642,16 +2634,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // The chord is printed on a context menu item that reads "Delete row" and
       // acts on the row you opened it over, so requiring a checkbox first made
       // the shortcut do nothing on exactly the row it was offered for.
-      const targets = selected.size > 0 ? [...selected] : focusedRow !== null ? [focusedRow] : [];
-      if (targets.length === 0) return;
-      if (!primaryKey.length) {
-        toast.error("Cannot delete", { description: "This table has no primary key." });
-        return;
-      }
-      const next = new Set(pendingDeletes);
-      for (const ri of targets) next.add(ri);
-      pendingDeletes = next;
-      scheduleDraw();
+      if (selected.size) stageRowDeletes(selected);
+      else if (focusedRow !== null) stageRowDeletes([focusedRow]);
     }
   })
 
@@ -2926,16 +2910,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   // ── Copy row as … ──────────────────────────────────────────────────────────
 
-  /** Indices to copy: all selected rows if contextRow is in selection, else just contextRow. */
-  function copyTargetIndices(rowIdx) {
-    return selected.size > 1 && selected.has(rowIdx)
-      ? [...selected].sort((a, b) => a - b)
-      : [rowIdx];
+  /** @param {number} [contextRow] */
+  function copyTargetIndices(contextRow) {
+    const targets = contextRow !== undefined && !selected.has(contextRow)
+      ? [contextRow] : selected.size ? selected : selectAllRows(rows.length);
+    if (!rowsAreLoaded(rows, targets)) {
+      toast.error("Cannot copy unloaded rows", { description: "Select loaded rows or use Export for the full result." });
+      return null;
+    }
+    return Array.isArray(targets) ? targets : sortedIndices(targets);
   }
-
-
-
-
 
   /**
    * Copy one column's values, one per line, for the rows currently loaded.
@@ -2948,7 +2932,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColumnValues(colName) {
     const ai = _nameToActualIdx.get(colName) ?? -1
     if (ai < 0) return
-    const idx = selected.size > 0 ? [...selected].sort((a, b) => a - b) : rows.map((_, i) => i)
+    const idx = copyTargetIndices()
+    if (!idx) return
     const text = idx.map((r) => cellCopyText(r, ai)).join('\n')
     if (await writeClipboard(text)) {
       toast.success(`Copied ${idx.length.toLocaleString()} ${idx.length === 1 ? 'value' : 'values'}`, {
@@ -2968,7 +2953,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColumnAsInList(colName) {
     const ai = _nameToActualIdx.get(colName) ?? -1
     if (ai < 0) return
-    const idx = selected.size > 0 ? [...selected].sort((a, b) => a - b) : rows.map((_, i) => i)
+    const idx = copyTargetIndices()
+    if (!idx) return
     const { text, count, nulls } = sqlInList(idx.map((r) => {
       const v = rows[r]?.[ai]
       return v !== null && typeof v === 'object' ? cellJsonString(v) : v
@@ -2986,9 +2972,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColSelection() {
     const activeCols = columns.filter((c) => selectedCols.has(c.name))
     if (!activeCols.length) return
-    const rowIndices = selected.size > 0
-      ? [...selected].sort((a, b) => a - b)
-      : rows.map((_, i) => i)
+    const rowIndices = copyTargetIndices()
+    if (!rowIndices) return
     const header = activeCols.map((c) => csvCell(c.name)).join('\t')
     // Resolve column indices once - indexOf inside the per-row loop is
     // O(rows × selCols × totalCols) on wide tables.
@@ -3011,6 +2996,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   async function copyAs(rowIdx, format) {
     const indices = copyTargetIndices(rowIdx);
+    if (!indices) return;
     const allRows = indices.map((i) => rows[i] ?? []);
     let text = '';
     const label = indices.length > 1 ? `${indices.length} rows` : '1 row';
@@ -3099,25 +3085,25 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       toast.error("Cannot set NULL", { description: `"${col.name}" is NOT NULL.` });
       return;
     }
-    const targets = [...selected].sort((a, b) => a - b);
-    if (!targets.length) return;
-    /** @type {typeof pastEdits} */
-    const batch = [];
-    for (const rowIdx of targets) {
-      // Skip truncated previews - staging one would write the preview back.
-      if (oversizeCellInfo(rows[rowIdx]?.[colIdx])) continue;
-      const prevValue = effectiveCellValue(rowIdx, colIdx);
-      if (valuesEqual(prevValue, value)) continue;
-      stageEdit(rowIdx, colIdx, value);
-      batch.push({ rowIdx, colIdx, oldValue: prevValue, newValue: value });
+    let batch;
+    try {
+      batch = fillColumn(rows, selected, pendingEdits, colIdx, value, oncellcommit, cellEditBlock);
+    } catch (err) {
+      toast.error("Cannot fill these rows", { description: err instanceof Error ? err.message : String(err) });
+      return;
     }
-    if (!batch.length) {
+    if (!batch) {
+      toast.error("Cannot fill unloaded rows", { description: "Select a smaller range of loaded rows." });
+      return;
+    }
+    if (!batch.count) {
       toast.message("No changes to stage");
       return;
     }
-    pastEdits = [...pastEdits, ...batch].slice(-50);
+    pendingEdits = batch.edits;
+    pastEdits = [...pastEdits, ...batch.undo].slice(-50);
     futureEdits = [];
-    toast.success(`Staged ${col?.name ?? "value"} on ${batch.length} row${batch.length === 1 ? "" : "s"}`, {
+    toast.success(`Staged ${col?.name ?? "value"} on ${batch.count} row${batch.count === 1 ? "" : "s"}`, {
       description: "Review in Apply, or undo per row.",
     });
   }
@@ -3559,7 +3545,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   /** @param {number} rowIdx */
   function rowIndicesToDelete(rowIdx) {
     if (selected.size > 0 && selected.has(rowIdx)) {
-      return [...selected].sort((a, b) => a - b);
+      return sortedIndices(selected);
     }
     return [rowIdx];
   }
@@ -3570,6 +3556,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @param {number} rowIdx
    */
   function deleteRow(rowIdx) {
+    stageRowDeletes(selected.has(rowIdx) ? selected : [rowIdx]);
+  }
+
+  /** @param {number[] | import('$lib/row-selection.js').RowSelection} targets */
+  function stageRowDeletes(targets) {
     if (readonly || oncellcommit) return;
     if (!primaryKey.length) {
       toast.error("Cannot delete", {
@@ -3577,9 +3568,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       });
       return;
     }
-    const rowIndices = rowIndicesToDelete(rowIdx);
+    if (!rowsAreLoaded(rows, targets)) {
+      toast.error("Cannot delete unloaded rows", { description: "Select a smaller range of loaded rows." });
+      return;
+    }
     const next = new Set(pendingDeletes);
-    for (const ri of rowIndices) next.add(ri);
+    for (const ri of targets) next.add(ri);
     pendingDeletes = next;
     scheduleDraw();
   }
@@ -3784,24 +3778,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
   }
 
-  /** Set of every row index, built without the intermediate array that
-   *  new Set(rows.map(...)) allocates - that doubled the peak spike on huge tables. */
-  function allRowIndexSet() {
-    const s = new Set();
-    for (let i = 0; i < rows.length; i++) s.add(i);
-    return s;
-  }
-
   function toggleAll(checked) {
-    selected = checked ? allRowIndexSet() : new Set();
+    selected = checked ? selectAllRows(rows.length) : new Set();
     lastSelectAnchor = null;
   }
 
   function toggleRow(idx) {
-    const next = new Set(selected);
-    if (next.has(idx)) next.delete(idx);
-    else next.add(idx);
-    selected = next;
+    selected = toggleSelection(selected, idx);
   }
 
   /** Last row index clicked without Shift - the anchor for range selection. */
@@ -3812,12 +3795,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @param {boolean} shiftKey
    */
   function handleRowSelect(idx, shiftKey) {
-    if (shiftKey && lastSelectAnchor !== null) {
+    if (shiftKey && lastSelectAnchor !== null && lastSelectAnchor < rows.length) {
       const lo = Math.min(lastSelectAnchor, idx);
       const hi = Math.max(lastSelectAnchor, idx);
-      const next = new Set(selected);
-      for (let i = lo; i <= hi; i++) next.add(i);
-      selected = next;
+      selected = extendSelection(selected, lo, hi);
     } else {
       toggleRow(idx);
       lastSelectAnchor = idx;
@@ -4595,6 +4576,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       if (pendingEdits.size) pendingEdits = new Map()
       if (pendingDeletes.size) pendingDeletes = new Set()
       clearPendingChanges(_persistKey)
+      lastSelectAnchor = null
       // A fresh row set also invalidates the row-index-keyed cell range.
       if (selAnchor !== null) selAnchor = null
     })
@@ -5183,6 +5165,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       const restored = loadPendingChanges(newKey)
       pendingEdits = restored.edits
       pendingDeletes = restored.deletes
+      lastSelectAnchor = null
       // Always reset non-content states
       focusedRow = null
       focusedCol = null
@@ -5723,7 +5706,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       _vimCount = ''
       if (p === 'g' && k === 'g') { vimGoRow(n ? n - 1 : 0); return true }
       if (p === 'd' && k === 'd') { deleteRow(focusedRow ?? 0); return true }
-      if (p === 'y' && k === 'y') { void copyAs(focusedRow ?? 0, 'plain'); toast.success('Yanked the row'); return true }
+      if (p === 'y' && k === 'y') { void copyAs(focusedRow ?? 0, 'plain'); return true }
       if (p === 'y' && (k === 'c' || k === 'w')) {
         const ci = visToActualColIdx(focusedCol ?? 0)
         if (focusedRow !== null && ci >= 0) void copyCellValue(focusedRow, ci)
@@ -5803,13 +5786,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         // that unwinds everything else on screen too - the sub-view, a range, a
         // column selection - so it is never the one you reach for when the only
         // thing you want back is an empty checkbox column.
+        toggleAll(!e.shiftKey);
         if (e.shiftKey) {
-          selected = new Set();
           selectedCols = new Set();
           _lastHeaderClickedCol = null;
           scheduleDraw();
-        } else {
-          selected = allRowIndexSet();
         }
       }
       return;
@@ -10459,7 +10440,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
           {selected.has(contextRowIdx) ? "Deselect row" : "Select row"}
         </ContextMenu.Item>
         {#if onremoverows && !hasTableContext}
-          {@const n = rowIndicesToDelete(contextRowIdx).length}
+          {@const n = selected.has(contextRowIdx) ? selected.size : 1}
           <ContextMenu.Separator />
           <ContextMenu.Item variant="destructive" class="whitespace-nowrap" onSelect={() => runMenuAction(() => onremoverows?.(rowIndicesToDelete(contextRowIdx)))}>
             <Trash2 />
