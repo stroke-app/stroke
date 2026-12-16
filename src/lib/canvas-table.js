@@ -359,13 +359,28 @@ export function computeColumnGeometry({ columns, widthOf, isPinned, gutterWidth 
   let pinX = 0;
   /** @type {Map<string, number>} */
   const pinnedFixedX = new Map();
+  const pinnedCols = [];
   for (const col of cols) {
     if (col.pinned) {
+      pinnedCols.push(col);
       pinnedFixedX.set(col.name, pinX);
       pinX += col.w;
     }
   }
-  return { cols, totalWidth, pinnedFixedX, frozenWidth: pinX, gutterWidth };
+  return { cols, pinnedCols, totalWidth, pinnedFixedX, frozenWidth: pinX, gutterWidth };
+}
+
+/** First slot whose right edge crosses content x. Resize handles also
+ * include an edge exactly on the left boundary of the hit area. */
+export function firstColumnIndex(cols, x, inclusive = false) {
+  let lo = 0, hi = cols.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const edge = cols[mid].contentX + cols[mid].w;
+    if (edge < x || (!inclusive && edge === x)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** Viewport x where a column is actually painted, given horizontal scroll. */
@@ -384,16 +399,14 @@ export function colDrawnX(col, geom, scrollLeft) {
 export function colAtX(x, geom, scrollLeft, frozenLeft = geom.gutterWidth) {
   if (x < frozenLeft) return null;
   // Pinned columns are painted last (on top); test them first, rightmost first.
-  for (let i = geom.cols.length - 1; i >= 0; i--) {
-    const col = geom.cols[i];
-    if (!col.pinned) continue;
+  for (let i = geom.pinnedCols.length - 1; i >= 0; i--) {
+    const col = geom.pinnedCols[i];
     const dx = colDrawnX(col, geom, scrollLeft);
     if (x >= dx && x < dx + col.w) return { col, drawnX: dx };
   }
-  for (const col of geom.cols) {
-    if (col.pinned) continue;
-    const dx = col.contentX - scrollLeft;
-    if (x >= frozenLeft && x >= dx && x < dx + col.w) return { col, drawnX: dx };
+  const col = geom.cols[firstColumnIndex(geom.cols, x + scrollLeft)];
+  if (col && !col.pinned && x >= col.contentX - scrollLeft) {
+    return { col, drawnX: col.contentX - scrollLeft };
   }
   return null;
 }
@@ -404,11 +417,16 @@ export function colAtX(x, geom, scrollLeft, frozenLeft = geom.gutterWidth) {
  * Pass frozenLeft=0 when gutters are non-sticky.
  */
 export function resizeColAtX(x, geom, scrollLeft, slop = 5, frozenLeft = geom.gutterWidth) {
-  const order = geom.cols.filter((c) => c.pinned).concat(geom.cols.filter((c) => !c.pinned));
-  for (const col of order) {
+  for (const col of geom.pinnedCols) {
     const edge = colDrawnX(col, geom, scrollLeft) + col.w;
-    if (edge < frozenLeft - 0.5) continue;
-    if (Math.abs(x - edge) <= slop) return col.name;
+    if (edge >= frozenLeft - 0.5 && Math.abs(x - edge) <= slop) return col.name;
+  }
+  const start = firstColumnIndex(geom.cols, x + scrollLeft - slop, true);
+  for (let i = start; i < geom.cols.length; i++) {
+    const col = geom.cols[i];
+    const edge = col.contentX - scrollLeft + col.w;
+    if (edge > x + slop) break;
+    if (!col.pinned && edge >= frozenLeft - 0.5 && Math.abs(x - edge) <= slop) return col.name;
   }
   return null;
 }

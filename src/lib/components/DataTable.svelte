@@ -170,6 +170,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     roundRectPath,
     drawCheckbox,
     computeColumnGeometry,
+    firstColumnIndex,
     colDrawnX,
     colAtX,
     computeRowTops,
@@ -400,6 +401,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
      *  array without changing its identity - triggers a redraw WITHOUT resetting
      *  scroll (unlike reloadToken). */
     dataVersion = 0,
+    /** Windowed parents can limit canvas invalidations to visible changes. */
+    paintVersion = /** @type {number | null} */ (null),
     /** Windowed mode: `rows` is sparse (length = total, only near-viewport rows
      *  loaded). Undefined rows render as a loading skeleton and the table reports
      *  its visible range via onvisiblerange so the parent can fetch/evict. */
@@ -1545,7 +1548,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   // (dataVersion bumps without a rows-identity change), and report the visible
   // range so the parent can fetch/evict windows. Emitting only on change keeps
   // this off the per-frame hot path.
-  $effect(() => { void dataVersion; scheduleDraw(); });
+  $effect(() => { void (paintVersion ?? dataVersion); scheduleDraw(); });
   let _emittedFirst = -1;
   let _emittedLast = -1;
   // A reload that keeps the scroll position hands over a *fresh* rows array -
@@ -5288,6 +5291,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   // scheduleDraw(), which folds into this loop via _loopNeedsDraw while it runs,
   // so skipping unchanged-position frames never drops a requested repaint.
   let _loopLastTop = -1
+  let _loopLastVirtualTop = 0
   let _loopLastLeft = -1
   // Repaint requested (via scheduleDraw) while the scroll loop owns the frame -
   // the loop draws it instead of a second rAF double-painting the same frame.
@@ -5309,6 +5313,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _loopLastTop = -1
     _loopLastLeft = -1
     _isScrolling = true
+    // The first scroll frame repaints everything, including pending hover
+    // bands or a skeleton sweep queued before the first scroll event.
+    if (_drawRafId) {
+      cancelAnimationFrame(_drawRafId)
+      _drawRafId = 0
+      _pendingBand = null
+    }
+    if (_shimmerTimer) { clearTimeout(_shimmerTimer); _shimmerTimer = 0 }
     function loop() {
       const el = tableContainer
       if (!el || !_ctx || _fatalError || performance.now() > _scrollLoopDeadline) {
@@ -5338,7 +5350,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       const st = Math.round(el.scrollTop)
       const sl = Math.round(el.scrollLeft)
       if (st !== _loopLastTop || sl !== _loopLastLeft || _loopNeedsDraw) {
-        const prevVirt = _scrollTop
+        // onContainerScroll already updated the hit-test offset. The canvas
+        // still contains the previous frame, even after several scroll events.
         _physScrollTop = st
         _scrollTop = physToVirt(st)
         // Offer draw() a blit only when this frame is a pure vertical move of the
@@ -5349,7 +5362,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         // the remaining, geometric preconditions.
         _blitDy =
           sl === _loopLastLeft && _loopLastTop >= 0 && !_loopNeedsDraw
-            ? _scrollTop - prevVirt
+            ? _scrollTop - _loopLastVirtualTop
             : 0
         // And a pure horizontal move: same vertical offset, columns slide.
         _blitDx =
@@ -5358,6 +5371,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
             : 0
         _scrollLeft = sl
         _loopLastTop = st
+        _loopLastVirtualTop = _scrollTop
         _loopLastLeft = sl
         _loopNeedsDraw = false
         try {
@@ -6512,7 +6526,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // the viewport width gave 1538 / 1537.5 on a fractional viewport, no `dy`
     // was ever an integer multiple of that, and the blit never ran.
     const blitScale = _surfaceDpr
-    const canBlit =
+    const eligibleY =
       dy !== 0 &&
       Number.isInteger(dy) &&
       Math.abs(dy) < blitBodyH &&
@@ -6539,8 +6553,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // body, is a rigid horizontal translation of the last frame, so it is moved
     // by dx and only the uncovered strip of columns is drawn. Pinned columns
     // stay put while the rest slides, so a table with any keeps the full paint.
-    const canBlitX =
-      !canBlit &&
+    const eligibleX =
+      !eligibleY &&
       dy === 0 &&
       dxs !== 0 &&
       Number.isInteger(dxs) &&
@@ -6551,6 +6565,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       !_sawSkeleton &&
       !newRowDrafts &&
       visibleColumns.length > 0
+    // A failed scratch allocation must fall back to a complete frame. Painting
+    // only the exposed strip without first copying the band leaves stale rows.
+    const devH = Math.floor(_viewportHeight * blitScale)
+    const scratch = eligibleY
+      ? blitScratch(ctx.canvas.width, devH - (HEADER_H + Math.abs(dy)) * blitScale)
+      : eligibleX ? blitScratch(ctx.canvas.width - Math.abs(dxs) * blitScale, devH) : null
+    const canBlit = eligibleY && scratch !== null
+    const canBlitX = eligibleX && scratch !== null
     /** Columns outside [stripX0, stripX1) are skipped this frame (CSS px). */
     let stripX0 = 0
     let stripX1 = Infinity
@@ -6577,7 +6599,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _skelMin = -1
     _skelMax = -1
     _shimmerFill = null
-    if (_shimmerOn) _shimmerPhase = (performance.now() % SHIMMER_PERIOD) / SHIMMER_PERIOD
+    if (_shimmerOn && !_scrollLoopId) _shimmerPhase = (performance.now() % SHIMMER_PERIOD) / SHIMMER_PERIOD
 
     const W = _viewportWidth
     const H = _viewportHeight
@@ -6624,7 +6646,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // across the live ones, and a blank band where the surface had been
       // cleared. Floored so a fractional height is repainted by the strip
       // rather than resampled by the copy.
-      const devH = Math.floor(H * blitScale)
       const headDev = HEADER_H * blitScale
       const kDev = dy * blitScale // integer: canBlit required it
       // dy > 0 means the content moved up: keep the lower band, expose the bottom.
@@ -6642,7 +6663,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       //
       // Two copies instead of one, and both are flat surface moves with no text
       // in them - still nothing beside repainting 6,000 glyphs.
-      const scratch = blitScratch(ctx.canvas.width, keepDev)
       if (scratch) {
         scratch.ctx.setTransform(1, 0, 0, 1, 0, 0)
         scratch.ctx.clearRect(0, 0, ctx.canvas.width, keepDev)
@@ -6677,13 +6697,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     } else if (canBlitX) {
       // Same exact 1:1 device-pixel copy as the vertical case, through the
       // scratch surface, of the whole viewport height (the header slides too).
-      const devH = Math.floor(H * blitScale)
       const devW = ctx.canvas.width
       const kDev = dxs * blitScale
       const keepDev = devW - Math.abs(kDev)
       const srcX = kDev > 0 ? kDev : 0
       const dstX = kDev > 0 ? 0 : -kDev
-      const scratch = blitScratch(keepDev, devH)
       if (scratch) {
         scratch.ctx.setTransform(1, 0, 0, 1, 0, 0)
         scratch.ctx.clearRect(0, 0, keepDev, devH)
@@ -6769,7 +6787,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // Reuse one buffer across frames so the scroll hot path allocates nothing here.
     const vSeps = _vSepsBuf
     vSeps.length = 0
-    for (const col of geom.cols) {
+    const { cols, pinnedCols } = geom
+    const firstColIdx = firstColumnIndex(cols, _scrollLeft)
+    for (let ci = firstColIdx; ci < cols.length; ci++) {
+      const col = cols[ci]
       if (col.pinned) continue
       const dx = col.contentX - _scrollLeft
       if (dx >= W) break
@@ -6783,8 +6804,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       if (ex <= frozenW || ex >= W) continue
       vSeps.push(ex)
     }
-    for (const col of geom.cols) {
-      if (!col.pinned) continue
+    for (const col of pinnedCols) {
       const ex = colDrawnX(col, geom, _scrollLeft) + col.w - 0.5
       if (ex <= 0 || ex >= W) continue
       vSeps.push(ex)
@@ -6792,26 +6812,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (gutterWidth > 0) {
       const gex = (gutterWidth - _scrollLeft) - 0.5
       if (gex > 0 && gex < W) vSeps.push(gex)
-    }
-
-    // First non-pinned column not entirely left of the viewport - columns are
-    // laid out sequentially (contentX ascending, adjacent), so the index depends
-    // only on scroll, not the row. Computed once per frame so drawBodyRow never
-    // re-scans the off-screen-left tail for every visible row.
-    let firstColIdx = 0
-    for (const col of geom.cols) {
-      if (!col.pinned && col.contentX + col.w - _scrollLeft > 0) break
-      firstColIdx++
-    }
-
-    // Pinned columns, collected once per frame. Null rather than an empty array
-    // so drawBodyRow can skip the loop with a single check.
-    /** @type {typeof geom.cols | null} */
-    let pinnedCols = null
-    for (const col of geom.cols) {
-      if (!col.pinned) continue
-      if (!pinnedCols) pinnedCols = []
-      pinnedCols.push(col)
     }
 
     const bodyC = {
@@ -6833,7 +6833,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // dependencies' write versions - and there were ~20 of them per cell, so a
       // 150-cell viewport paid ~3000 graph reads a frame for values that cannot
       // change mid-frame. Read once here, then drawCell only touches this object.
-      cols: geom.cols, pinnedCols, scrollLeft: _scrollLeft, viewportWidth: W,
+      cols, pinnedCols: pinnedCols.length ? pinnedCols : null, scrollLeft: _scrollLeft, viewportWidth: W,
       stripX0, stripX1,
       padX: CELL_PAD_X, iconHit: ICON_HIT, zoom: canvasZoom, fonts: _fonts,
       highlightActiveRow: $appHighlightActiveRow,
@@ -6902,7 +6902,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (visibleColumns.length > 0 && !partial && !canBlit) {
       drawHeaderRow(ctx, {
         W, cPanel, cFg, cMuted, cGrid, cBorder, cMutedBg, cAccent, cPrimary, cRing,
-        AMBER, AMBER_FG, BLUE_FG, RED, usedW,
+        AMBER, AMBER_FG, BLUE_FG, RED, usedW, firstColIdx,
         // The header's own `#` label reads `c.fonts.type`, exactly as the row
         // numbers under it do. Without this the row-number gutter threw
         // `undefined is not an object` on the first frame it was drawn - the
@@ -6921,7 +6921,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // Capped at ~30fps: it's a slow sweep across a few grey bars, so half the
     // frames look identical and the other half are free. The moment the windows
     // land, _sawSkeleton stays false and this loop ends by itself.
-    if (_shimmerOn && _sawSkeleton) {
+    if (_shimmerOn && _sawSkeleton && !_scrollLoopId) {
       const now = performance.now()
       if (now - _lastShimmerFrame > 32) {
         _lastShimmerFrame = now
@@ -7094,7 +7094,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // background, so the bars all but vanished.
     ctx.fillStyle = withAlpha(c.cMuted, SKELETON_ALPHA)
     ctx.fill()
-    if (!_shimmerOn) return
+    if (!_shimmerOn || _scrollLoopId) return
     // Same path again under the sweep. The gradient is transparent outside the
     // band, so bars away from it are untouched without testing them.
     if (!_shimmerFill) _shimmerFill = buildShimmerFill(ctx, c.cMuted)
@@ -7809,7 +7809,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const hRight = Math.min(c.W, c.stripX1 ?? Infinity)
     const hLeft = Math.max(0, c.stripX0 ?? 0)
     // Non-pinned headers. Ordered by ascending contentX → break past the right edge.
-    for (const col of geom.cols) {
+    const { cols, pinnedCols } = geom
+    for (let ci = c.firstColIdx; ci < cols.length; ci++) {
+      const col = cols[ci]
       if (col.pinned) continue
       const dx = col.contentX - _scrollLeft
       if (dx >= hRight) break
@@ -7818,8 +7820,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
 
     // Pinned headers.
-    for (const col of geom.cols) {
-      if (!col.pinned) continue
+    for (const col of pinnedCols) {
       drawHeaderCell(ctx, col, colDrawnX(col, geom, _scrollLeft), c)
     }
 
@@ -8541,7 +8542,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!el) { _ctx = null; return }
     if (_ctx?.canvas === el) return // already bound to this element
     const { ok } = syncCanvasSurface()
-    if (ok) draw()
+    if (ok) untrack(draw)
   })
 
   // First-paint guard for the layout effect below (see there).
@@ -8578,7 +8579,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _lastLayoutVh = _viewportHeight
     if (ok) {
       if (!_firstPaintDone || resized || vhGrew) {
-        draw()
+        // Do not subscribe the layout effect to the scroll offsets read
+        // by draw. A synchronous resize also invalidates the loop's baseline.
+        if (_scrollLoopId) _loopNeedsDraw = true
+        untrack(draw)
         _firstPaintDone = true
       } else if (!(vhShrank && isPanelResizing())) {
         scheduleDraw()

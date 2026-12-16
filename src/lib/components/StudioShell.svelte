@@ -296,6 +296,7 @@
   } from '$lib/row-window.js'
   import { readExportRows } from '$lib/table-export-rows.js'
   import { cloneSelection, sortedIndices } from '$lib/row-selection.js'
+  import { connectionHealth } from '$lib/connection-health.js'
   import { WindowRequests } from '$lib/window-requests.js'
   import {
     buildForeignKeyFilters,
@@ -475,28 +476,20 @@
   /** The computer has no network at all (navigator.onLine). */
   let offline = $state(typeof navigator !== 'undefined' ? !navigator.onLine : false)
   $effect(() => {
-    const on = () => { offline = false; void pingNow() }
+    const on = () => {
+      offline = false
+      if (connectionLost) void silentReconnect()
+      else if (!document.hidden) void pingNow()
+    }
     const off = () => { offline = true }
     window.addEventListener('online', on)
     window.addEventListener('offline', off)
     return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
   })
-  /** One timed ping, for the status bar's click and coming back online. */
-  async function pingNow() {
-    if (!connection) return
-    const t0 = performance.now()
-    // Same as the heartbeat: a ping still out after 3 seconds clears the old reading.
-    const stale = setTimeout(() => { dbLatencyMs = null }, 3_000)
-    try {
-      await pingConnection()
-      dbLatencyMs = Math.round(performance.now() - t0)
-      if (connectionLost) { connectionLost = false; error = '' }
-    } catch {
-      if (!connectionLost) connectionLost = true
-      void silentReconnect()
-    } finally {
-      clearTimeout(stale)
-    }
+  /** @type {ReturnType<typeof connectionHealth> | undefined} */
+  let health
+  function pingNow() {
+    return health?.check()
   }
   /**
    * The connect has painted its first screen (catalog, sidebar, restored tabs).
@@ -2445,13 +2438,20 @@
   // sparse array of length = total with only the windows near the viewport
   // loaded, so 5M rows cost ~tens of MB instead of ~GBs. Absolute indexing is
   // preserved (rows[i] is still row i), so selection / hit-testing / scroll are
-  // untouched - only the *data* is windowed. dataVersion bumps trigger a grid
-  // redraw after a window is spliced in (rows identity is unchanged).
+  // untouched. Windows are spliced in without changing rows identity.
   // Window size is measured, not fixed - see $lib/row-window.js for why and how.
   const WINDOW_MAX_INFLIGHT = 3     // concurrent window requests (rest queue)
   const WINDOW_PREFETCH = 4         // windows fetched ahead in the scroll direction
   let windowed = $state(false)
   let dataVersion = $state(0)
+  let gridPaintVersion = $state(0)
+  // Editors and record panels still need every update. Only invalidate the
+  // canvas for a visible splice, including the previous row used by formatters.
+  function rowsChanged(start = 0, count = Infinity) {
+    if (!count) return
+    dataVersion++
+    if (start <= _visEnd && start + count > _visStart - 1) gridPaintVersion = dataVersion
+  }
   let _windowSeq = 0
   /** Rows per window for the current load (measured - see pickWindowRows). */
   let _windowRows = WINDOW_ROWS_DEFAULT
@@ -2774,60 +2774,33 @@ let rowSearch = $state('')
   })
 
   // ── Connection health monitor ─────────────────────────────────────────────────
-  // Pings the active DB periodically. On failure it flags the connection as lost
-  // (a subtle red dot in the StatusBar) and silently reconnects in place - NO
-  // popup. Pings every 30s when healthy; every 6s while lost so recovery is
-  // detected fast. Clears itself the moment the connection is back.
   $effect(() => {
-    if (!connection) {
-      connectionLost = false
-      dbLatencyMs = null
-      return
-    }
-    // The first reading waits out the connect's own catalog load. Taken at once
-    // it queued behind the schema, table and count queries and showed a local
-    // DuckDB file as a red "958ms, very slow" that read 3 ms a moment later.
-    // Connecting just proved the link, so nothing is missed in the wait.
-    // The last database's reading is not this one's: blank (pulsing) until then.
+    const conn = connection
     dbLatencyMs = null
-    const firstPing = setTimeout(() => void pingNow(), 2_500)
-    let stopped = false
-    /** @type {ReturnType<typeof setTimeout> | undefined} */
-    let timer
-    const schedule = () => {
-      if (stopped) return
-      timer = setTimeout(run, connectionLost ? 6_000 : 30_000)
-    }
-    const run = async () => {
-      if (stopped) return
-      // Skip the round-trip while the window is hidden (backgrounded/minimized):
-      // there's no UI to update, and idle pings only risk waking a sleeping
-      // remote connection. The next tick after the window is shown will ping.
-      if (typeof document !== 'undefined' && document.hidden) { schedule(); return }
-      try {
-        // Timed: the status bar shows the round trip, so a slow link is visible.
-        const t0 = performance.now()
-        // A ping that has not come back in 3 seconds clears the last reading,
-        // so the bar pulses "checking" instead of still saying 2ms while the
-        // database has stopped answering.
-        const stale = setTimeout(() => { dbLatencyMs = null }, 3_000)
-        try { await pingConnection() } finally { clearTimeout(stale) }
-        dbLatencyMs = Math.round(performance.now() - t0)
-        if (connectionLost) { connectionLost = false; error = '' }
-      } catch {
-        if (!connectionLost) connectionLost = true
-        // Heal in place instead of showing a Reconnect popup.
+    connectionLost = false
+    _lastReconnectAt = 0
+    _reconnecting = null
+    if (!conn) return
+    health = connectionHealth({
+      ping: pingConnection,
+      current: () => connection === conn,
+      hidden: () => document.hidden,
+      lost: () => connectionLost,
+      latency(ms) {
+        dbLatencyMs = ms
+        if (ms !== null && connectionLost) { connectionLost = false; error = '' }
+      },
+      failed() {
+        connectionLost = true
         void silentReconnect()
-      }
-      schedule()
-    }
-    schedule()
-    return () => { stopped = true; clearTimeout(firstPing); if (timer) clearTimeout(timer) }
+      },
+    })
+    return () => { health?.dispose(); health = undefined }
   })
+  // Query failures can signal a drop between heartbeats.
+  $effect(() => { if (connectionLost) health?.retrySoon() })
 
-  // Reconnect the instant the OS reports the network is back, or when the user
-  // returns to a backgrounded window - the two moments a dropped remote DB most
-  // likely became reachable again. Both are no-ops unless the connection is lost.
+  // Reconnect a lost database on focus and check the pool when shown again.
   $effect(() => {
     if (typeof window === 'undefined') return
     const kick = () => { if (connection && connectionLost) void silentReconnect() }
@@ -2848,7 +2821,7 @@ let rowSearch = $state('')
         // The heartbeat skips hidden windows, so pooled connections may have
         // died silently meanwhile. Sweep them now, before the next table open
         // has to discover each dead one the slow way.
-        if (connection && !connectionLost) void pingConnection().catch(() => {})
+        if (!connectionLost) void pingNow()
         // Back in view: resume only a watcher we paused on hide, retargeting
         // whatever table is active now. Re-checking liveTableKey means we never
         // start when live got disabled or the table tab went away while hidden,
@@ -2862,11 +2835,9 @@ let rowSearch = $state('')
         }
       }
     }
-    window.addEventListener('online', kick)
     window.addEventListener('focus', kick)
     document.addEventListener('visibilitychange', onVis)
     return () => {
-      window.removeEventListener('online', kick)
       window.removeEventListener('focus', kick)
       document.removeEventListener('visibilitychange', onVis)
     }
@@ -7639,7 +7610,7 @@ let rowSearch = $state('')
     // The same view as when this tab was left, so its mirror still describes it.
     const m = activeTabId ? _mirrors.get(activeTabId) : undefined
     if (m) m.seq = _windowSeq
-    dataVersion++
+    rowsChanged()
   }
 
   /** Install a fresh windowed view over `count` rows starting at absolute `base`. */
@@ -7818,7 +7789,7 @@ let rowSearch = $state('')
           if (seq !== _windowSeq) return
           const got = head.rows ?? []
           for (let i = 0; i < got.length; i++) if (rows[from + i] === undefined) rows[from + i] = got[i]
-          dataVersion++
+          rowsChanged(from, got.length)
           tracePoint(`window ${start} screenful ${got.length} rows ${Math.round(performance.now() - t0)}ms`)
         } catch { /* the full window below still runs */ }
         finally {
@@ -7843,7 +7814,7 @@ let rowSearch = $state('')
       _windowLoaded.add(w)
       _windowAttempts.delete(w)
       _windowFailed.delete(w)
-      dataVersion++
+      rowsChanged(start, fetched.length)
     } catch {
       if (seq !== _windowSeq) return
       if (keyset) {
@@ -8053,7 +8024,7 @@ let rowSearch = $state('')
         if (seq !== _windowSeq) return
         const got = head.rows ?? []
         for (let i = 0; i < got.length; i++) if (rows[begin + i] === undefined) { rows[begin + i] = got[i]; filled++ }
-        if (filled) dataVersion++
+        if (filled) rowsChanged(begin, got.length)
         tracePoint(`window gap ${begin}+${got.length} rows ${Math.round(performance.now() - t0)}ms`)
       })
       .catch(() => { /* the window still lands */ })
@@ -8316,7 +8287,7 @@ let rowSearch = $state('')
         _infiniteRows = []
         total = windowTotal
         _totalSig = ownerSig
-        dataVersion++
+        rowsChanged()
         // Warm the windows the probe didn't cover, before the first scroll asks.
         // Only for a load that starts at the top: on a refresh that keeps the
         // scroll position the viewport is somewhere else entirely, and queuing
@@ -10412,7 +10383,7 @@ let rowSearch = $state('')
   // no toast. The health monitor, an `online` event, a table switch, a refresh,
   // or a failed query can all trigger this, so the app recovers by itself instead
   // of nagging the user with a "Connection lost / Reconnect" popup.
-  let _reconnecting = false
+  let _reconnecting = /** @type {symbol | null} */ (null)
   let _lastReconnectAt = 0
   /** Rebuild the pool for the active connection. Returns true on success. */
   async function reconnectPool() {
@@ -10420,6 +10391,8 @@ let rowSearch = $state('')
     if (!conn) return false
     try {
       await connectByType(conn)
+      if (conn !== connection) return false
+      health?.reset()
       connectionLost = false
       return true
     } catch {
@@ -10475,15 +10448,16 @@ let rowSearch = $state('')
     const now = Date.now()
     if (now - _lastReconnectAt < 3000) return
     _lastReconnectAt = now
-    _reconnecting = true
+    const attempt = Symbol()
+    _reconnecting = attempt
     try {
-      if (await reconnectPool()) {
+      if (await reconnectPool() && _reconnecting === attempt) {
         error = ''
         if (activeTab?.kind === 'table' && activeTable) await loadRows().catch(() => {})
         else await loadTables().catch(() => {})
       }
     } finally {
-      _reconnecting = false
+      if (_reconnecting === attempt) _reconnecting = null
     }
   }
 
@@ -10852,7 +10826,7 @@ let rowSearch = $state('')
           const values = valuesByRow.get(i)
           return values ? columns.map((c, j) => (c.name in values ? values[c.name] : row[j])) : row
         })
-        dataVersion++
+        rowsChanged()
         if (rowSearch.trim() !== '' || activeFilters(rowFilters).length > 0) invalidateRowCount()
         saveActiveTabState()
         return true
@@ -11046,7 +11020,7 @@ let rowSearch = $state('')
     }
     rows[detail.rowIdx] = rows[detail.rowIdx].map((cell, j) => (j === detail.colIdx ? next : cell))
     // rows is $state.raw, so the assignment above does not notify the canvas.
-    dataVersion++
+    rowsChanged()
   }
 
   /** @param {{ rowIdx: number, colIdx: number, value: unknown }} detail */
@@ -11070,7 +11044,7 @@ let rowSearch = $state('')
       )
       // rows is $state.raw, so the in-place assignment above doesn't notify the
       // canvas; bump dataVersion to force the grid to repaint the edited cell.
-      dataVersion++
+      rowsChanged()
       // With a filter or search active, the edited value may have moved this row
       // in or out of the result - so the total is no longer known to be right.
       // Unfiltered, editing a cell cannot change how many rows there are.
@@ -12942,6 +12916,7 @@ let rowSearch = $state('')
                 {hiddenColumns}
                 {reloadToken}
                 {dataVersion}
+                paintVersion={gridPaintVersion}
                 expandSingleRow={expandSingleRow && $appFkAutoExpandJson}
                 {windowed}
                 {windowStatus}
