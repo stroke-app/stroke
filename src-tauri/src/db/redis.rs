@@ -143,14 +143,14 @@ pub async fn query(cfg: &RedisConfig, command: &str) -> Result<SqlResult, String
 
     // Tokenize with redis-cli-style quoting so values containing spaces work
     // (e.g. `SET greeting "hello world"`, `HSET u:1 bio 'a b c'`).
-    let tokens = tokenize(trimmed);
-    let cmd_name = tokens.first().ok_or("Empty Redis command")?;
+    let tokens = tokenize(trimmed)?;
+    let cmd_name = String::from_utf8_lossy(tokens.first().ok_or("Empty Redis command")?).into_owned();
 
     let t0 = Instant::now();
     let mut conn = open(cfg).await?;
-    let mut cmd = ::redis::cmd(cmd_name.as_str());
+    let mut cmd = ::redis::cmd(&cmd_name);
     for arg in &tokens[1..] {
-        cmd.arg(arg.as_str());
+        cmd.arg(&arg[..]);
     }
 
     let reply: ::redis::Value = cmd
@@ -731,50 +731,86 @@ pub async fn apply(cfg: &RedisConfig, ops: Vec<RedisOp>) -> Result<Vec<OpOutcome
         .collect())
 }
 
-/// Split a command line into tokens, honoring single/double quotes and
-/// backslash escapes inside double quotes (mirrors how redis-cli parses input).
-/// Unquoted runs of whitespace separate tokens; quotes group a value even when
-/// it contains spaces. Empty quoted strings (`""`) yield an empty token.
-fn tokenize(input: &str) -> Vec<String> {
+/// Split a command line into arguments the way redis-cli does (a port of
+/// `sdssplitargs`). In double quotes `\xHH` is a byte, `\n \r \t \b \a` are
+/// control characters and `\c` is `c`; in single quotes only `\'` is an
+/// escape. A closing quote must end the argument, and an unclosed quote is an
+/// error, as in redis-cli. Arguments are bytes: `\x80` isn't UTF-8.
+fn tokenize(input: &str) -> Result<Vec<Vec<u8>>, String> {
+    const INVALID: &str = "Invalid argument(s): check the quotes";
+    let b = input.as_bytes();
+    let at = |i: usize| b.get(i).copied();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let mut tokens = Vec::new();
-    let mut cur = String::new();
-    let mut has_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' if !in_double => {
-                in_single = !in_single;
-                has_token = true;
-            }
-            '"' if !in_single => {
-                in_double = !in_double;
-                has_token = true;
-            }
-            '\\' if in_double => {
-                if let Some(&next) = chars.peek() {
-                    cur.push(next);
-                    chars.next();
-                }
-            }
-            c if c.is_whitespace() && !in_single && !in_double => {
-                if has_token {
-                    tokens.push(std::mem::take(&mut cur));
-                    has_token = false;
-                }
-            }
-            c => {
-                cur.push(c);
-                has_token = true;
-            }
+    let mut i = 0;
+    loop {
+        while at(i).is_some_and(|c| c.is_ascii_whitespace()) {
+            i += 1;
         }
-    }
-    if has_token {
+        if i >= b.len() {
+            return Ok(tokens);
+        }
+        let (mut cur, mut dq, mut sq) = (Vec::new(), false, false);
+        loop {
+            let Some(c) = at(i) else {
+                if dq || sq {
+                    return Err(INVALID.into());
+                }
+                break;
+            };
+            if dq {
+                match (c, at(i + 1)) {
+                    (b'\\', Some(b'x')) if at(i + 2).and_then(hex).is_some() && at(i + 3).and_then(hex).is_some() => {
+                        cur.push(hex(b[i + 2]).unwrap() * 16 + hex(b[i + 3]).unwrap());
+                        i += 3;
+                    }
+                    (b'\\', Some(e)) => {
+                        cur.push(match e {
+                            b'n' => b'\n',
+                            b'r' => b'\r',
+                            b't' => b'\t',
+                            b'b' => 0x08,
+                            b'a' => 0x07,
+                            other => other,
+                        });
+                        i += 1;
+                    }
+                    (b'"', next) => {
+                        if next.is_some_and(|n| !n.is_ascii_whitespace()) {
+                            return Err(INVALID.into());
+                        }
+                        i += 1;
+                        break;
+                    }
+                    _ => cur.push(c),
+                }
+            } else if sq {
+                match (c, at(i + 1)) {
+                    (b'\\', Some(b'\'')) => {
+                        cur.push(b'\'');
+                        i += 1;
+                    }
+                    (b'\'', next) => {
+                        if next.is_some_and(|n| !n.is_ascii_whitespace()) {
+                            return Err(INVALID.into());
+                        }
+                        i += 1;
+                        break;
+                    }
+                    _ => cur.push(c),
+                }
+            } else {
+                match c {
+                    c if c.is_ascii_whitespace() => break,
+                    b'"' => dq = true,
+                    b'\'' => sq = true,
+                    _ => cur.push(c),
+                }
+            }
+            i += 1;
+        }
         tokens.push(cur);
     }
-    tokens
 }
 
 /// Expand a top-level reply into rows for the single "result" column:
@@ -1028,6 +1064,41 @@ pub async fn get_table_rows(
     Err("Row browsing is not supported on Redis yet".into())
 }
 
+#[cfg(test)]
+mod tokenize_tests {
+    use super::tokenize;
+
+    fn t(s: &str) -> Vec<Vec<u8>> {
+        tokenize(s).unwrap()
+    }
+
+    /// The rows of #485, as redis-cli reads them.
+    #[test]
+    fn follows_redis_cli_escapes() {
+        assert_eq!(t(r#"SET k "line1\nline2""#), [b"SET".to_vec(), b"k".to_vec(), b"line1\nline2".to_vec()]);
+        assert_eq!(t(r#"SET k "tab\there""#)[2], b"tab\there");
+        assert_eq!(t(r#"SET k "\x00\x01\xff\x4a""#)[2], [0u8, 1, 0xff, b'J']);
+        assert_eq!(t(r#"SET k 'it\'s'"#)[2], b"it's");
+        // Not escapes: \x without two hex digits, \n in single quotes, a
+        // backslash outside quotes.
+        assert_eq!(t(r#"SET k "\xZZ""#)[2], b"xZZ");
+        assert_eq!(t(r#"SET k 'a\nb'"#)[2], br"a\nb");
+        assert_eq!(t(r#"SET k a\nb"#)[2], br"a\nb");
+        assert_eq!(t(r#"SET k "a \"q\" b""#)[2], br#"a "q" b"#);
+        assert_eq!(t(r#"SET k """#)[2], b"");
+        assert_eq!(t("  GET   k  "), [b"GET".to_vec(), b"k".to_vec()]);
+        assert_eq!(t(r#"SET ab"c d" x"#)[1], b"abc d");
+    }
+
+    #[test]
+    fn rejects_what_redis_cli_rejects() {
+        assert!(tokenize(r#"SET k "unclosed"#).is_err());
+        assert!(tokenize("SET k 'unclosed").is_err());
+        assert!(tokenize(r#"SET k "a"b"#).is_err());
+        assert!(tokenize("SET k 'a'b").is_err());
+    }
+}
+
 /// Live tests against `dev/nosql` (`docker compose up -d redis`, port 6391).
 /// Run with `cargo test --lib redis_live -- --ignored --test-threads=1`.
 #[cfg(test)]
@@ -1049,6 +1120,22 @@ mod redis_live {
     }
     fn k(s: &str) -> KeyRef {
         KeyRef { key: s.into(), binary: false }
+    }
+
+    /// Escapes reach the server as redis-cli sends them, and a binary value
+    /// reads back escaped (#485).
+    #[tokio::test]
+    #[ignore]
+    async fn console_escapes_write_the_bytes() {
+        let c = cfg();
+        query(&c, r#"SET stroke:esc "line1\nline2\x41""#).await.unwrap();
+        let n = query(&c, "STRLEN stroke:esc").await.unwrap();
+        assert_eq!(n.rows[0][0], serde_json::json!("12"));
+        query(&c, r#"SET stroke:bin "\xff\x00""#).await.unwrap();
+        let got = query(&c, "GET stroke:bin").await.unwrap();
+        let shown = got.rows[0][0].as_str().unwrap().to_string();
+        assert!(shown.contains(r"\xff"), "{shown}");
+        query(&c, "DEL stroke:esc stroke:bin").await.unwrap();
     }
 
     #[tokio::test]

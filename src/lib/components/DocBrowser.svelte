@@ -509,7 +509,7 @@ GET products/_search
   }
 
   // ── Grid selection → editor panel ─────────────────────────────────────────
-  let selected = $state(/** @type {Set<number>} */ (new Set()))
+  let selected = $state(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set()))
   let focusedRow = $state(/** @type {number | null} */ (null))
   /** Set by the grid when a row is opened (double-click, Space, menu). */
   let inspectorRow = $state(/** @type {number | null} */ (null))

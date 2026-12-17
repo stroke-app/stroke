@@ -21,6 +21,7 @@ Speed notes (why the code is shaped the way it is):
 */
 
 use crate::db::connection::Db;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -202,6 +203,21 @@ pub struct ExportOptions {
     pub include_triggers: bool,
     #[serde(default = "default_true")]
     pub include_views: bool,
+    /// MySQL and SQLite: `DROP TABLE IF EXISTS` before each `CREATE TABLE`,
+    /// as mysqldump's `--add-drop-table`. Off keeps existing tables, and rows
+    /// that clash with theirs fail loudly instead of being skipped.
+    #[serde(default = "default_true")]
+    pub drop_existing: bool,
+    /// MySQL: `CREATE DATABASE IF NOT EXISTS` before each `USE`. Unset means
+    /// on for a whole-server backup and off for one database, whose file can
+    /// then be pointed at another database by editing its `USE` line.
+    #[serde(default)]
+    pub create_database: Option<bool>,
+    /// MySQL: keep `DEFINER=` on views, routines and triggers. Off (the
+    /// default) lets any user with rights on the database restore them, as
+    /// managed servers require; the restoring user becomes the definer.
+    #[serde(default)]
+    pub keep_definers: bool,
 }
 
 impl Default for ExportOptions {
@@ -214,6 +230,9 @@ impl Default for ExportOptions {
             include_functions: true,
             include_triggers: true,
             include_views: true,
+            drop_existing: true,
+            create_database: None,
+            keep_definers: false,
         }
     }
 }
@@ -981,16 +1000,21 @@ fn is_copy_from_stdin(stmt: &str) -> bool {
         && stmt.to_ascii_lowercase().contains("from stdin")
 }
 
-/// A SQLite `CREATE TRIGGER … BEGIN … END` holds `;`-terminated statements and
-/// only ends at the `;` after its END. True while that END is still to come
-/// (BEGIN/CASE open a level, END closes one; quoted text is skipped).
+/// A statement whose body holds `;`-terminated statements and only ends at
+/// the `;` after its END: a SQLite `CREATE TRIGGER … BEGIN … END`, or a
+/// Postgres `CREATE FUNCTION|PROCEDURE … BEGIN ATOMIC … END` (what
+/// pg_get_functiondef writes for SQL-standard bodies). True while that END is
+/// still to come. BEGIN (in a function, only BEGIN ATOMIC) and CASE open a
+/// level, END closes one; quoted and dollar-quoted text is skipped.
 fn trigger_body_open(stmt: &str) -> bool {
-    let head = head_lower(stmt, 40);
+    let head = head_lower(stmt, 60);
     let head = head.split_whitespace().collect::<Vec<_>>();
     let is_trigger = matches!(head.as_slice(), ["create", "trigger", ..] | ["create", "temp" | "temporary", "trigger", ..]);
-    if !is_trigger { return false; }
+    let is_routine = matches!(head.as_slice(), ["create", "function" | "procedure", ..] | ["create", "or", "replace", "function" | "procedure", ..]);
+    if !is_trigger && !is_routine { return false; }
     let b = stmt.as_bytes();
     let (mut i, mut depth) = (0usize, 0i32);
+    let mut prev_begin = false;
     while i < b.len() {
         match b[i] {
             q @ (b'\'' | b'"' | b'`' | b'[') => {
@@ -999,17 +1023,41 @@ fn trigger_body_open(stmt: &str) -> bool {
                 while i < b.len() && b[i] != close { i += 1; }
                 i += 1;
             }
+            b'$' if is_routine => {
+                // A dollar-quoted body (`AS $$ … $$`) is one opaque string.
+                let mut j = i + 1;
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') { j += 1; }
+                if j < b.len() && b[j] == b'$' && !(i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
+                    let tag = &stmt[i..=j];
+                    i = match stmt[j + 1..].find(tag) { Some(off) => j + 1 + off + tag.len(), None => b.len() };
+                } else {
+                    i += 1;
+                }
+            }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let s = i;
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
                 let w = &stmt[s..i];
-                if w.eq_ignore_ascii_case("begin") || w.eq_ignore_ascii_case("case") { depth += 1; }
+                if is_routine {
+                    if prev_begin && w.eq_ignore_ascii_case("atomic") { depth += 1; }
+                    prev_begin = w.eq_ignore_ascii_case("begin");
+                    if w.eq_ignore_ascii_case("case") && depth > 0 { depth += 1; }
+                    else if w.eq_ignore_ascii_case("end") && depth > 0 { depth -= 1; }
+                } else if w.eq_ignore_ascii_case("begin") || w.eq_ignore_ascii_case("case") { depth += 1; }
                 else if w.eq_ignore_ascii_case("end") { depth -= 1; }
             }
             _ => i += 1,
         }
     }
     depth > 0
+}
+
+/// `CREATE [OR REPLACE] RULE`: its multi-action form `DO ( a; b )` holds
+/// `;`s inside parentheses, the only place Postgres allows that.
+fn is_create_rule(stmt: &str) -> bool {
+    let head = head_lower(stmt, 40);
+    let head = head.split_whitespace().collect::<Vec<_>>();
+    matches!(head.as_slice(), ["create", "rule", ..] | ["create", "or", "replace", "rule", ..])
 }
 
 impl<'a> Iterator for Splitter<'a> {
@@ -1022,6 +1070,8 @@ impl<'a> Iterator for Splitter<'a> {
         let mut cur = String::new();
         let mut seg = self.pos;
         let mut i = self.pos;
+        // Parenthesis depth outside quotes and comments (for CREATE RULE).
+        let mut parens = 0i32;
 
         loop {
             if i >= n {
@@ -1070,8 +1120,9 @@ impl<'a> Iterator for Splitter<'a> {
                     seg = i;
                     continue;
                 }
-                if trigger_body_open(s) {
-                    // `;` inside a SQLite trigger body: keep reading.
+                if trigger_body_open(s) || (parens > 0 && is_create_rule(s)) {
+                    // `;` inside a trigger or BEGIN ATOMIC body, or inside a
+                    // rule's parenthesised actions: keep reading.
                     cur.push_str(&src[i - self.delim.len()..i]);
                     seg = i;
                     continue;
@@ -1086,12 +1137,17 @@ impl<'a> Iterator for Splitter<'a> {
 
             match c {
                 b'\'' => {
+                    // E'…' always takes backslash escapes, whatever the dialect
+                    // (Postgres escape strings), unless the E ends an identifier.
+                    let e_string = i > 0 && (b[i - 1] == b'E' || b[i - 1] == b'e')
+                        && !(i > 1 && (b[i - 2].is_ascii_alphanumeric() || b[i - 2] == b'_' || b[i - 2] >= 0x80));
+                    let backslash = self.esc == Escapes::Backslash || e_string;
                     i += 1;
                     while i < n {
                         let c = b[i];
                         // A backslash consumes whatever follows it, so an escaped
                         // quote can't be mistaken for the end of the literal.
-                        if self.esc == Escapes::Backslash && c == b'\\' { i += 2; continue; }
+                        if backslash && c == b'\\' { i += 2; continue; }
                         if c == b'\'' {
                             if b.get(i + 1) == Some(&b'\'') { i += 2; continue; }
                             i += 1;
@@ -1165,6 +1221,8 @@ impl<'a> Iterator for Splitter<'a> {
                 }
                 b'\n' => { self.line_start = true; i += 1; }
                 b' ' | b'\t' | b'\r' => { i += 1; }
+                b'(' => { parens += 1; self.line_start = false; i += 1; }
+                b')' => { parens -= 1; self.line_start = false; i += 1; }
                 _ => { self.line_start = false; i += 1; }
             }
         }
@@ -1180,6 +1238,90 @@ fn split_statements(sql: &str, esc: Escapes) -> Vec<String> {
 }
 
 // ── SQLite export ─────────────────────────────────────────────────────────────
+
+/// Where a virtual table's rows live, as far as a dump is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VtabRows {
+    /// In the table itself (plain FTS, R*Tree): dump them through it.
+    Own { with_rowid: bool },
+    /// External-content FTS (`content=tbl`): no rows of its own; rebuild the
+    /// index from the content table once that is loaded.
+    External,
+    /// Contentless FTS (`content=''`): the indexed text is gone, so there is
+    /// nothing to dump and nothing to rebuild from.
+    Contentless,
+}
+
+/// A `CREATE VIRTUAL TABLE` statement's module and how its rows should be
+/// dumped. `None` for anything else.
+fn sqlite_vtab(sql: &str) -> Option<(String, VtabRows)> {
+    let head = sql.trim_start();
+    if !head.get(..20).is_some_and(|h| h.eq_ignore_ascii_case("create virtual table")) { return None; }
+    let low = head.to_ascii_lowercase();
+    let at = low.find(" using ")? + 7;
+    let rest = &head[at..];
+    let end = rest.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(rest.len());
+    let module = rest[..end].to_ascii_lowercase();
+    let fts = module.starts_with("fts");
+    let mut rows = VtabRows::Own { with_rowid: fts };
+    if fts {
+        let args = rest[end..].trim_start().strip_prefix('(').unwrap_or("");
+        let args = args.rsplit_once(')').map_or(args, |(a, _)| a);
+        for arg in split_vtab_args(args) {
+            let Some((key, val)) = arg.split_once('=') else { continue };
+            if !key.trim().eq_ignore_ascii_case("content") { continue; }
+            let val = val.trim().trim_matches(|c| c == '\'' || c == '"' || c == '`' || c == '[' || c == ']');
+            rows = if val.is_empty() { VtabRows::Contentless } else { VtabRows::External };
+        }
+    }
+    Some((module, rows))
+}
+
+/// A virtual table's arguments, split at commas outside quotes.
+fn split_vtab_args(args: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut quote) = (0, None::<char>);
+    for (i, c) in args.char_indices() {
+        match quote {
+            Some(q) => if c == q { quote = None },
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '[' => quote = Some(']'),
+                ',' => { out.push(&args[start..i]); start = i + 1; }
+                _ => {}
+            },
+        }
+    }
+    out.push(&args[start..]);
+    out
+}
+
+/// Tables that a virtual table creates and owns (FTS and R*Tree shadow
+/// tables). `CREATE VIRTUAL TABLE` makes them again, so dumping them would
+/// fail on restore and write the index twice.
+fn sqlite_shadow_tables<'a>(schema: impl Iterator<Item = (&'a str, &'a str)>) -> HashSet<String> {
+    let mut shadows = HashSet::new();
+    for (name, sql) in schema {
+        let Some((module, _)) = sqlite_vtab(sql) else { continue };
+        let suffixes: &[&str] = match module.as_str() {
+            "fts5" => &["config", "content", "data", "docsize", "idx"],
+            "fts3" | "fts4" => &["content", "segments", "segdir", "docsize", "stat"],
+            "rtree" | "rtree_i32" | "geopoly" => &["node", "parent", "rowid"],
+            _ => &[],
+        };
+        shadows.extend(suffixes.iter().map(|s| format!("{name}_{s}")));
+    }
+    shadows
+}
+
+/// `sqlite_sequence` rows for the exported tables, so AUTOINCREMENT never
+/// hands out an id the source already used. Empty without any.
+fn sqlite_sequence_sql(seqs: &[(String, i64)]) -> String {
+    if seqs.is_empty() { return String::new(); }
+    let names = seqs.iter().map(|(n, _)| ql(n)).collect::<Vec<_>>().join(", ");
+    let rows = seqs.iter().map(|(n, v)| format!("({}, {v})", ql(n))).collect::<Vec<_>>().join(", ");
+    format!("\nDELETE FROM sqlite_sequence WHERE name IN ({names});\nINSERT INTO sqlite_sequence (name, seq) VALUES {rows};\n")
+}
 
 async fn export_sqlite(
     rep: &Reporter,
@@ -1203,27 +1345,38 @@ async fn export_sqlite(
     // the selection, or the restore would reference a table that was never created.
     let in_filter = |t: &str| filter.map_or(true, |f| f.iter().any(|x| x == t));
 
+    let ddl: Vec<(String, String, String, String)> = ddl_rows.iter().map(|row| (
+        row.try_get(0).unwrap_or_default(), row.try_get(1).unwrap_or_default(),
+        row.try_get(2).unwrap_or_default(), row.try_get(3).unwrap_or_default(),
+    )).collect();
+    let shadows = sqlite_shadow_tables(ddl.iter().map(|(_, n, _, s)| (n.as_str(), s.as_str())));
+
     let mut tables: Vec<String> = Vec::new();
+    let mut vtabs: HashMap<String, VtabRows> = HashMap::new();
     // Indexes, views and triggers go after the data: building an index once is
     // cheaper than maintaining it row by row, and a trigger created before the
     // rows would fire for every one of them on restore.
     let mut after: Vec<String> = Vec::new();
-    for row in &ddl_rows {
-        let obj_type: String = row.try_get(0).unwrap_or_default();
-        let name: String = row.try_get(1).unwrap_or_default();
-        let tbl_name: String = row.try_get(2).unwrap_or_default();
-        let sql: String = row.try_get(3).unwrap_or_default();
+    for (obj_type, name, tbl_name, sql) in &ddl {
         let stmt = format!("{};\n", sql.trim());
         match obj_type.as_str() {
             "table" => {
-                if in_filter(&name) {
-                    tables.push(name);
-                    if opts.include_schema { out.push_str(&stmt); }
+                if shadows.contains(name) { continue; }
+                if in_filter(name) {
+                    if let Some((_, rows)) = sqlite_vtab(sql) { vtabs.insert(name.clone(), rows); }
+                    if opts.include_schema {
+                        if opts.drop_existing { out.push_str(&format!("DROP TABLE IF EXISTS {};\n", qi(name))); }
+                        out.push_str(&stmt);
+                    }
+                    tables.push(name.clone());
                 }
             }
-            "view" => if opts.include_views { after.push(stmt) },
-            "trigger" => if opts.include_triggers && in_filter(&tbl_name) { after.push(stmt) },
-            _ => if opts.include_schema && in_filter(&tbl_name) { after.push(stmt) },
+            "view" => if opts.include_views {
+                if opts.drop_existing { after.push(format!("DROP VIEW IF EXISTS {};\n", qi(name))); }
+                after.push(stmt)
+            },
+            "trigger" => if opts.include_triggers && in_filter(tbl_name) { after.push(stmt) },
+            _ => if opts.include_schema && in_filter(tbl_name) { after.push(stmt) },
         }
     }
 
@@ -1233,8 +1386,13 @@ async fn export_sqlite(
     if opts.include_data {
         for table in &tables {
             if is_cancelled() { break; }
+            let with_rowid = match vtabs.get(table) {
+                None => false,
+                Some(VtabRows::Own { with_rowid }) => *with_rowid,
+                Some(other) => { rep.table(None, table, "done", 0, None); vtab_note(rep, out, table, *other); continue; }
+            };
             rep.table(None, table, "running", 0, None);
-            match sqlite_dump_rows(rep, pool, table).await {
+            match sqlite_dump_rows(rep, pool, table, with_rowid).await {
                 Ok((chunk, n)) => {
                     out.append(chunk)?;
                     stats.rows += n as usize;
@@ -1249,6 +1407,10 @@ async fn export_sqlite(
                 }
             }
         }
+        let seqs: Vec<(String, i64)> = sqlx::query_as::<_, (String, i64)>("SELECT name, CAST(seq AS INTEGER) FROM sqlite_sequence ORDER BY name")
+            .fetch_all(pool).await.unwrap_or_default()
+            .into_iter().filter(|(n, _)| tables.contains(n)).collect();
+        out.push_str(&sqlite_sequence_sql(&seqs));
     } else {
         for t in &tables { rep.table(None, t, "done", 0, None); }
     }
@@ -1260,13 +1422,30 @@ async fn export_sqlite(
     Ok(stats)
 }
 
-/// One SQLite table's rows as multi-row `INSERT OR REPLACE` statements.
-async fn sqlite_dump_rows(rep: &Reporter, pool: &sqlx::SqlitePool, table: &str) -> Result<(Chunk, u64), String> {
+/// A virtual table whose rows are not its own: write the rebuild that refills
+/// an external-content index (after every table's rows, so its content table
+/// is loaded), or say why a contentless one comes back empty.
+fn vtab_note(rep: &Reporter, out: &mut Out, table: &str, rows: VtabRows) {
+    match rows {
+        VtabRows::External => out.push_str(&format!("\nINSERT INTO {0}({0}) VALUES('rebuild');\n", qi(table))),
+        VtabRows::Contentless => {
+            out.push_str(&format!("\n-- {table}: contentless full-text index; its text isn't stored, so it restores empty.\n"));
+            rep.log("warn", format!("{table} is a contentless full-text index: it restores empty; re-index it from its source."));
+        }
+        VtabRows::Own { .. } => {}
+    }
+}
+
+/// One SQLite table's rows as multi-row `INSERT` statements. Not `OR REPLACE`:
+/// that silently overwrote rows already in the target.
+async fn sqlite_dump_rows(rep: &Reporter, pool: &sqlx::SqlitePool, table: &str, with_rowid: bool) -> Result<(Chunk, u64), String> {
     let mut chunk = Chunk::new();
-    let col_names: Vec<String> = sqlx::query_scalar::<_, String>(
+    let mut col_names: Vec<String> = sqlx::query_scalar::<_, String>(
         &format!("SELECT name FROM pragma_table_info({})", ql(table))
     ).fetch_all(pool).await.map_err(|e| e.to_string())?;
     if col_names.is_empty() { return Ok((chunk, 0)); }
+    // A full-text table's rowid is its document id, which other rows refer to.
+    if with_rowid { col_names.insert(0, "rowid".into()); }
 
     // `quote()` is SQLite's own value-to-literal function: it returns X'…' for
     // a blob, an escaped 'string' for text, a bare number, or the four
@@ -1278,7 +1457,7 @@ async fn sqlite_dump_rows(rep: &Reporter, pool: &sqlx::SqlitePool, table: &str) 
     let q = format!("SELECT {select_list} FROM {}", qi(table));
 
     let mut batch = InsertBatcher::new(
-        format!("\nINSERT OR REPLACE INTO {} ({col_list}) VALUES", qi(table)),
+        format!("\nINSERT INTO {} ({col_list}) VALUES", qi(table)),
         "",
         SQLITE_BATCH_BYTES,
     );
@@ -1475,25 +1654,7 @@ fn catalog_or_warn<T>(res: Result<Vec<T>, sqlx::Error>, rep: &Reporter, out: &mu
     }
 }
 
-#[derive(Debug, Clone)]
-struct PgCol {
-    name: String,
-    typ: String,
-    nullable: bool,
-    default: Option<String>,
-    identity: bool,
-    generated: bool,
-    base: String,
-}
-
-#[derive(Debug, Clone)]
-struct PgTable {
-    schema: String,
-    name: String,
-    est_rows: Option<i64>,
-    cols: Vec<PgCol>,
-    pk: Vec<String>,
-}
+use super::pg_ddl::{self, PgTable};
 
 /// Every foreign key in the given schemas as a ready-to-run ALTER TABLE.
 ///
@@ -1505,11 +1666,14 @@ struct PgTable {
 const PG_FK_SQL: &str = r#"
     SELECT n.nspname::text, t.relname::text,
            format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s',
-                  n.nspname, t.relname, c.conname, pg_get_constraintdef(c.oid))
+                  n.nspname, t.relname, c.conname, pg_get_constraintdef(c.oid)),
+           rn.nspname::text, r.relname::text, c.conname::text
     FROM pg_catalog.pg_constraint c
     JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
-    WHERE c.contype = 'f' AND n.nspname = ANY($1)
+    JOIN pg_catalog.pg_class r ON r.oid = c.confrelid
+    JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
+    WHERE c.contype = 'f' AND n.nspname = ANY($1) AND c.conparentid = 0
     ORDER BY n.nspname, t.relname, c.conname
 "#;
 
@@ -1521,6 +1685,9 @@ async fn export_postgres(
     opts: &ExportOptions,
     out: &mut Out,
 ) -> Result<Stats, String> {
+    // Catalog reads go through one connection whose search_path is only
+    // pg_catalog, so every name the server deparses comes schema-qualified.
+    let mut cat = pg_ddl::catalog_conn(pool).await?;
     let schemas: Vec<String> = if let Some(s) = schema_filter {
         vec![s.to_string()]
     } else {
@@ -1530,7 +1697,7 @@ async fn export_postgres(
                AND nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%' \
              ORDER BY nspname"
         )
-        .fetch_all(pool).await.map_err(|e| e.to_string())?
+        .fetch_all(&mut *cat).await.map_err(|e| e.to_string())?
     };
 
     rep.log("info", format!("Starting PostgreSQL export ({} schema{})…", schemas.len(), if schemas.len() == 1 { "" } else { "s" }));
@@ -1563,7 +1730,7 @@ async fn export_postgres(
          JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace \
          WHERE e.extname <> 'plpgsql' ORDER BY e.oid"
     )
-    .fetch_all(pool).await;
+    .fetch_all(&mut *cat).await;
     let exts = catalog_or_warn(res, rep, out, "extensions");
     if !exts.is_empty() {
         out.push_str("-- Extensions\n");
@@ -1575,51 +1742,57 @@ async fn export_postgres(
 
     // ── Catalog: one query per object kind for every schema at once. Per-table
     // lookups cost three round trips a table, which on a far host is seconds.
-    let tables = pg_load_tables(pool, &schemas, table_filter).await?;
+    let tables = pg_ddl::load_tables(&mut cat, &schemas, table_filter).await?;
     let exported: std::collections::HashSet<(String, String)> =
         tables.iter().map(|t| (t.schema.clone(), t.name.clone())).collect();
 
-    // ── Enums ──
+    // ── Types ── enums, composites, domains and ranges, each after the
+    // types it's built from. A table using one can't be created without it.
+    let mut domain_checks: Vec<String> = Vec::new();
     if opts.include_enums {
-        let res = sqlx::query_as::<_, (String, String, Vec<String>)>(
-            "SELECT n.nspname::text, t.typname::text, \
-                    array_agg(e.enumlabel::text ORDER BY e.enumsortorder) \
-             FROM pg_catalog.pg_type t \
-             JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid \
-             JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-             WHERE n.nspname = ANY($1) \
-               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') \
-             GROUP BY n.nspname, t.typname ORDER BY 1, 2"
-        )
-        .bind(&schemas).fetch_all(pool).await;
-        let enums = catalog_or_warn(res, rep, out, "enum types");
-        if !enums.is_empty() {
-            out.push_str("-- Custom enum types\n");
-            for (schema, name, labels) in &enums {
-                let quoted: Vec<String> = labels.iter().map(|l| ql(l)).collect();
-                out.push_str(&format!(
-                    "DO $$ BEGIN\n  CREATE TYPE {} AS ENUM ({});\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $$;\n",
-                    qn(schema, name), quoted.join(", ")
-                ));
+        let res = pg_ddl::load_types(&mut cat, &schemas).await;
+        let types = match res {
+            Ok(t) => t,
+            Err(e) => {
+                rep.log("warn", format!("Could not export types: {e}"));
+                out.push_str(&format!("-- WARNING: could not export types: {e}\n\n"));
+                Vec::new()
+            }
+        };
+        if !types.is_empty() {
+            out.push_str("-- Types\n");
+            for t in &types {
+                out.push_str(&pg_ddl::if_absent(&t.create_sql(false)));
+                domain_checks.extend(t.checks_sql());
             }
             out.push('\n');
         }
     }
-
     // ── Sequences ── (created before the tables whose defaults call them)
     let mut setvals: Vec<String> = Vec::new();
+    let mut owned_by: Vec<String> = Vec::new();
     if opts.include_sequences {
         let res = sqlx::query(
             r#"
             SELECT s.schemaname::text, s.sequencename::text, s.data_type::text,
                    s.start_value, s.min_value, s.max_value, s.increment_by, s.cycle, s.last_value,
-                   dn.nspname::text AS ident_schema, dt.relname::text AS ident_table, da.attname::text AS ident_col
+                   dn.nspname::text AS ident_schema, dt.relname::text AS ident_table, da.attname::text AS ident_col,
+                   d.deptype::text, s.cache_size,
+                   ARRAY(SELECT un.nspname::text FROM pg_catalog.pg_depend ud
+                         JOIN pg_catalog.pg_attrdef ad ON ud.classid = 'pg_catalog.pg_attrdef'::regclass AND ad.oid = ud.objid
+                         JOIN pg_catalog.pg_class ut ON ut.oid = ad.adrelid
+                         JOIN pg_catalog.pg_namespace un ON un.oid = ut.relnamespace
+                         WHERE ud.refclassid = 'pg_catalog.pg_class'::regclass AND ud.refobjid = sc.oid ORDER BY ut.oid),
+                   ARRAY(SELECT ut.relname::text FROM pg_catalog.pg_depend ud
+                         JOIN pg_catalog.pg_attrdef ad ON ud.classid = 'pg_catalog.pg_attrdef'::regclass AND ad.oid = ud.objid
+                         JOIN pg_catalog.pg_class ut ON ut.oid = ad.adrelid
+                         WHERE ud.refclassid = 'pg_catalog.pg_class'::regclass AND ud.refobjid = sc.oid ORDER BY ut.oid)
             FROM pg_catalog.pg_sequences s
             JOIN pg_catalog.pg_namespace sn ON sn.nspname = s.schemaname
             JOIN pg_catalog.pg_class sc ON sc.relnamespace = sn.oid AND sc.relname = s.sequencename
             LEFT JOIN pg_catalog.pg_depend d
                    ON d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = sc.oid
-                  AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype = 'i'
+                  AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype IN ('i', 'a') AND d.refobjsubid > 0
             LEFT JOIN pg_catalog.pg_class dt ON dt.oid = d.refobjid
             LEFT JOIN pg_catalog.pg_namespace dn ON dn.oid = dt.relnamespace
             LEFT JOIN pg_catalog.pg_attribute da ON da.attrelid = d.refobjid AND da.attnum = d.refobjsubid
@@ -1629,14 +1802,16 @@ async fn export_postgres(
             ORDER BY 1, 2
             "#,
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let seqs = catalog_or_warn(res, rep, out, "sequences");
         let mut created = false;
         for r in &seqs {
             let schema: String = r.try_get(0).unwrap_or_default();
             let name: String = r.try_get(1).unwrap_or_default();
             let last: Option<i64> = r.try_get(8).ok().flatten();
-            let ident_table: Option<String> = r.try_get(10).ok().flatten();
+            let owner_table: Option<String> = r.try_get(10).ok().flatten();
+            let deptype: Option<String> = r.try_get(12).ok().flatten();
+            let ident_table = owner_table.clone().filter(|_| deptype.as_deref() == Some("i"));
             if let Some(it) = ident_table {
                 // An identity column's sequence comes with its table (under a
                 // name the target picks), so it is only fast-forwarded.
@@ -1652,6 +1827,25 @@ async fn export_postgres(
                 }
                 continue;
             }
+            // A serial column's sequence (OWNED BY the column) goes with its
+            // table; a standalone one with any exported table whose default
+            // uses it. Without a table filter, every sequence goes.
+            if table_filter.is_some() {
+                let wanted = match &owner_table {
+                    Some(t) => exported.contains(&(r.try_get::<String, _>(9).unwrap_or_default(), t.clone())),
+                    None => {
+                        let us: Vec<String> = r.try_get(14).unwrap_or_default();
+                        let ut: Vec<String> = r.try_get(15).unwrap_or_default();
+                        us.into_iter().zip(ut).any(|k| exported.contains(&k))
+                    }
+                };
+                if !wanted { continue; }
+            }
+            if let Some(t) = &owner_table {
+                let os: String = r.try_get(9).unwrap_or_default();
+                let col: String = r.try_get(11).unwrap_or_default();
+                owned_by.push(format!("ALTER SEQUENCE {} OWNED BY {}.{};\n", qn(&schema, &name), qn(&os, t), qi(&col)));
+            }
             if !created { out.push_str("-- Sequences\n"); created = true; }
             let dtype: String = r.try_get(2).unwrap_or_else(|_| "bigint".into());
             let start: i64 = r.try_get(3).unwrap_or(1);
@@ -1660,8 +1854,9 @@ async fn export_postgres(
             let inc: i64 = r.try_get(6).unwrap_or(1);
             let cycle: bool = r.try_get(7).unwrap_or(false);
             let cycle_str = if cycle { "CYCLE" } else { "NO CYCLE" };
+            let cache: i64 = r.try_get(13).unwrap_or(1);
             out.push_str(&format!(
-                "CREATE SEQUENCE IF NOT EXISTS {}\n    AS {dtype}\n    START WITH {start}\n    INCREMENT BY {inc}\n    MINVALUE {min}\n    MAXVALUE {max}\n    {cycle_str};\n",
+                "CREATE SEQUENCE IF NOT EXISTS {}\n    AS {dtype}\n    START WITH {start}\n    INCREMENT BY {inc}\n    MINVALUE {min}\n    MAXVALUE {max}\n    CACHE {cache}\n    {cycle_str};\n",
                 qn(&schema, &name)
             ));
             if let Some(v) = last {
@@ -1671,9 +1866,56 @@ async fn export_postgres(
         if created { out.push('\n'); }
     }
 
+    // ── Functions & Procedures ── before the tables: a column default, a
+    // generated column, an expression index or a CHECK may call one, and
+    // check_function_bodies is off, so a body may name tables not made yet.
+    // Those whose signature or SQL-standard body uses a table or view wait
+    // for it (stage 1 after the tables, stage 2 after the views).
+    let mut funcs: Vec<(i32, String)> = Vec::new();
+    let mut aggregates: Vec<String> = Vec::new();
+    if opts.include_functions {
+        let res = sqlx::query_as::<_, (i32, String)>(pg_ddl::FUNCTIONS_SQL).bind(&schemas).fetch_all(&mut *cat).await;
+        funcs = catalog_or_warn(res, rep, out, "functions/procedures");
+        let res = sqlx::query_scalar::<_, String>(pg_ddl::AGGREGATES_SQL).bind(&schemas).fetch_all(&mut *cat).await;
+        aggregates = catalog_or_warn(res, rep, out, "aggregates");
+    }
+    let write_funcs = |out: &mut Out, stage: i32| {
+        let mut first = true;
+        for (_, def) in funcs.iter().filter(|(s, _)| *s == stage) {
+            if first { out.push_str("-- Functions & Procedures\n"); first = false; }
+            // pg_get_functiondef already includes CREATE OR REPLACE FUNCTION
+            out.push_str(def.trim());
+            if !def.trim().ends_with(';') { out.push(';'); }
+            out.push_str("\n\n");
+        }
+    };
+    write_funcs(out, 0);
+    if !domain_checks.is_empty() {
+        out.push_str("-- Domain constraints\n");
+        for c in &domain_checks { out.push_str(&pg_ddl::if_absent(c)); }
+        out.push('\n');
+    }
+
     // ── Tables ──
     if opts.include_schema {
-        for t in &tables { out.push_str(&pg_create_table(t)); }
+        for t in &tables {
+            out.push_str(&pg_ddl::create_table_sql(t, true, |k| exported.contains(k), &[]));
+            out.push_str(&pg_ddl::comments_sql(t));
+        }
+        out.push('\n');
+        // A serial column's sequence belongs to it again: dropping the table
+        // drops it, and pg_get_serial_sequence finds it.
+        if !owned_by.is_empty() {
+            for o in &owned_by { out.push_str(o); }
+            out.push('\n');
+        }
+    }
+    write_funcs(out, 1);
+    // Aggregates after every function they may be built from, before the
+    // views that call them.
+    if !aggregates.is_empty() {
+        out.push_str("-- Aggregates\n");
+        for a in &aggregates { out.push_str(&pg_ddl::if_absent(a)); }
         out.push('\n');
     }
 
@@ -1704,15 +1946,22 @@ async fn export_postgres(
              JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
              WHERE n.nspname = ANY($1) AND NOT ix.indisprimary \
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits pi WHERE pi.inhrelid = i.oid) \
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k \
+                               WHERE k.conindid = i.oid AND k.conrelid = ix.indrelid AND k.contype IN ('p', 'u', 'x')) \
              ORDER BY 1, 2, i.relname"
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let indexes = catalog_or_warn(res, rep, out, "indexes");
         let mut first = true;
         for (schema, table, def) in &indexes {
             if !exported.contains(&(schema.clone(), table.clone())) { continue; }
             if first { out.push_str("-- Indexes\n"); first = false; }
+            // A partitioned table's index is written ON ONLY the parent; built
+            // without ONLY it cascades to every partition, which is why the
+            // partitions' own copies are left out above.
             let safe = def
+                .replacen(" ON ONLY ", " ON ", 1)
                 .replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
                 .replacen("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1);
             out.push_str(&safe);
@@ -1720,13 +1969,47 @@ async fn export_postgres(
         }
         if !first { out.push('\n'); }
 
+        // ── CHECK, UNIQUE and exclusion constraints ── after the rows, so
+        // they're checked once, and before the foreign keys that may lean
+        // on a UNIQUE. Their indexes come with them (left out above).
+        // Copies a parent or partitioned table hands down are skipped:
+        // adding the constraint to the parent recreates them.
+        let res = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT n.nspname::text, t.relname::text, \
+                    pg_catalog.format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s', n.nspname, t.relname, c.conname, pg_catalog.pg_get_constraintdef(c.oid)) \
+             FROM pg_catalog.pg_constraint c \
+             JOIN pg_catalog.pg_class t ON t.oid = c.conrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+             WHERE c.contype IN ('c', 'u', 'x') AND n.nspname = ANY($1) AND t.relkind IN ('r', 'p') \
+               AND c.coninhcount = 0 AND c.conparentid = 0 \
+             ORDER BY 1, 2, c.contype, c.conname"
+        )
+        .bind(&schemas).fetch_all(&mut *cat).await;
+        let constraints = catalog_or_warn(res, rep, out, "constraints");
+        let mut first = true;
+        for (schema, table, def) in &constraints {
+            if !exported.contains(&(schema.clone(), table.clone())) { continue; }
+            if first { out.push_str("-- Constraints\n"); first = false; }
+            out.push_str(def);
+            out.push_str(";\n");
+        }
+        if !first { out.push('\n'); }
+
         // ── Foreign keys ── (last, once every table and row is in place)
-        let res = sqlx::query_as::<_, (String, String, String)>(PG_FK_SQL)
-            .bind(&schemas).fetch_all(pool).await;
+        let res = sqlx::query_as::<_, (String, String, String, String, String, String)>(PG_FK_SQL)
+            .bind(&schemas).fetch_all(&mut *cat).await;
         let fks = catalog_or_warn(res, rep, out, "foreign keys");
         let mut first = true;
-        for (schema, table, def) in &fks {
+        for (schema, table, def, ref_schema, ref_table, name) in &fks {
             if !exported.contains(&(schema.clone(), table.clone())) { continue; }
+            if !exported.contains(&(ref_schema.clone(), ref_table.clone())) {
+                // The table it points at isn't in this backup, so the
+                // constraint couldn't be created on restore.
+                let msg = format!("{schema}.{table}: foreign key {name} references {ref_schema}.{ref_table}, which isn't in this backup, so it was left out");
+                rep.log("warn", msg.clone());
+                out.push_str(&format!("-- {msg}\n"));
+                continue;
+            }
             if first { out.push_str("-- Foreign keys\n"); first = false; }
             out.push_str(def);
             out.push_str(";\n");
@@ -1734,51 +2017,54 @@ async fn export_postgres(
         if !first { out.push('\n'); }
     }
 
-    // ── Views ──
+    // ── Views and materialized views ── each after the views it reads. A
+    // materialized view is created empty and refreshed at the very end,
+    // once every table, function and view it may read is in place.
+    let mut refresh: Vec<String> = Vec::new();
     if opts.include_views {
-        let res = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT n.nspname::text, c.relname::text, pg_get_viewdef(c.oid, true) \
-             FROM pg_catalog.pg_class c \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = ANY($1) AND c.relkind = 'v' \
-               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') \
-             ORDER BY 1, 2"
-        )
-        .bind(&schemas).fetch_all(pool).await;
-        let views = catalog_or_warn(res, rep, out, "views");
+        let views = match pg_ddl::load_views(&mut cat, &schemas).await {
+            Ok(v) => v,
+            Err(e) => {
+                rep.log("warn", format!("Could not export views: {e}"));
+                out.push_str(&format!("-- WARNING: could not export views: {e}\n\n"));
+                Vec::new()
+            }
+        };
         if !views.is_empty() {
             out.push_str("-- Views\n");
-            for (schema, name, def) in &views {
-                out.push_str(&format!("CREATE OR REPLACE VIEW {} AS\n{};\n", qn(schema, name), def.trim().trim_end_matches(';')));
+            for v in &views {
+                out.push_str(&v.create_sql(opts.include_data));
+                if v.materialized && v.populated && opts.include_data {
+                    refresh.push(format!("REFRESH MATERIALIZED VIEW {};\n", v.qname()));
+                }
             }
             out.push('\n');
         }
-    }
-
-    // ── Functions & Procedures ──
-    if opts.include_functions {
-        let res = sqlx::query_as::<_, (String, String)>(
-            "SELECT p.proname::text, pg_get_functiondef(p.oid) \
-             FROM pg_catalog.pg_proc p \
-             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname = ANY($1) AND p.prokind IN ('f', 'p') \
-               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
-                               WHERE d.classid = 'pg_catalog.pg_proc'::regclass \
-                                 AND d.objid = p.oid AND d.deptype = 'e') \
-             ORDER BY n.nspname, p.proname"
-        )
-        .bind(&schemas).fetch_all(pool).await;
-        let funcs = catalog_or_warn(res, rep, out, "functions/procedures");
-        if !funcs.is_empty() {
-            out.push_str("-- Functions & Procedures\n");
-            for (_, def) in &funcs {
-                // pg_get_functiondef already includes CREATE OR REPLACE FUNCTION
-                out.push_str(def.trim());
-                if !def.trim().ends_with(';') { out.push(';'); }
-                out.push_str("\n\n");
+        if views.iter().any(|v| v.materialized) && opts.include_schema {
+            let res = sqlx::query_scalar::<_, String>(
+                "SELECT pg_catalog.pg_get_indexdef(i.oid) \
+                 FROM pg_catalog.pg_index ix \
+                 JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid \
+                 JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+                 WHERE n.nspname = ANY($1) AND t.relkind = 'm' \
+                 ORDER BY n.nspname, t.relname, i.relname"
+            )
+            .bind(&schemas).fetch_all(&mut *cat).await;
+            let idx = catalog_or_warn(res, rep, out, "materialized view indexes");
+            if !idx.is_empty() {
+                out.push_str("-- Materialized view indexes\n");
+                for d in &idx {
+                    out.push_str(&d.replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
+                        .replacen("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1));
+                    out.push_str(";\n");
+                }
+                out.push('\n');
             }
         }
     }
+
+    write_funcs(out, 2);
 
     // ── Triggers ──
     if opts.include_triggers {
@@ -1788,9 +2074,10 @@ async fn export_postgres(
              JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = ANY($1) AND NOT t.tgisinternal \
+               AND COALESCE((pg_catalog.to_jsonb(t) ->> 'tgparentid')::oid, 0) = 0 \
              ORDER BY 1, 2, t.tgname"
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let triggers = catalog_or_warn(res, rep, out, "triggers");
         let mut first = true;
         for (schema, table, def) in &triggers {
@@ -1802,110 +2089,34 @@ async fn export_postgres(
         if !first { out.push('\n'); }
     }
 
-    out.check()?;
-    Ok(stats)
-}
-
-/// Tables (with columns and primary keys) in the given schemas, filtered by name.
-async fn pg_load_tables(pool: &sqlx::PgPool, schemas: &[String], filter: Option<&[String]>) -> Result<Vec<PgTable>, String> {
-    let rows = sqlx::query(
-        "SELECT n.nspname::text, c.relname::text, \
-                CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END \
-         FROM pg_catalog.pg_class c \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = ANY($1) AND c.relkind = 'r' AND NOT c.relispartition \
-           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') \
-         ORDER BY 1, 2"
-    )
-    .bind(schemas).fetch_all(pool).await.map_err(|e| e.to_string())?;
-
-    let mut tables: Vec<PgTable> = rows.iter().filter_map(|r| {
-        let schema: String = r.try_get(0).ok()?;
-        let name: String = r.try_get(1).ok()?;
-        if !filter.map_or(true, |f| f.iter().any(|x| *x == name)) { return None; }
-        Some(PgTable { schema, name, est_rows: r.try_get(2).ok().flatten(), cols: Vec::new(), pk: Vec::new() })
-    }).collect();
-    if tables.is_empty() { return Ok(tables); }
-
-    let index: std::collections::HashMap<(String, String), usize> = tables.iter().enumerate()
-        .map(|(i, t)| ((t.schema.clone(), t.name.clone()), i)).collect();
-
-    let col_rows = sqlx::query(r#"
-        SELECT
-            n.nspname::text,
-            c.relname::text,
-            a.attname::text,
-            format_type(a.atttypid, a.atttypmod),
-            NOT a.attnotnull AS nullable,
-            pg_get_expr(d.adbin, d.adrelid) AS col_default,
-            a.attidentity IN ('a','d') AS is_identity,
-            a.attgenerated <> '' AS is_generated,
-            format_type(a.atttypid, NULL) AS base_type
-        FROM pg_catalog.pg_attribute a
-        LEFT JOIN pg_catalog.pg_attrdef d
-            ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = ANY($1) AND c.relkind = 'r'
-          AND a.attnum > 0 AND NOT a.attisdropped
-        ORDER BY n.nspname, c.relname, a.attnum
-    "#)
-    .bind(schemas).fetch_all(pool).await.map_err(|e| e.to_string())?;
-    for r in &col_rows {
-        let key = (r.try_get::<String, _>(0).unwrap_or_default(), r.try_get::<String, _>(1).unwrap_or_default());
-        let Some(&i) = index.get(&key) else { continue };
-        tables[i].cols.push(PgCol {
-            name: r.try_get(2).unwrap_or_default(),
-            typ: r.try_get(3).unwrap_or_default(),
-            nullable: r.try_get(4).unwrap_or(true),
-            default: r.try_get(5).ok().flatten(),
-            identity: r.try_get(6).unwrap_or(false),
-            generated: r.try_get(7).unwrap_or(false),
-            base: r.try_get(8).unwrap_or_default(),
-        });
+    if !refresh.is_empty() {
+        out.push_str("-- Materialized view contents\n");
+        for r in &refresh { out.push_str(r); }
+        out.push('\n');
     }
 
-    let pk_rows = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT n.nspname::text, t.relname::text, a.attname::text \
-         FROM pg_catalog.pg_constraint c \
-         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) \
-         JOIN pg_catalog.pg_class t ON t.oid = c.conrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
-         WHERE c.contype = 'p' AND n.nspname = ANY($1) \
-         ORDER BY 1, 2, array_position(c.conkey, a.attnum)"
-    )
-    .bind(schemas).fetch_all(pool).await.unwrap_or_default();
-    for (schema, table, col) in pk_rows {
-        if let Some(&i) = index.get(&(schema, table)) { tables[i].pk.push(col); }
-    }
-    Ok(tables)
-}
-
-fn pg_create_table(t: &PgTable) -> String {
-    let mut col_defs: Vec<String> = Vec::with_capacity(t.cols.len() + 1);
-    for c in &t.cols {
-        let mut def = format!("    {} {}", qi(&c.name), c.typ);
-        if c.generated {
-            // A generated column computes itself. Emitting its expression as a
-            // DEFAULT instead would make the column writable and leave the
-            // restored table holding whatever the dump inserted.
-            if let Some(d) = &c.default { def.push_str(&format!(" GENERATED ALWAYS AS ({d}) STORED")); }
-            if !c.nullable { def.push_str(" NOT NULL"); }
-        } else {
-            if !c.nullable { def.push_str(" NOT NULL"); }
-            if c.identity {
-                def.push_str(" GENERATED BY DEFAULT AS IDENTITY");
-            } else if let Some(d) = &c.default {
-                def.push_str(&format!(" DEFAULT {d}"));
+    // ── Row level security ── last, so neither the restore's own COPY nor a
+    // materialized view refresh is filtered by it. A policy naming a role
+    // the target lacks is a warning, not a failed restore.
+    if opts.include_schema && !tables.is_empty() {
+        let res = sqlx::query_as::<_, (String, String, String)>(pg_ddl::RLS_SQL).bind(&schemas).fetch_all(&mut *cat).await;
+        let rls = catalog_or_warn(res, rep, out, "row level security");
+        let mut first = true;
+        for (schema, table, stmt) in &rls {
+            if !exported.contains(&(schema.clone(), table.clone())) { continue; }
+            if first { out.push_str("-- Row level security\n"); first = false; }
+            if stmt.starts_with("CREATE POLICY") {
+                out.push_str(&pg_ddl::policy_guarded(stmt));
+            } else {
+                out.push_str(stmt);
+                out.push_str(";\n");
             }
         }
-        col_defs.push(def);
+        if !first { out.push('\n'); }
     }
-    if !t.pk.is_empty() {
-        let pk = t.pk.iter().map(|c| qi(c)).collect::<Vec<_>>().join(", ");
-        col_defs.push(format!("    PRIMARY KEY ({pk})"));
-    }
-    format!("CREATE TABLE IF NOT EXISTS {} (\n{}\n);\n", qn(&t.schema, &t.name), col_defs.join(",\n"))
+
+    out.check()?;
+    Ok(stats)
 }
 
 /// Copy every table's rows into the dump, `PG_PARALLEL` at a time.
@@ -1975,9 +2186,10 @@ async fn pg_copy_table(
     t: &PgTable,
 ) -> Result<(Chunk, u64), String> {
     let mut chunk = Chunk::new();
-    // A generated column rejects an explicit value, so it's left out of the copy.
-    let cols: Vec<&PgCol> = t.cols.iter().filter(|c| !c.generated).collect();
-    if cols.is_empty() || is_cancelled() {
+    // A generated column rejects an explicit value, so it's left out of the
+    // copy. A partitioned table holds no rows itself; its partitions do.
+    let cols: Vec<&pg_ddl::PgCol> = t.cols.iter().filter(|c| !c.is_generated()).collect();
+    if cols.is_empty() || t.is_partitioned() || is_cancelled() {
         return if is_cancelled() { Err("Cancelled".into()) } else { Ok((chunk, 0)) };
     }
     let target = qn(&t.schema, &t.name);
@@ -2000,7 +2212,9 @@ async fn pg_copy_table(
         // SET LOCAL keeps these off the pooled connection afterwards.
         //  - extra_float_digits 3: floats read back bit-identical (pre-PG12)
         //  - ISO dates / postgres intervals: the forms every server parses
-        let settings = "SET LOCAL extra_float_digits = 3; SET LOCAL datestyle = 'ISO, YMD'; SET LOCAL intervalstyle = 'postgres'";
+        //  - row_security off: a role that row level security filters gets
+        //    an error instead of a silently partial table (pg_dump does this)
+        let settings = "SET LOCAL extra_float_digits = 3; SET LOCAL datestyle = 'ISO, YMD'; SET LOCAL intervalstyle = 'postgres'; SET LOCAL row_security = off";
         let snapped = match snapshot {
             Some(s) => (&mut *conn).execute(format!(
                 "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET TRANSACTION SNAPSHOT '{s}'; {settings}"
@@ -2037,8 +2251,17 @@ async fn pg_copy_table(
         Err(e) => {
             // Mid-COPY or mid-transaction: don't hand this back to the pool.
             conn.close_on_drop();
-            Err(e)
+            Err(pg_explain_copy_error(e))
         }
+    }
+}
+
+/// The server's RLS refusal names the policy but not what to do about it.
+fn pg_explain_copy_error(e: String) -> String {
+    if e.contains("row-level security") {
+        format!("{e}. Row level security hides rows of this table from the backup's role, so it was not backed up. Back up as the table owner or a role with BYPASSRLS")
+    } else {
+        e
     }
 }
 
@@ -2291,7 +2514,7 @@ async fn export_mysql(
         vec![s.to_string()]
     } else {
         sqlx::query_scalar::<_, String>(
-            "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
+            "SELECT CAST(SCHEMA_NAME AS CHAR) FROM information_schema.SCHEMATA \
              WHERE SCHEMA_NAME NOT IN ('information_schema','performance_schema','mysql','sys') \
              ORDER BY SCHEMA_NAME"
         )
@@ -2301,10 +2524,17 @@ async fn export_mysql(
     rep.log("info", format!("Starting MySQL export ({} schema{})…", schemas.len(), if schemas.len() == 1 { "" } else { "s" }));
 
     out.push_str(&backup_header("MySQL", schema_filter));
-    out.push_str("SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET AUTOCOMMIT=0;\n\n");
+    out.push_str("SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET AUTOCOMMIT=0;\n");
+    // Rows go in with plain INSERTs, so strict mode reports a value that does
+    // not fit instead of truncating it. Zero dates are allowed (the source
+    // held them), and an explicit 0 in an AUTO_INCREMENT column stays 0.
+    // TIMESTAMP values below are in UTC (as mysqldump writes them).
+    out.push_str("SET time_zone = '+00:00';\n");
+    out.push_str("SET SESSION sql_mode = CONCAT_WS(',', REPLACE(REPLACE(@@sql_mode, 'NO_ZERO_IN_DATE', ''), 'NO_ZERO_DATE', ''), 'NO_AUTO_VALUE_ON_ZERO');\n\n");
     // SHOW CREATE for views, routines and triggers on a connection with
     // ANSI_QUOTES off, so the dump uses backticks (see backtick_conn).
     let mut ddl_conn = super::mysql::backtick_conn(pool).await?;
+    (&mut ddl_conn).execute("SET time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
 
     // Every table up front, for the progress plan.
     let mut by_schema: Vec<(String, Vec<(String, Option<i64>)>)> = Vec::new();
@@ -2327,8 +2557,22 @@ async fn export_mysql(
     })).collect());
 
     let mut stats = Stats::default();
+    let create_db = opts.create_database.unwrap_or(schema_filter.is_none());
     for (schema, tables) in &by_schema {
         if is_cancelled() { break; }
+        if create_db {
+            // With its charset and collation, so a fresh server gets the same database.
+            let cs = sqlx::query_as::<_, (String, String)>(
+                "SELECT CAST(DEFAULT_CHARACTER_SET_NAME AS CHAR), CAST(DEFAULT_COLLATION_NAME AS CHAR) \
+                 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?"
+            ).bind(schema).fetch_optional(pool).await.ok().flatten();
+            match cs {
+                Some((charset, collation)) => out.push_str(&format!(
+                    "CREATE DATABASE IF NOT EXISTS {} DEFAULT CHARACTER SET {charset} COLLATE {collation};\n", qb(schema)
+                )),
+                None => out.push_str(&format!("CREATE DATABASE IF NOT EXISTS {};\n", qb(schema))),
+            }
+        }
         out.push_str(&format!("USE {};\n\n", qb(schema)));
         stats.tables += tables.len();
 
@@ -2360,17 +2604,33 @@ async fn export_mysql(
         // ── Views ──
         if opts.include_views {
             let view_names: Vec<String> = sqlx::query_scalar::<_, String>(
-                "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
+                "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
             )
             .bind(schema).fetch_all(pool).await.unwrap_or_default();
             if !view_names.is_empty() {
-                out.push_str("-- Views\n");
+                let mut creates: Vec<(i64, String, Vec<i64>)> = Vec::new();
                 for view in &view_names {
                     if let Ok(row) = sqlx::query(&format!("SHOW CREATE VIEW {}.{}", qb(schema), qb(view))).fetch_one(&mut ddl_conn).await {
-                        let create = super::mysql::my_text(&row, 1).unwrap_or_default();
-                        out.push_str(&create.replacen("CREATE ", "CREATE OR REPLACE ", 1));
-                        out.push_str(";\n");
+                        creates.push((creates.len() as i64, super::mysql::my_text(&row, 1).unwrap_or_default(), Vec::new()));
                     }
+                }
+                // A view reading another must come after it. SHOW CREATE VIEW
+                // names every relation as `name` (or `db`.`name`), so a view
+                // whose text holds another's quoted name depends on it; an
+                // extra edge from a lookalike only costs ordering freedom.
+                let quoted: Vec<String> = view_names.iter().map(|v| qb(v)).collect();
+                for i in 0..creates.len() {
+                    let deps = (0..creates.len())
+                        .filter(|&j| j != i && creates[i].1.contains(&quoted[j]))
+                        .map(|j| j as i64).collect();
+                    creates[i].2 = deps;
+                }
+                let ordered = super::pg_ddl::order_by_deps(creates, |c| c.0, |c| &c.2);
+                out.push_str("-- Views\n");
+                for (_, create, _) in &ordered {
+                    let create = if opts.keep_definers { create.clone() } else { strip_definer(create) };
+                    out.push_str(&create.replacen("CREATE ", "CREATE OR REPLACE ", 1));
+                    out.push_str(";\n");
                 }
                 out.push('\n');
             }
@@ -2379,7 +2639,7 @@ async fn export_mysql(
         // ── Functions & Procedures ──
         if opts.include_functions {
             let routines: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
-                "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES \
+                "SELECT CAST(ROUTINE_NAME AS CHAR), CAST(ROUTINE_TYPE AS CHAR) FROM information_schema.ROUTINES \
                  WHERE ROUTINE_SCHEMA = ? \
                  ORDER BY ROUTINE_TYPE, ROUTINE_NAME"
             )
@@ -2390,7 +2650,7 @@ async fn export_mysql(
                     let keyword = if rtype == "FUNCTION" { "FUNCTION" } else { "PROCEDURE" };
                     if let Ok(row) = sqlx::query(&format!("SHOW CREATE {keyword} {}.{}", qb(schema), qb(name))).fetch_one(&mut ddl_conn).await {
                         let create = super::mysql::my_text(&row, 2).unwrap_or_default();
-                        out.push_str(&create);
+                        out.push_str(&if opts.keep_definers { create } else { strip_definer(&create) });
                         out.push_str("//\n\n");
                     }
                 }
@@ -2401,7 +2661,7 @@ async fn export_mysql(
         // ── Triggers ──
         if opts.include_triggers {
             let triggers: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
-                "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS \
+                "SELECT CAST(TRIGGER_NAME AS CHAR), CAST(EVENT_OBJECT_TABLE AS CHAR) FROM information_schema.TRIGGERS \
                  WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME"
             )
             .bind(schema).fetch_all(pool).await.unwrap_or_default();
@@ -2413,7 +2673,7 @@ async fn export_mysql(
                 for (trig, _) in &triggers {
                     if let Ok(row) = sqlx::query(&format!("SHOW CREATE TRIGGER {}.{}", qb(schema), qb(trig))).fetch_one(&mut ddl_conn).await {
                         let create = super::mysql::my_text(&row, 2).unwrap_or_default();
-                        out.push_str(&create);
+                        out.push_str(&if opts.keep_definers { create } else { strip_definer(&create) });
                         out.push_str("//\n\n");
                     }
                 }
@@ -2425,6 +2685,28 @@ async fn export_mysql(
     out.push_str("\nSET FOREIGN_KEY_CHECKS=1;\nSET UNIQUE_CHECKS=1;\nCOMMIT;\n");
     out.check()?;
     Ok(stats)
+}
+
+/// `CREATE … DEFINER=`root`@`%` … VIEW|FUNCTION|PROCEDURE|TRIGGER` without
+/// the DEFINER clause, so the restoring user becomes the definer (setting
+/// another needs SUPER or SET_USER_ID, which managed servers don't grant).
+/// `SQL SECURITY DEFINER` is kept.
+fn strip_definer(create: &str) -> String {
+    // Only in the statement head, before the body could mention it.
+    let head_end = create.find(['(', '\n']).unwrap_or(create.len()).min(512);
+    let Some(at) = create[..head_end].to_ascii_uppercase().find("DEFINER=") else { return create.to_string() };
+    let b = create.as_bytes();
+    let mut i = at + "DEFINER=".len();
+    while i < b.len() && !b[i].is_ascii_whitespace() {
+        if b[i] == b'`' || b[i] == b'\'' || b[i] == b'"' {
+            let q = b[i];
+            i += 1;
+            while i < b.len() && b[i] != q { i += 1; }
+        }
+        i += 1;
+    }
+    while i < b.len() && b[i] == b' ' { i += 1; }
+    format!("{}{}", &create[..at], &create[i.min(b.len())..])
 }
 
 /// How a MySQL column's text-protocol value becomes a literal.
@@ -2488,7 +2770,7 @@ fn push_my_str(buf: &mut String, s: &str) {
     buf.push('\'');
 }
 
-/// One MySQL table: `SHOW CREATE TABLE` plus multi-row `INSERT IGNORE`s.
+/// One MySQL table: `SHOW CREATE TABLE` plus multi-row `INSERT`s.
 ///
 /// Rows are read over the text protocol (an unprepared query), where every value
 /// arrives in the server's own canonical text form - exact DECIMALs, full
@@ -2508,18 +2790,45 @@ async fn my_dump_table(
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
 
     if opts.include_schema {
-        // Backticks, whatever the pool's ANSI_QUOTES (see backtick_conn).
+        // Backticks, whatever the pool's ANSI_QUOTES (see backtick_conn),
+        // and TIMESTAMP defaults in UTC, like the rows.
         let mut ddl = super::mysql::backtick_conn(pool).await?;
+        (&mut ddl).execute("SET time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
         let row = sqlx::query(&format!("SHOW CREATE TABLE {}.{}", qb(schema), qb(table)))
             .fetch_one(&mut ddl).await
             .map_err(|e| format!("SHOW CREATE TABLE failed: {e}"))?;
         let create_sql = super::mysql::my_text(&row, 1).unwrap_or_default();
-        chunk.put_str(&create_sql.replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1));
+        if opts.drop_existing {
+            // A table left by an earlier restore or an older schema would
+            // otherwise be kept, and its narrower columns would reject or
+            // mangle the rows.
+            chunk.put_str(&format!("DROP TABLE IF EXISTS {};\n", qb(table)));
+            chunk.put_str(&create_sql);
+        } else {
+            chunk.put_str(&create_sql.replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1));
+        }
         chunk.put_str(";\n\n");
     }
     if !opts.include_data { return Ok((chunk, 0)); }
 
-    let q = format!("SELECT * FROM {}.{}", qb(schema), qb(table));
+    // Columns by name, never `*`: generated columns (STORED/VIRTUAL, MariaDB
+    // PERSISTENT) reject an explicit value on MySQL 8 (ERROR 3105, losing the
+    // whole batch), and `*` skips INVISIBLE columns.
+    let cols: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
+        "SELECT CAST(COLUMN_NAME AS CHAR), CAST(EXTRA AS CHAR) FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION"
+    )
+    .bind(schema).bind(table).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
+    let cols: Vec<String> = cols.into_iter()
+        .filter(|(_, extra)| !extra.to_ascii_uppercase().contains("GENERATED"))
+        .map(|(c, _)| c).collect();
+    if cols.is_empty() { return Ok((chunk, 0)); }
+
+    // TIMESTAMPs are read in UTC, which the dump's own `SET time_zone` says,
+    // so they land on the same instant whatever zone restores them. The
+    // connection's zone is put back before it returns to the pool.
+    (&mut *conn).execute("SET @stroke_tz = @@session.time_zone, time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
+    let q = format!("SELECT {} FROM {}.{}", cols.iter().map(|c| qb(c)).collect::<Vec<_>>().join(", "), qb(schema), qb(table));
     let mut n = 0u64;
     let mut last = Instant::now();
     let res: Result<(), String> = async {
@@ -2532,7 +2841,9 @@ async fn my_dump_table(
                 let cols = row.columns().iter().map(|c| qb(c.name())).collect::<Vec<_>>().join(", ");
                 // Unqualified: the dump's `USE` picks the database, so the
                 // script can be pointed at another one by editing one line.
-                batch = Some(InsertBatcher::new(format!("INSERT IGNORE INTO {} ({cols}) VALUES", qb(table)), "", INSERT_BATCH_BYTES));
+                // Plain INSERT: IGNORE turned every truncation, bad date and
+                // duplicate key into a warning nobody read.
+                batch = Some(InsertBatcher::new(format!("INSERT INTO {} ({cols}) VALUES", qb(table)), "", INSERT_BATCH_BYTES));
             }
             let b = batch.as_mut().expect("batch set above");
             n += 1;
@@ -2571,6 +2882,7 @@ async fn my_dump_table(
         conn.close_on_drop();
         return Err(e);
     }
+    if (&mut *conn).execute("SET time_zone = @stroke_tz").await.is_err() { conn.close_on_drop(); }
     chunk.put_str("\n");
     Ok((chunk, n))
 }
@@ -2698,8 +3010,12 @@ async fn export_d1(
     let sql_idx  = ddl_result.columns.iter().position(|c| c.name == "sql").unwrap_or(3);
 
     let in_filter = |t: &str| filter.map_or(true, |f| f.iter().any(|x| x == t));
+    fn cell(row: &[serde_json::Value], i: usize) -> &str { row.get(i).and_then(|v| v.as_str()).unwrap_or("") }
+    let shadows = sqlite_shadow_tables(ddl_result.rows.iter().map(|r| (cell(r, name_idx), cell(r, sql_idx))));
 
     let mut tables: Vec<String> = Vec::new();
+    let mut vtabs: HashMap<String, VtabRows> = HashMap::new();
+    let mut creates: Vec<String> = Vec::new();
     let mut after: Vec<String> = Vec::new();
     for row in &ddl_result.rows {
         let obj_type = row.get(type_idx).and_then(|v| v.as_str()).unwrap_or("");
@@ -2711,11 +3027,15 @@ async fn export_d1(
             "table" => {
                 // Skip Cloudflare D1 internal tables (e.g. _cf_KV): D1 rejects
                 // SELECT against them with SQLITE_AUTH.
-                if is_d1_internal_table(name) || !in_filter(name) { continue; }
+                if is_d1_internal_table(name) || shadows.contains(name) || !in_filter(name) { continue; }
+                if let Some((_, rows)) = sqlite_vtab(ddl_sql) { vtabs.insert(name.to_string(), rows); }
                 tables.push(name.to_string());
-                if opts.include_schema { out.push_str(&stmt); }
+                if opts.include_schema { creates.push(stmt); }
             }
-            "view" => if opts.include_views { after.push(stmt) },
+            "view" => if opts.include_views {
+                if opts.drop_existing { after.push(format!("DROP VIEW IF EXISTS {};\n", qi(name))); }
+                after.push(stmt)
+            },
             "trigger" => if opts.include_triggers && in_filter(tbl_name) { after.push(stmt) },
             _ => if opts.include_schema && in_filter(tbl_name) { after.push(stmt) },
         }
@@ -2724,7 +3044,8 @@ async fn export_d1(
     // Rows go out parents first: these engines enforce foreign keys on every
     // statement, so a dump in name order (movie_cast before movies) could not
     // be loaded back.
-    if opts.include_data && tables.len() > 1 {
+    let drop_first = opts.include_schema && opts.drop_existing;
+    if (opts.include_data || drop_first) && tables.len() > 1 {
         let mut deps = Vec::with_capacity(tables.len());
         for t in &tables {
             let sql = format!("SELECT DISTINCT \"table\" FROM pragma_foreign_key_list({})", ql(t));
@@ -2735,6 +3056,12 @@ async fn export_d1(
         }
         tables = fk_order(&tables, &deps);
     }
+    if drop_first {
+        // Children first: with foreign keys enforced, dropping a parent that
+        // still has rows pointing at it fails.
+        for t in tables.iter().rev() { out.push_str(&format!("DROP TABLE IF EXISTS {};\n", qi(t))); }
+    }
+    for c in &creates { out.push_str(c); }
 
     rep.plan(tables.iter().map(|t| PlanEntry { schema: None, name: t.clone(), est_rows: None }).collect());
 
@@ -2742,8 +3069,13 @@ async fn export_d1(
     for table in &tables {
         if is_cancelled() { break; }
         if !opts.include_data { rep.table(None, table, "done", 0, None); continue; }
+        let select = match vtabs.get(table) {
+            None | Some(VtabRows::Own { with_rowid: false }) => "*",
+            Some(VtabRows::Own { with_rowid: true }) => "rowid, *",
+            Some(other) => { rep.table(None, table, "done", 0, None); vtab_note(rep, out, table, *other); continue; }
+        };
         rep.table(None, table, "running", 0, None);
-        let data_result = match cfg.query(&format!("SELECT * FROM {}", qi(table))).await {
+        let data_result = match cfg.query(&format!("SELECT {select} FROM {}", qi(table))).await {
             Ok(r) => r,
             Err(e) => {
                 // A single unreadable/prohibited table shouldn't abort the whole backup.
@@ -2759,7 +3091,7 @@ async fn export_d1(
         if n > 0 {
             let col_list = data_result.columns.iter().map(|c| qi(&c.name)).collect::<Vec<_>>().join(", ");
             let mut batch = InsertBatcher::new(
-                format!("\nINSERT OR REPLACE INTO {} ({col_list}) VALUES", qi(table)), "", SQLITE_BATCH_BYTES,
+                format!("\nINSERT INTO {} ({col_list}) VALUES", qi(table)), "", SQLITE_BATCH_BYTES,
             );
             for row in &data_result.rows {
                 let buf = batch.row();
@@ -2774,6 +3106,16 @@ async fn export_d1(
         out.append(chunk)?;
         stats.rows += n;
         rep.table(None, table, "done", n as u64, None);
+    }
+    if opts.include_data && !is_cancelled() {
+        // No sqlite_sequence (no AUTOINCREMENT table) is an error here: none to keep.
+        let seqs: Vec<(String, i64)> = cfg.query("SELECT name, CAST(seq AS INTEGER) AS seq FROM sqlite_sequence ORDER BY name").await
+            .map(|r| r.rows.iter().filter_map(|row| Some((
+                row.first()?.as_str()?.to_string(),
+                row.get(1)?.as_i64()?,
+            ))).filter(|(n, _)| tables.contains(n)).collect())
+            .unwrap_or_default();
+        out.push_str(&sqlite_sequence_sql(&seqs));
     }
 
     out.push('\n');
@@ -3690,6 +4032,40 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_begin_atomic_function_body_together() {
+        let sql = "CREATE OR REPLACE FUNCTION public.add_atomic(a integer, b integer)\n RETURNS integer\n LANGUAGE sql\nBEGIN ATOMIC\n SELECT 1;\n SELECT (a + b);\nEND;\nSELECT 42;";
+        let v = split(sql);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].ends_with("SELECT (a + b);\nEND"), "{v:?}");
+        assert_eq!(v[1], "SELECT 42");
+        // CASE … END inside the body doesn't close it early.
+        let v = split("CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END; SELECT 3;");
+        assert_eq!(v.len(), 2, "{v:?}");
+        // A dollar-quoted body is left alone, whatever words it holds.
+        let v = split("CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$; SELECT 2;");
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    #[test]
+    fn e_strings_take_backslash_escapes() {
+        let v = split("INSERT INTO t VALUES (E'it\\'s; fine');\nSELECT 42;");
+        assert_eq!(v, vec!["INSERT INTO t VALUES (E'it\\'s; fine')".to_string(), "SELECT 42".into()]);
+        // A column ending in e before a plain string is not an E string.
+        let v = split("SELECT name='a\\'; SELECT 2;");
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    #[test]
+    fn keeps_a_multi_action_rule_together() {
+        let v = split("CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO log VALUES (1); INSERT INTO log VALUES (2));\nSELECT 1;");
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].ends_with("INSERT INTO log VALUES (2))"), "{v:?}");
+        // Any other statement still ends at its `;`, even with a stray paren.
+        let v = split("SELECT (1; SELECT 2;");
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    #[test]
     fn strips_line_comments() {
         let s = split("SELECT 1; -- a trailing note\nSELECT 2;");
         assert_eq!(s, vec!["SELECT 1".to_string(), "SELECT 2".to_string()]);
@@ -3874,6 +4250,20 @@ mod tests {
     }
 
     #[test]
+    fn strips_mysql_definers_but_not_sql_security() {
+        assert_eq!(
+            strip_definer("CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v_a` AS select 1"),
+            "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_a` AS select 1"
+        );
+        assert_eq!(
+            strip_definer("CREATE DEFINER=`app user`@`10.0.%` TRIGGER `t` BEFORE INSERT ON `x` FOR EACH ROW SET NEW.a = 'DEFINER=1'"),
+            "CREATE TRIGGER `t` BEFORE INSERT ON `x` FOR EACH ROW SET NEW.a = 'DEFINER=1'"
+        );
+        assert_eq!(strip_definer("CREATE DEFINER=root@localhost FUNCTION `f`() RETURNS int RETURN 1"), "CREATE FUNCTION `f`() RETURNS int RETURN 1");
+        assert_eq!(strip_definer("CREATE VIEW `v` AS select 1"), "CREATE VIEW `v` AS select 1");
+    }
+
+    #[test]
     fn batches_rows_into_multi_row_inserts() {
         let mut chunk = Chunk::new();
         let mut b = InsertBatcher::new("INSERT INTO t (a) VALUES".into(), "", 40);
@@ -3954,7 +4344,8 @@ mod tests {
         let (bytes, _) = out.finish().unwrap();
         let dump = String::from_utf8(bytes).unwrap();
         assert_eq!(stats.rows, 3300);
-        assert!(dump.matches("INSERT OR REPLACE").count() < 100, "rows should be batched");
+        assert!(dump.matches("INSERT INTO").count() < 100, "rows should be batched");
+        assert!(!dump.contains("OR REPLACE"), "rows must not overwrite existing ones");
 
         let dst = sqlite_pool(&dst_path).await;
         let res = import_sqlite(&rep, &dst, &dump).await.unwrap();
@@ -3975,6 +4366,92 @@ mod tests {
         assert_eq!(trig, 1);
         // FK enforcement is back on for the connection after the restore.
         assert!(sqlx::query("INSERT INTO a_child (id, parent_id) VALUES (99999, 424242)").execute(&dst).await.is_err());
+        // Restoring again over the restored copy replaces its tables cleanly.
+        sqlx::query("UPDATE z_parent SET name = 'changed' WHERE id = 7").execute(&dst).await.unwrap();
+        let res = import_sqlite(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "second restore errors: {:?}", res.errors);
+        let name: String = sqlx::query_scalar("SELECT name FROM z_parent WHERE id = 7").fetch_one(&dst).await.unwrap();
+        assert_eq!(name, "O'Brien; 7\né");
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM a_child").fetch_one(&dst).await.unwrap();
+        assert_eq!(n, 3000);
+
+        src.close().await;
+        dst.close().await;
+        let _ = std::fs::remove_file(src_path);
+        let _ = std::fs::remove_file(dst_path);
+    }
+
+    #[test]
+    fn sqlite_virtual_tables_are_classified() {
+        let v = |s: &str| sqlite_vtab(s);
+        assert_eq!(v("CREATE VIRTUAL TABLE docs USING fts5(title, body)"), Some(("fts5".into(), VtabRows::Own { with_rowid: true })));
+        assert_eq!(v("create virtual table \"d\" using FTS5 (b, content='notes', content_rowid='id')"), Some(("fts5".into(), VtabRows::External)));
+        assert_eq!(v("CREATE VIRTUAL TABLE d USING fts5(b, content='')"), Some(("fts5".into(), VtabRows::Contentless)));
+        assert_eq!(v("CREATE VIRTUAL TABLE d USING fts4(b, content=\"notes\")"), Some(("fts4".into(), VtabRows::External)));
+        // A column named content, or a comma inside a quoted option, is not the option.
+        assert_eq!(v("CREATE VIRTUAL TABLE d USING fts5(content, tokenize='unicode61 separators '',=''')"), Some(("fts5".into(), VtabRows::Own { with_rowid: true })));
+        assert_eq!(v("CREATE VIRTUAL TABLE r USING rtree(id, x0, x1)"), Some(("rtree".into(), VtabRows::Own { with_rowid: false })));
+        assert_eq!(v("CREATE TABLE docs_data (id INTEGER PRIMARY KEY, block BLOB)"), None);
+        let sh = sqlite_shadow_tables([("docs", "CREATE VIRTUAL TABLE docs USING fts5(b)"), ("docs_audit", "CREATE TABLE docs_audit (x)")].into_iter());
+        assert!(sh.contains("docs_idx") && sh.contains("docs_config") && !sh.contains("docs_audit"));
+        assert_eq!(sqlite_sequence_sql(&[]), "");
+        assert_eq!(sqlite_sequence_sql(&[("it's".into(), 3)]),
+            "\nDELETE FROM sqlite_sequence WHERE name IN ('it''s');\nINSERT INTO sqlite_sequence (name, seq) VALUES ('it''s', 3);\n");
+    }
+
+    #[tokio::test]
+    async fn sqlite_round_trip_keeps_virtual_tables_and_autoincrement() {
+        let src_path = scratch("vt-src.db");
+        let dst_path = scratch("vt-dst.db");
+        let src = sqlite_pool(&src_path).await;
+        sqlx::raw_sql(
+            "CREATE VIRTUAL TABLE docs USING fts5(title, body);
+             INSERT INTO docs (rowid, title, body) VALUES (10, 'hello', 'world'), (20, 'second', 'doc');
+             CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT);
+             INSERT INTO notes (body) VALUES ('alpha beta'), ('gamma'), ('delta');
+             DELETE FROM notes WHERE id = 3;
+             CREATE VIRTUAL TABLE notes_fts USING fts5(body, content='notes', content_rowid='id');
+             INSERT INTO notes_fts(notes_fts) VALUES('rebuild');
+             CREATE VIRTUAL TABLE blind USING fts5(body, content='');
+             INSERT INTO blind (rowid, body) VALUES (1, 'gone');
+             CREATE VIRTUAL TABLE old USING fts4(body);
+             INSERT INTO old (docid, body) VALUES (5, 'four score');
+             CREATE VIRTUAL TABLE boxes USING rtree(id, x0, x1, y0, y1);
+             INSERT INTO boxes VALUES (1, 0, 10, 0, 5), (2, -3.5, 2.25, 1, 1);",
+        ).execute(&src).await.unwrap();
+
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_sqlite(&rep, &src, None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        for shadow in ["docs_config", "docs_data", "docs_idx", "notes_fts_data", "old_segdir", "boxes_node"] {
+            assert!(!dump.contains(&format!("\"{shadow}\"")) && !dump.contains(&format!("'{shadow}'")), "{shadow} in dump:\n{dump}");
+        }
+        assert!(!dump.contains("INSERT INTO \"notes_fts\" ("), "{dump}");
+        assert!(dump.contains("INSERT INTO \"notes_fts\"(\"notes_fts\") VALUES('rebuild');"), "{dump}");
+
+        let dst = sqlite_pool(&dst_path).await;
+        for pass in 0..2 {
+            let res = import_sqlite(&rep, &dst, &dump).await.unwrap();
+            assert!(res.errors.is_empty(), "restore {pass} errors: {:?}\n{dump}", res.errors);
+        }
+        let hit: i64 = sqlx::query_scalar("SELECT rowid FROM docs WHERE docs MATCH 'world'").fetch_one(&dst).await.unwrap();
+        assert_eq!(hit, 10);
+        let hit: i64 = sqlx::query_scalar("SELECT rowid FROM notes_fts WHERE notes_fts MATCH 'beta'").fetch_one(&dst).await.unwrap();
+        assert_eq!(hit, 1);
+        let hit: i64 = sqlx::query_scalar("SELECT docid FROM old WHERE old MATCH 'score'").fetch_one(&dst).await.unwrap();
+        assert_eq!(hit, 5);
+        for check in ["INSERT INTO docs(docs) VALUES('integrity-check')", "INSERT INTO notes_fts(notes_fts) VALUES('integrity-check')"] {
+            sqlx::query(check).execute(&dst).await.unwrap();
+        }
+        let area: f64 = sqlx::query_scalar("SELECT sum((x1 - x0) * (y1 - y0)) FROM boxes").fetch_one(&dst).await.unwrap();
+        assert_eq!(area, 50.0);
+        let inside: i64 = sqlx::query_scalar("SELECT id FROM boxes WHERE x0 <= -1 AND x1 >= -1").fetch_one(&dst).await.unwrap();
+        assert_eq!(inside, 2);
+        // AUTOINCREMENT keeps its counter: id 3 was used and deleted.
+        sqlx::query("INSERT INTO notes (body) VALUES ('new')").execute(&dst).await.unwrap();
+        let id: i64 = sqlx::query_scalar("SELECT id FROM notes WHERE body = 'new'").fetch_one(&dst).await.unwrap();
+        assert_eq!(id, 4);
 
         src.close().await;
         dst.close().await;
@@ -3997,7 +4474,7 @@ mod tests {
         assert_eq!(res.row_count, 2);
         let on_disk = std::fs::read_to_string(&target).unwrap();
         assert_eq!(on_disk.len() as u64, res.bytes);
-        assert!(on_disk.contains("INSERT OR REPLACE INTO \"t\""));
+        assert!(on_disk.contains("INSERT INTO \"t\""));
         assert!(!partial_path(&target).exists());
         src.close().await;
         let _ = std::fs::remove_file(src_path);
@@ -4143,6 +4620,412 @@ mod tests {
         }
     }
 
+    /// Back up `setup` from a fresh database and restore it into another one.
+    /// Returns (source, restored copy, dump, restore errors). The databases
+    /// are dropped first, so a failed run leaves them behind for a look.
+    async fn pg_round_trip(tag: &str, setup: &str, opts: ExportOptions, filter: Option<&[String]>) -> Option<(sqlx::PgPool, sqlx::PgPool, String, Vec<String>)> {
+        let base = std::env::var("STROKE_TEST_PG_URL").ok()?;
+        let admin = sqlx::PgPool::connect(&format!("{base}/postgres")).await.unwrap();
+        let (src_db, dst_db) = (format!("stroke_bk_{tag}_src"), format!("stroke_bk_{tag}_dst"));
+        for db in [&src_db, &dst_db] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        admin.close().await;
+        let src = sqlx::postgres::PgPoolOptions::new().max_connections(6).connect(&format!("{base}/{src_db}")).await.unwrap();
+        sqlx::raw_sql(setup).execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_postgres(&rep, &src, None, filter, &opts, &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(!dump.contains("WARNING: could not export") && !dump.contains("-- ERROR"), "export problem:\n{dump}");
+        let dst = sqlx::postgres::PgPoolOptions::new().max_connections(6).connect(&format!("{base}/{dst_db}")).await.unwrap();
+        let res = import_postgres(&rep, &dst, &dump).await.unwrap();
+        Some((src, dst, dump, res.errors))
+    }
+
+    /// Rows of `sql` as text, for comparing a source with its restored copy.
+    async fn pg_rows(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
+        sqlx::query_scalar::<_, String>(&format!("SELECT t::text FROM ({sql}) t")).fetch_all(pool).await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+
+    /// Partitioned tables (range, list, hash, default and sub-partitions),
+    /// inheritance, UNLOGGED, collations, comments, storage parameters and
+    /// identity columns all come back as they were.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_tables_keep_their_definition() {
+        let setup = r#"
+            CREATE TABLE events (id int, at date NOT NULL, note text) PARTITION BY RANGE (at);
+            CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+            CREATE TABLE events_rest PARTITION OF events DEFAULT PARTITION BY LIST (note);
+            CREATE TABLE events_rest_a PARTITION OF events_rest FOR VALUES IN ('a');
+            CREATE TABLE events_rest_other PARTITION OF events_rest DEFAULT;
+            CREATE INDEX events_at ON events (at);
+            INSERT INTO events VALUES (1,'2026-05-01','hello'), (2,'2026-06-01','world'), (3,'2020-01-01','a'), (4,'2019-01-01','zz');
+            CREATE TABLE h (id int PRIMARY KEY) PARTITION BY HASH (id);
+            CREATE TABLE h0 PARTITION OF h FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+            CREATE TABLE h1 PARTITION OF h FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+            INSERT INTO h SELECT generate_series(1, 100);
+            CREATE TABLE parent_t (id int, name text);
+            CREATE TABLE child_t (extra int) INHERITS (parent_t);
+            INSERT INTO parent_t VALUES (1, 'p');
+            INSERT INTO child_t VALUES (2, 'c', 9);
+            CREATE UNLOGGED TABLE cache_t (k text PRIMARY KEY, email text COLLATE "C") WITH (fillfactor = 70);
+            INSERT INTO cache_t VALUES ('a', 'B'), ('b', 'a');
+            COMMENT ON TABLE cache_t IS 'it''s a cache';
+            COMMENT ON COLUMN cache_t.email IS 'who';
+            CREATE TABLE orders (id int GENERATED ALWAYS AS IDENTITY (START WITH 1000 INCREMENT BY 10) PRIMARY KEY, qty int);
+            INSERT INTO orders (qty) VALUES (1), (2);
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("tables", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT tableoid::regclass::text, * FROM events ORDER BY id",
+            "SELECT count(*), sum(id) FROM h0",
+            "SELECT tableoid::regclass::text, id, name FROM parent_t ORDER BY id",
+            "SELECT * FROM child_t",
+            "SELECT email FROM cache_t ORDER BY email",
+            "SELECT relname, relkind, relpersistence, reloptions, pg_get_partkeydef(oid), pg_get_expr(relpartbound, oid), obj_description(oid, 'pg_class') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') ORDER BY relname",
+            "SELECT inhrelid::regclass::text, inhparent::regclass::text FROM pg_inherits WHERE inhrelid::regclass::text NOT LIKE '%idx' AND inhrelid::regclass::text NOT LIKE '%pkey' ORDER BY 1",
+            "SELECT col_description('cache_t'::regclass, 2)",
+            "SELECT attrelid::regclass::text, attname, attidentity, attcollation::regcollation::text FROM pg_attribute WHERE attrelid IN ('orders'::regclass, 'cache_t'::regclass) AND attnum > 0 ORDER BY 1, attnum",
+            "SELECT seqstart, seqincrement FROM pg_sequence WHERE seqrelid = pg_get_serial_sequence('orders', 'id')::regclass",
+            "SELECT * FROM orders ORDER BY id",
+            "SELECT indexrelid::regclass::text FROM pg_index WHERE indrelid = 'events_2026'::regclass ORDER BY 1",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        // Still GENERATED ALWAYS: an explicit id is refused, the next one continues the sequence.
+        assert!(sqlx::query("INSERT INTO orders (id, qty) VALUES (5, 1)").execute(&dst).await.is_err());
+        let next: i32 = sqlx::query_scalar("INSERT INTO orders (qty) VALUES (3) RETURNING id").fetch_one(&dst).await.unwrap();
+        assert_eq!(next, 1020);
+
+        // A single partition picked: its parent comes along, the rows stay put.
+        let only: Vec<String> = vec!["events_2026".into()];
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_postgres(&rep, &src, None, Some(&only), &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(dump.contains("PARTITION BY RANGE (at)") && dump.contains("PARTITION OF \"public\".\"events\""), "{dump}");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Composites (nested), domains (over an enum, with CHECKs), ranges and
+    /// types in another schema are created before the tables that use them.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_types_restore_before_their_tables() {
+        let setup = r#"
+            CREATE EXTENSION IF NOT EXISTS citext;
+            CREATE SCHEMA other;
+            CREATE TYPE name_type AS (first_name varchar, last_name varchar);
+            CREATE TYPE street_type AS (street varchar, house_number varchar);
+            CREATE TYPE city_type AS (city varchar, postal_code varchar);
+            CREATE TYPE address_type AS (street street_type, city city_type, state varchar);
+            CREATE DOMAIN email_type AS text CHECK (VALUE ~ '@');
+            CREATE TYPE mood AS ENUM ('ok', 'sad');
+            CREATE DOMAIN good_mood AS mood NOT NULL DEFAULT 'ok' CHECK (VALUE <> 'sad');
+            CREATE TYPE other.tagged AS (tags email_type[], m good_mood, label citext);
+            CREATE TYPE other.floatrange AS RANGE (subtype = float8, subtype_diff = float8mi);
+            CREATE TABLE person (name name_type, address address_type, email email_type, telephone bigint, dateofbirth date,
+                                 t other.tagged, r other.floatrange, m good_mood);
+            INSERT INTO person VALUES (ROW('Prabesh','Dangi'), ROW(ROW('Mustergasse','42a'), ROW('Musterdorf','01234'), 'Saxony'),
+                                       'p@example.com', 123, '2000-01-01', ROW(ARRAY['a@b','c@d']::email_type[], 'ok', 'Hi'), '[1.5,2.5)', 'ok');
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("types", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        assert!(!dump.contains("CREATE TYPE \"public\".\"citext\""), "an extension's type was dumped");
+        for q in [
+            "SELECT * FROM person",
+            "SELECT n.nspname, t.typname, t.typtype, pg_get_expr(t.typdefaultbin, 0), t.typnotnull FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname IN ('public', 'other') AND t.typtype IN ('c','d','e','r') AND t.typname NOT LIKE '\\_%' AND t.typrelid = 0 OR t.typrelid IN (SELECT oid FROM pg_class WHERE relkind = 'c' AND relnamespace IN ('public'::regnamespace, 'other'::regnamespace)) ORDER BY 1, 2",
+            "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE contypid <> 0 ORDER BY 1",
+            "SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'person'::regclass AND attnum > 0 ORDER BY attnum",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        assert!(sqlx::query("INSERT INTO person (email) VALUES ('nope')").execute(&dst).await.is_err(), "domain CHECK lost");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Functions come before the tables whose defaults, generated columns and
+    /// indexes call them; those using a table or view row type wait for it;
+    /// aggregates come back and the views using them restore.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_functions_restore_before_their_users() {
+        let setup = r#"
+            SET check_function_bodies = false;
+            CREATE FUNCTION next_code() RETURNS text LANGUAGE sql AS $$ SELECT 'C-' || (SELECT count(*) FROM orders) $$;
+            CREATE FUNCTION twice(int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT $1 * 2 $$;
+            CREATE FUNCTION lower_trim(text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT lower(trim($1)) $$;
+            CREATE TABLE orders (id int PRIMARY KEY, code text DEFAULT next_code(), qty int,
+                                 dbl int GENERATED ALWAYS AS (twice(qty)) STORED, name text);
+            CREATE INDEX orders_name ON orders (lower_trim(name));
+            CREATE FUNCTION big_orders() RETURNS SETOF orders LANGUAGE sql AS $$ SELECT * FROM orders WHERE qty > 1 $$;
+            CREATE AGGREGATE textcat_all(text) (SFUNC = textcat, STYPE = text, INITCOND = '');
+            CREATE AGGREGATE sum_twice(int) (SFUNC = int4pl, STYPE = int, COMBINEFUNC = int4pl, PARALLEL = SAFE,
+                                             MSFUNC = int4pl, MINVFUNC = int4mi, MSTYPE = int);
+            CREATE VIEW all_codes AS SELECT textcat_all(code) AS codes, sum_twice(qty) AS s FROM orders;
+            CREATE FUNCTION codes_of() RETURNS SETOF all_codes LANGUAGE sql AS $$ SELECT * FROM all_codes $$;
+            INSERT INTO orders (id, qty, name) VALUES (1, 1, ' A '), (2, 3, 'b');
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("funcs", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT * FROM orders ORDER BY id",
+            "SELECT * FROM all_codes",
+            "SELECT * FROM big_orders()",
+            "SELECT * FROM codes_of()",
+            "SELECT indexdef FROM pg_indexes WHERE tablename = 'orders' ORDER BY 1",
+            "SELECT p.proname, a.aggtransfn::regproc::text, a.aggcombinefn::regproc::text, a.aggmtransfn::regproc::text, a.aggminvtransfn::regproc::text, a.agginitval, p.proparallel FROM pg_aggregate a JOIN pg_proc p ON p.oid = a.aggfnoid WHERE p.pronamespace = 'public'::regnamespace ORDER BY 1",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        let code: String = sqlx::query_scalar("INSERT INTO orders (id, qty) VALUES (3, 1) RETURNING code").fetch_one(&dst).await.unwrap();
+        assert_eq!(code, "C-2");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// CHECK, UNIQUE and exclusion constraints survive and are enforced.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_constraints_survive() {
+        let setup = r#"
+            CREATE EXTENSION IF NOT EXISTS btree_gist;
+            CREATE TABLE orders (id int PRIMARY KEY, qty int CHECK (qty > 0), sku text CONSTRAINT sku_u UNIQUE,
+                                 CONSTRAINT qty_small CHECK (qty < 1000), CONSTRAINT later CHECK (id > 0) NOT VALID);
+            CREATE TABLE rooms (id int PRIMARY KEY, room int, during tsrange,
+                                EXCLUDE USING gist (room WITH =, during WITH &&));
+            CREATE TABLE lines (id int PRIMARY KEY, sku text REFERENCES orders (sku));
+            CREATE TABLE parent_t (id int CHECK (id > 0));
+            CREATE TABLE child_t () INHERITS (parent_t);
+            CREATE TABLE ev (id int, at date, CONSTRAINT ev_u UNIQUE (id, at), CHECK (id > 0)) PARTITION BY RANGE (at);
+            CREATE TABLE ev_1 PARTITION OF ev FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+            INSERT INTO orders VALUES (1, 5, 'a'), (2, 6, 'b');
+            INSERT INTO rooms VALUES (1, 1, '[2026-01-01 10:00, 2026-01-01 11:00)');
+            INSERT INTO lines VALUES (1, 'a');
+            INSERT INTO ev VALUES (1, '2026-02-01');
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("cons", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        let q = "SELECT conrelid::regclass::text, conname, contype, convalidated, conislocal, coninhcount, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{dump}");
+        let q = "SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1, 2";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{dump}");
+        assert!(sqlx::query("INSERT INTO orders VALUES (3, -5, 'c')").execute(&dst).await.is_err(), "CHECK lost");
+        assert!(sqlx::query("INSERT INTO rooms VALUES (2, 1, '[2026-01-01 10:30, 2026-01-01 12:00)')").execute(&dst).await.is_err(), "EXCLUDE lost");
+        assert!(sqlx::query("INSERT INTO child_t VALUES (-1)").execute(&dst).await.is_err(), "inherited CHECK lost");
+        sqlx::query("INSERT INTO orders VALUES (3, 1, 'c') ON CONFLICT ON CONSTRAINT sku_u DO NOTHING").execute(&dst).await.unwrap();
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Views on views (created in reverse name order) and materialized views
+    /// with their indexes restore, populated.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_views_restore_in_dependency_order() {
+        let setup = r#"
+            CREATE SCHEMA analytics;
+            CREATE TABLE orders (id int PRIMARY KEY, qty int);
+            INSERT INTO orders SELECT g, g % 5 FROM generate_series(1, 50) g;
+            CREATE VIEW c_view AS SELECT * FROM orders WHERE qty > 1;
+            CREATE VIEW b_view AS SELECT * FROM c_view WHERE qty > 2;
+            CREATE VIEW a_view WITH (security_barrier) AS SELECT count(*) AS n FROM b_view;
+            CREATE MATERIALIZED VIEW order_totals AS SELECT qty, count(*) AS n FROM b_view GROUP BY qty;
+            CREATE UNIQUE INDEX order_totals_qty ON order_totals (qty);
+            CREATE VIEW analytics.a_on_totals AS SELECT sum(n) AS total FROM order_totals;
+            CREATE MATERIALIZED VIEW analytics.empty_mv AS SELECT 1 AS x WITH NO DATA;
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("views", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT * FROM a_view",
+            "SELECT * FROM order_totals ORDER BY qty",
+            "SELECT * FROM analytics.a_on_totals",
+            "SELECT relname, relkind, relispopulated, reloptions FROM pg_class WHERE relkind IN ('v', 'm') AND relnamespace IN ('public'::regnamespace, 'analytics'::regnamespace) ORDER BY 1",
+            "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'order_totals'",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        sqlx::query("REFRESH MATERIALIZED VIEW CONCURRENTLY order_totals").execute(&dst).await.unwrap();
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// RLS stays on (and forced) with its policies; a policy for a role the
+    /// target lacks is skipped with a warning instead of failing the restore.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_row_level_security_survives() {
+        let setup = r#"
+            DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stroke_bk_tenant') THEN CREATE ROLE stroke_bk_tenant; END IF;
+                       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stroke_bk_reader') THEN CREATE ROLE stroke_bk_reader; END IF; END $$;
+            CREATE TABLE orders (id int PRIMARY KEY, email text, qty int);
+            INSERT INTO orders VALUES (1, 'a', 1), (2, 'b', 2);
+            ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE orders FORCE ROW LEVEL SECURITY;
+            CREATE POLICY own_rows ON orders USING (email = current_user);
+            CREATE POLICY no_big ON orders AS RESTRICTIVE FOR INSERT TO stroke_bk_tenant, stroke_bk_reader WITH CHECK (qty < 100);
+            CREATE TABLE open_t (id int);
+            ALTER TABLE open_t ENABLE ROW LEVEL SECURITY;
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("rlsdef", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY 1",
+            "SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies ORDER BY 1, 2",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        // The rows went in before RLS was switched on (a superuser sees them all).
+        assert_eq!(pg_rows(&dst, "SELECT * FROM orders ORDER BY id").await, pg_rows(&src, "SELECT * FROM orders ORDER BY id").await);
+
+        // A missing role: the policy is skipped, the restore still succeeds.
+        let dump2 = dump.replace("stroke_bk_tenant", "stroke_bk_no_such_role");
+        let base = std::env::var("STROKE_TEST_PG_URL").unwrap();
+        let admin = sqlx::PgPool::connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rlsdef_dst2 WITH (FORCE)").execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE stroke_bk_rlsdef_dst2").execute(&admin).await.unwrap();
+        let dst2 = sqlx::PgPool::connect(&format!("{base}/stroke_bk_rlsdef_dst2")).await.unwrap();
+        let res = import_postgres(&Reporter::silent(), &dst2, &dump2).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let pols: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_policies").fetch_one(&dst2).await.unwrap();
+        assert_eq!(pols, 1);
+        dst2.close().await;
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rlsdef_dst2 WITH (FORCE)").execute(&admin).await.ok();
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Backing up one table leaves out foreign keys to tables not in the file
+    /// (with a warning) and the sequences of other tables, and serial
+    /// sequences stay OWNED BY their column.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_table_filter_and_serial_sequences() {
+        let setup = r#"
+            CREATE SEQUENCE shared_seq START 500;
+            CREATE SEQUENCE unused_seq;
+            CREATE TABLE customers (id serial PRIMARY KEY, name text);
+            CREATE TABLE invoices (id serial PRIMARY KEY, customer_id int REFERENCES customers(id), n int DEFAULT nextval('shared_seq'));
+            INSERT INTO customers (name) VALUES ('a'), ('b');
+            INSERT INTO invoices (customer_id) VALUES (1), (2), (2);
+        "#;
+        let only: Vec<String> = vec!["invoices".into()];
+        let Some((src, dst, dump, errors)) = pg_round_trip("filter", setup, ExportOptions::default(), Some(&only)).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        assert!(dump.contains("foreign key invoices_customer_id_fkey references public.customers, which isn't in this backup"), "{dump}");
+        assert!(!dump.contains("customers_id_seq") && !dump.contains("unused_seq"), "other tables' sequences were written:\n{dump}");
+        let q = "SELECT * FROM invoices ORDER BY id";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await);
+        let seq: Option<String> = sqlx::query_scalar("SELECT pg_get_serial_sequence('invoices', 'id')").fetch_one(&dst).await.unwrap();
+        assert_eq!(seq.as_deref(), Some("public.invoices_id_seq"));
+        let next: i32 = sqlx::query_scalar("INSERT INTO invoices DEFAULT VALUES RETURNING id").fetch_one(&dst).await.unwrap();
+        assert_eq!(next, 4);
+        sqlx::query("DROP TABLE invoices").execute(&dst).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class WHERE relname = 'invoices_id_seq'").fetch_one(&dst).await.unwrap();
+        assert_eq!(left, 0, "the serial sequence outlived its table");
+
+        // Whole database: every sequence, still owned.
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_postgres(&rep, &src, None, None, &ExportOptions::default(), &mut out).await.unwrap();
+        let full = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(full.contains("unused_seq") && full.contains("ALTER SEQUENCE \"public\".\"customers_id_seq\" OWNED BY \"public\".\"customers\".\"id\""), "{full}");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// A SQL-standard (BEGIN ATOMIC) function survives backup and restore, and
+    /// a hand-written script with an E'' string and a multi-action rule
+    /// restores statement by statement.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_restore_splits_bodies_and_strings_right() {
+        let setup = r#"
+            CREATE TABLE t (v text);
+            CREATE FUNCTION add_atomic(a int, b int) RETURNS int LANGUAGE sql
+            BEGIN ATOMIC SELECT 1; SELECT CASE WHEN a > 0 THEN a + b ELSE b END; END;
+            CREATE VIEW sums AS SELECT add_atomic(1, 2) AS s;
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("split", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        let q = "SELECT * FROM sums";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await);
+
+        let script = "CREATE TABLE log (n int);\n\
+                      CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO log VALUES (1); INSERT INTO log VALUES (2));\n\
+                      INSERT INTO t VALUES (E'it\\'s; fine');\n\
+                      SELECT 42;";
+        let res = import_postgres(&Reporter::silent(), &dst, script).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let v: String = sqlx::query_scalar("SELECT v FROM t").fetch_one(&dst).await.unwrap();
+        assert_eq!(v, "it's; fine");
+        // The restore loads with session_replication_role = replica, so the
+        // rule fires only for inserts made afterwards.
+        sqlx::query("INSERT INTO t VALUES ('x')").execute(&dst).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM log").fetch_one(&dst).await.unwrap();
+        assert_eq!(n, 2);
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// A role that row level security filters used to get a silently partial
+    /// table. It now fails that table loudly; the owner still gets every row.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_rls_never_writes_a_partial_table() {
+        let Ok(base) = std::env::var("STROKE_TEST_PG_URL") else { return };
+        let admin = sqlx::PgPool::connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rls WITH (FORCE)").execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE stroke_bk_rls").execute(&admin).await.unwrap();
+        sqlx::raw_sql(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stroke_bk_reader') THEN \
+             CREATE ROLE stroke_bk_reader LOGIN PASSWORD 'reader'; END IF; END $$;",
+        ).execute(&admin).await.unwrap();
+        let owner = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_rls")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE orders (id int PRIMARY KEY, email text);
+             INSERT INTO orders VALUES (1, 'a@x.io'), (2, 'b@x.io');
+             CREATE TABLE open_t (id int);
+             INSERT INTO open_t VALUES (1);
+             ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY own_rows ON orders USING (email = current_user);
+             GRANT USAGE ON SCHEMA public TO stroke_bk_reader;
+             GRANT SELECT ON ALL TABLES IN SCHEMA public TO stroke_bk_reader;",
+        ).execute(&owner).await.unwrap();
+
+        let reader_url = format!("{base}/stroke_bk_rls").replacen("://", "://stroke_bk_reader:reader@", 1);
+        let reader_url = match reader_url.split_once('@') {
+            // Drop any user already in the base URL.
+            Some((head, rest)) if rest.contains('@') => format!("{head}@{}", rest.rsplit_once('@').unwrap().1),
+            _ => reader_url,
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&reader_url).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        let stats = export_postgres(&rep, &reader, Some("public"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert_eq!(stats.failed, 1, "{dump}");
+        assert!(dump.contains("-- ERROR exporting public.orders") && dump.contains("BYPASSRLS"), "{dump}");
+        assert!(!dump.contains("COPY \"public\".\"orders\""), "a partial copy was written:\n{dump}");
+        assert_eq!(stats.rows, 1);
+
+        let mut out = Out::memory();
+        let stats = export_postgres(&rep, &owner, Some("public"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        assert_eq!((stats.failed, stats.rows), (0, 3));
+
+        reader.close().await;
+        owner.close().await;
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rls WITH (FORCE)").execute(&admin).await.ok();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn live_mysql_dump_restores_with_its_foreign_keys() {
@@ -4193,13 +5076,217 @@ mod tests {
         }
     }
 
+    /// Restoring over an older, narrower table used to keep that table and push
+    /// every row through INSERT IGNORE: strings cut, dates zeroed, numbers
+    /// clamped, duplicates dropped, and the restore still reported success.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_restore_never_truncates_rows() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        for db in ["stroke_bk_trunc_src", "stroke_bk_trunc_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        let src = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_trunc_src")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE t (id INT PRIMARY KEY, code VARCHAR(10), d DATE, n INT);
+             INSERT INTO t VALUES (0, 'ABCDEF', '2026-02-27', 999), (1, 'dup', '2026-01-01', 1);",
+        ).execute(&src).await.unwrap();
+        let dst = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_trunc_dst")).await.unwrap();
+        let narrow = "DROP TABLE IF EXISTS t; CREATE TABLE t (id INT PRIMARY KEY, code VARCHAR(3), d DATE, n TINYINT); INSERT INTO t VALUES (1, 'old', NULL, 1);";
+
+        let rep = Reporter::silent();
+        let dump_with = |opts: ExportOptions| {
+            let (rep, src) = (&rep, &src);
+            async move {
+                let mut out = Out::memory();
+                export_mysql(rep, src, Some("stroke_bk_trunc_src"), None, &opts, &mut out).await.unwrap();
+                String::from_utf8(out.finish().unwrap().0).unwrap()
+                    .replace("USE `stroke_bk_trunc_src`;", "USE `stroke_bk_trunc_dst`;")
+            }
+        };
+
+        // Default: the stale table is replaced, every row comes back as it was.
+        let dump = dump_with(ExportOptions::default()).await;
+        assert!(!dump.contains("INSERT IGNORE"), "{dump}");
+        sqlx::raw_sql(narrow).execute(&dst).await.unwrap();
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "restore errors: {:?}", res.errors);
+        let rows: Vec<(i32, String, String, i32)> = sqlx::query_as(
+            "SELECT id, code, CAST(d AS CHAR), n FROM t ORDER BY id",
+        ).fetch_all(&dst).await.unwrap();
+        assert_eq!(rows, vec![(0, "ABCDEF".into(), "2026-02-27".into(), 999), (1, "dup".into(), "2026-01-01".into(), 1)]);
+
+        // Keeping existing tables: the rows that don't fit fail loudly.
+        let dump = dump_with(ExportOptions { drop_existing: false, ..ExportOptions::default() }).await;
+        assert!(!dump.contains("DROP TABLE"), "{dump}");
+        sqlx::raw_sql(narrow).execute(&dst).await.unwrap();
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(!res.errors.is_empty(), "a truncating restore reported success");
+        let old: String = sqlx::query_scalar("SELECT code FROM t WHERE id = 1").fetch_one(&dst).await.unwrap();
+        assert_eq!(old, "old", "an existing row was overwritten");
+        let cut: i64 = sqlx::query_scalar("SELECT count(*) FROM t WHERE code = 'ABC'").fetch_one(&dst).await.unwrap();
+        assert_eq!(cut, 0, "a value was truncated");
+
+        src.close().await;
+        dst.close().await;
+        for db in ["stroke_bk_trunc_src", "stroke_bk_trunc_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
+        }
+    }
+
+    /// Generated columns stay out of the INSERTs (MySQL 8 rejects a value for
+    /// them, losing the whole batch) and INVISIBLE columns stay in.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_generated_and_invisible_columns_restore() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        for db in ["stroke_bk_gen_src", "stroke_bk_gen_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        let src = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_gen_src")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE g (id int PRIMARY KEY, price int, qty int,
+                             total int GENERATED ALWAYS AS (price*qty) STORED,
+                             half int AS (price DIV 2) VIRTUAL,
+                             secret int INVISIBLE);
+             INSERT INTO g (id, price, qty, secret) VALUES (1, 10, 3, 42), (2, 7, 1, 43);",
+        ).execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_mysql(&rep, &src, Some("stroke_bk_gen_src"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap()
+            .replace("USE `stroke_bk_gen_src`;", "USE `stroke_bk_gen_dst`;");
+        let dst = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_gen_dst")).await.unwrap();
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "restore errors: {:?}\n{dump}", res.errors);
+        let q = "SELECT CONCAT_WS('|', id, price, qty, total, half, secret) FROM g ORDER BY id";
+        let got: Vec<String> = sqlx::query_scalar(q).fetch_all(&dst).await.unwrap();
+        let want: Vec<String> = sqlx::query_scalar(q).fetch_all(&src).await.unwrap();
+        assert_eq!(got, want);
+        assert_eq!(got[0], "1|10|3|30|5|42");
+        src.close().await;
+        dst.close().await;
+        for db in ["stroke_bk_gen_src", "stroke_bk_gen_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
+        }
+    }
+
+    /// TIMESTAMPs keep their instant when the backup and the restore run in
+    /// different session time zones; the pool's own zone is left as it was.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_timestamps_keep_their_instant() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        for db in ["stroke_bk_tz_src", "stroke_bk_tz_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        let zoned = |db: &'static str, tz: &'static str| {
+            let url = format!("{base}/{db}");
+            async move {
+                sqlx::mysql::MySqlPoolOptions::new().max_connections(2)
+                    .after_connect(move |c, _| Box::pin(async move { sqlx::query(&format!("SET time_zone = '{tz}'")).execute(c).await?; Ok(()) }))
+                    .connect(&url).await.unwrap()
+            }
+        };
+        let src = zoned("stroke_bk_tz_src", "+05:30").await;
+        sqlx::raw_sql("CREATE TABLE t (id int PRIMARY KEY, at TIMESTAMP NULL DEFAULT '2026-01-01 00:00:00', d DATETIME);
+                       INSERT INTO t (id, at, d) VALUES (1, '2026-06-01 17:30:00', '2026-06-01 12:00:00');")
+            .execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_mysql(&rep, &src, Some("stroke_bk_tz_src"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap().replace("USE `stroke_bk_tz_src`;", "USE `stroke_bk_tz_dst`;");
+        let dst = zoned("stroke_bk_tz_dst", "-08:00").await;
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let q = "SELECT CAST(CONCAT_WS('|', UNIX_TIMESTAMP(at), d) AS CHAR) FROM t";
+        let got: String = sqlx::query_scalar(q).fetch_one(&dst).await.unwrap();
+        let want: String = sqlx::query_scalar(q).fetch_one(&src).await.unwrap();
+        assert_eq!(got, want, "{dump}");
+        assert_eq!(want, "1780315200|2026-06-01 12:00:00");
+        let tz: String = sqlx::query_scalar("SELECT @@session.time_zone").fetch_one(&src).await.unwrap();
+        assert_eq!(tz, "+05:30", "the backup left its zone on a pooled connection");
+        src.close().await;
+        dst.close().await;
+        for db in ["stroke_bk_tz_src", "stroke_bk_tz_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
+        }
+    }
+
+    /// A backup with CREATE DATABASE restores onto a server without that
+    /// database; views on views come back in order, and views, a function
+    /// and a trigger restore as a user without SUPER (definers stripped).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_restores_onto_a_fresh_server_as_a_plain_user() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_fresh").execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE stroke_bk_fresh CHARACTER SET latin1 COLLATE latin1_swedish_ci").execute(&admin).await.unwrap();
+        let src = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_fresh")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE t (id int PRIMARY KEY, n int);
+             INSERT INTO t VALUES (1, 5), (2, 7);
+             CREATE VIEW v_b AS SELECT * FROM t WHERE n > 1;
+             CREATE VIEW v_a AS SELECT count(*) AS c FROM v_b;
+             CREATE TABLE log (id int);
+             CREATE FUNCTION twice(x int) RETURNS int DETERMINISTIC RETURN x * 2;
+             CREATE TRIGGER t_log AFTER INSERT ON t FOR EACH ROW INSERT INTO log VALUES (NEW.id);",
+        ).execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        let opts = ExportOptions { create_database: Some(true), ..ExportOptions::default() };
+        export_mysql(&rep, &src, Some("stroke_bk_fresh"), None, &opts, &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(dump.contains("CREATE DATABASE IF NOT EXISTS `stroke_bk_fresh` DEFAULT CHARACTER SET latin1 COLLATE latin1_swedish_ci;"), "{dump}");
+        assert!(!dump.contains("DEFINER=`"), "{dump}");
+        assert!(dump.find("VIEW `v_b`").zip(dump.find("VIEW `v_a`")).is_some_and(|(b, a)| b < a), "{dump}");
+        src.close().await;
+        sqlx::query("DROP DATABASE stroke_bk_fresh").execute(&admin).await.unwrap();
+
+        // A plain user: every right on that database, no SUPER / SET_USER_ID.
+        sqlx::raw_sql(
+            "DROP USER IF EXISTS 'stroke_bk_app'@'%'; DROP USER IF EXISTS 'stroke_bk_app'@'localhost';
+             CREATE USER 'stroke_bk_app'@'%' IDENTIFIED BY 'app'; CREATE USER 'stroke_bk_app'@'localhost' IDENTIFIED BY 'app';
+             GRANT ALL ON stroke_bk_fresh.* TO 'stroke_bk_app'@'%'; GRANT ALL ON stroke_bk_fresh.* TO 'stroke_bk_app'@'localhost';",
+        ).execute(&admin).await.unwrap();
+        // With binary logging on, only SUPER may create routines and triggers
+        // unless the server trusts function creators; that is server policy,
+        // not something a dump can change (mysqldump output fails the same way).
+        let trust: i64 = sqlx::query_scalar("SELECT @@global.log_bin_trust_function_creators").fetch_one(&admin).await.unwrap();
+        sqlx::query("SET GLOBAL log_bin_trust_function_creators = 1").execute(&admin).await.unwrap();
+        let host = base.split_once('@').map(|(_, h)| h.to_string()).unwrap_or_default();
+        let app = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&format!("mysql://stroke_bk_app:app@{host}")).await.unwrap();
+        let res = import_mysql(&rep, &app, &dump).await.unwrap();
+        sqlx::query(&format!("SET GLOBAL log_bin_trust_function_creators = {trust}")).execute(&admin).await.unwrap();
+        assert!(res.errors.is_empty(), "restore errors: {:?}\n{dump}", res.errors);
+        let c: i64 = sqlx::query_scalar("SELECT c FROM stroke_bk_fresh.v_a").fetch_one(&app).await.unwrap();
+        assert_eq!(c, 2);
+        let two: i64 = sqlx::query_scalar("SELECT stroke_bk_fresh.twice(21)").fetch_one(&app).await.unwrap();
+        assert_eq!(two, 42);
+        sqlx::query("INSERT INTO stroke_bk_fresh.t VALUES (3, 1)").execute(&app).await.unwrap();
+        let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM stroke_bk_fresh.log").fetch_one(&app).await.unwrap();
+        assert_eq!(logged, 1);
+        app.close().await;
+        sqlx::raw_sql("DROP DATABASE IF EXISTS stroke_bk_fresh; DROP USER IF EXISTS 'stroke_bk_app'@'%'; DROP USER IF EXISTS 'stroke_bk_app'@'localhost';")
+            .execute(&admin).await.ok();
+    }
+
     /// The app's MySQL pool runs with ANSI_QUOTES (connection.rs), which made
     /// SHOW CREATE write double quotes into the dump, and the mysql client then
     /// rejected CREATE TABLE "t". The dump's DDL must use backticks regardless.
     #[tokio::test(flavor = "multi_thread")]
     async fn live_mysql_dump_ddl_uses_backticks_under_ansi_quotes() {
         let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
-        let base = base.trim_end_matches('/').rsplit_once('/').map(|(b, _)| b.to_string()).unwrap_or(base);
+        // The other live tests take a server URL; this one also accepts a database URL.
+        let trimmed = base.trim_end_matches('/');
+        let base = if trimmed.matches('/').count() > 2 { trimmed.rsplit_once('/').map(|(b, _)| b.to_string()).unwrap_or(base) } else { trimmed.to_string() };
         let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(1).connect(&base).await.unwrap();
         sqlx::query("DROP DATABASE IF EXISTS stroke_bk_ansi").execute(&admin).await.unwrap();
         sqlx::query("CREATE DATABASE stroke_bk_ansi").execute(&admin).await.unwrap();
@@ -4215,7 +5302,7 @@ mod tests {
         let mut out = Out::memory();
         export_mysql(&Reporter::silent(), &pool, Some("stroke_bk_ansi"), None, &ExportOptions::default(), &mut out).await.unwrap();
         let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
-        assert!(dump.contains("CREATE TABLE IF NOT EXISTS `t_ansi`"), "{dump}");
+        assert!(dump.contains("CREATE TABLE `t_ansi`"), "{dump}");
         assert!(!dump.contains("\"t_ansi\"") && !dump.contains("\"note\""), "double quotes in the dump:\n{dump}");
         // The pool itself kept ANSI_QUOTES: the changed mode stayed on the detached connection.
         let mode: String = sqlx::query_scalar("SELECT @@SESSION.sql_mode").fetch_one(&pool).await.unwrap();

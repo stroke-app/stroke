@@ -1,3 +1,5 @@
+import { RowRanges } from './row-selection.js'
+
 /**
  * @param {number} index
  * @param {number[]} removedAscending sorted ascending
@@ -12,10 +14,11 @@ export function remapRowIndex(index, removedAscending) {
 }
 
 /**
- * @param {Set<number>} indices
+ * @param {import('./row-selection.js').RowSelection} indices
  * @param {number[]} removedAscending sorted ascending
  */
 export function remapRowIndexSet(indices, removedAscending) {
+  if (indices instanceof RowRanges) return indices.afterDeletion(removedAscending)
   const removedSet = new Set(removedAscending)
   const next = new Set()
   for (const i of indices) {

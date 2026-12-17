@@ -126,3 +126,23 @@ describe('lintSql missing semicolon fix', () => {
     expect(splitSqlStatements(fixed)).toHaveLength(2)
   })
 })
+
+describe('splitSqlStatements: parentheses', () => {
+  it('keeps a multi-action CREATE RULE together', () => {
+    const sql = 'CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO log VALUES (1); INSERT INTO log VALUES (2));\nSELECT 1;'
+    const parts = splitSqlStatements(sql).map((s) => s.text)
+    expect(parts).toEqual([
+      'CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO log VALUES (1); INSERT INTO log VALUES (2));',
+      'SELECT 1;',
+    ])
+  })
+
+  it('still ends any other statement at its semicolon', () => {
+    expect(splitSqlStatements('SELECT (1; SELECT 2;').length).toBe(2)
+  })
+
+  it("keeps an E'' string with an escaped quote together", () => {
+    const parts = splitSqlStatements("INSERT INTO t VALUES (E'it\\'s; fine');\nSELECT 42;").map((s) => s.text)
+    expect(parts).toEqual(["INSERT INTO t VALUES (E'it\\'s; fine');", 'SELECT 42;'])
+  })
+})

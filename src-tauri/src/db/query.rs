@@ -232,7 +232,7 @@ pub async fn prefetch_primary_keys(pool: &sqlx::PgPool, schema: &str, tables: &[
 /// the engine's order and caches the key for the next page.
 /// Offsets from here on take the primary-key skip (see get_table_rows): below
 /// it OFFSET is cheap enough that the subquery is not worth it.
-const DEEP_OFFSET_SKIP: i64 = 20_000;
+const DEEP_OFFSET_SKIP: i64 = 2_000;
 
 /// The cached primary key for a table, without waiting on the catalog.
 fn cached_primary_key(pool: &sqlx::PgPool, schema: &str, table: &str) -> Option<Vec<String>> {
@@ -414,265 +414,94 @@ pub(crate) fn pg_type_label(type_name: &str) -> String {
     type_name.to_lowercase()
 }
 
-/// Render a Postgres interval the way Postgres does: "1 year 2 mons 3 days 04:05:06".
-/// Units are kept separate rather than normalised into seconds because months and
-/// days are not fixed-length - collapsing them would change the value's meaning.
-fn format_pg_interval(iv: &sqlx::postgres::types::PgInterval) -> String {
-    let mut parts: Vec<String> = Vec::new();
-
-    let years = iv.months / 12;
-    let months = iv.months % 12;
-    if years != 0 {
-        parts.push(format!("{years} year{}", if years.abs() == 1 { "" } else { "s" }));
-    }
-    if months != 0 {
-        parts.push(format!("{months} mon{}", if months.abs() == 1 { "" } else { "s" }));
-    }
-    if iv.days != 0 {
-        parts.push(format!("{} day{}", iv.days, if iv.days.abs() == 1 { "" } else { "s" }));
-    }
-
-    let micros = iv.microseconds;
-    if micros != 0 || parts.is_empty() {
-        let neg = micros < 0;
-        let abs = micros.unsigned_abs();
-        let total_secs = abs / 1_000_000;
-        let frac = abs % 1_000_000;
-        let (h, m, sec) = (total_secs / 3600, (total_secs % 3600) / 60, total_secs % 60);
-        let mut t = format!("{}{:02}:{:02}:{:02}", if neg { "-" } else { "" }, h, m, sec);
-        if frac != 0 {
-            // Trim trailing zeros so "1.500000" reads as "1.5", matching Postgres.
-            t.push_str(format!(".{frac:06}").trim_end_matches('0'));
-        }
-        parts.push(t);
-    }
-
-    parts.join(" ")
-}
-
+/// One Postgres cell as JSON.
+///
+/// Decodes the binary wire value directly (`pg_wire`), by type OID and the
+/// kind sqlx resolved for user types, instead of a cascade of `try_get`s:
+/// - no chrono arithmetic, so `infinity` dates can't panic the app (#463);
+/// - composites, ranges, inet, tsvector, hstore, geometry, money, timetz ...
+///   come out in their psql text form rather than as raw bytes (#458/#464/#465);
+/// - NaN/Infinity stay values instead of turning into NULL (#466);
+/// - `real` drops float32 widening noise (#488);
+/// - integers beyond 2^53 ship as strings so the webview can't round them (#486);
+/// - and no per-cell error allocation from failed type probes.
+///
+/// Anything it can't decode becomes a hex preview, never a string of control
+/// characters.
 pub(crate) fn cell_to_json(row: &sqlx::postgres::PgRow, idx: usize) -> Value {
-    let col = row.column(idx);
-    let type_name = col.type_info().name();
+    use super::pg_wire;
+    use super::sql_util::{cap_json_value, oversize_cell, CELL_VALUE_CAP};
+    use sqlx::postgres::PgValueFormat;
 
-    macro_rules! try_get {
-        ($t:ty) => {
-            if let Ok(v) = row.try_get::<Option<$t>, _>(idx) {
-                return match v {
-                    Some(x) => json!(x),
-                    None => Value::Null,
-                };
-            }
-        };
+    let Ok(raw) = row.try_get_raw(idx) else {
+        return Value::Null;
+    };
+    if raw.is_null() {
+        return Value::Null;
+    }
+    let info = row.column(idx).type_info();
+    let type_name = info.name();
+    let Ok(bytes) = raw.as_bytes() else {
+        return Value::Null;
+    };
+
+    // Simple-query results arrive as text: that is already Postgres's own
+    // rendering of the value.
+    if raw.format() == PgValueFormat::Text {
+        if bytes.len() > CELL_VALUE_CAP {
+            return oversize_cell(&type_name.to_lowercase(), bytes.len(), bytes);
+        }
+        return Value::String(String::from_utf8_lossy(bytes).into_owned());
     }
 
-    macro_rules! try_get_string {
-        ($t:ty) => {
-            if let Ok(v) = row.try_get::<Option<$t>, _>(idx) {
-                return match v {
-                    Some(x) => json!(x.to_string()),
-                    None => Value::Null,
-                };
-            }
-        };
-    }
-
-    // Fast path: route the common built-in types by name so a cell doesn't pay
-    // for a cascade of failed try_get attempts - every mismatch makes sqlx
-    // allocate a formatted "mismatched types" error, up to 12 per cell on a
-    // text column. A failed route falls through to the full chain below, so
-    // alias/unmatched types behave exactly as before.
     match type_name {
-        "BOOL" => try_get!(bool),
-        "INT2" => try_get!(i16),
-        "INT4" => try_get!(i32),
-        "INT8" => try_get!(i64),
-        // `oid` is an unsigned 32-bit id, and sqlx decodes it only through its
-        // own `Oid` newtype - `try_get::<i64>` here always failed, so every oid
-        // cell fell through the whole chain to the raw-bytes path and printed as
-        // mojibake or a hex preview. Unwrapped to a plain number so it sorts and
-        // right-aligns like the id it is.
-        "OID" => {
-            if let Ok(v) = row.try_get::<Option<sqlx::postgres::types::Oid>, _>(idx) {
-                return match v {
-                    Some(oid) => json!(oid.0),
-                    None => Value::Null,
-                };
+        // Peek the size before decoding: an oversized jsonb cell (a file
+        // buffer serialized into JSON) would otherwise materialize millions of
+        // serde_json nodes and then freeze the webview during IPC parse.
+        "JSON" | "JSONB" => {
+            let body = if type_name == "JSONB" && bytes.first() == Some(&1) { &bytes[1..] } else { bytes };
+            if body.len() > CELL_VALUE_CAP {
+                return oversize_cell(&type_name.to_lowercase(), body.len(), body);
+            }
+            return serde_json::from_slice(body)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(body).into_owned()));
+        }
+        // bytea has always shown as its text when it is UTF-8 and as a byte
+        // count when it isn't; the grid's editors rely on that.
+        "BYTEA" => {
+            return match std::str::from_utf8(bytes) {
+                Ok(s) if bytes.len() > CELL_VALUE_CAP => oversize_cell("bytea", bytes.len(), s.as_bytes()),
+                Ok(s) => Value::String(s.to_string()),
+                Err(_) => json!(format!("[{} bytes]", bytes.len())),
+            };
+        }
+        // Text family: skip straight to the string, with the oversize guard.
+        "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" | "CITEXT" => {
+            if bytes.len() > CELL_VALUE_CAP {
+                return oversize_cell(&type_name.to_lowercase(), bytes.len(), bytes);
+            }
+            if let Ok(s) = std::str::from_utf8(bytes) {
+                return Value::String(s.to_string());
             }
         }
-        "FLOAT4" => try_get!(f32),
-        "FLOAT8" => try_get!(f64),
-        "NUMERIC" => try_get_string!(Decimal),
-        "TIMESTAMPTZ" => try_get_string!(DateTime<Utc>),
-        "TIMESTAMP" => try_get_string!(NaiveDateTime),
-        "DATE" => try_get_string!(NaiveDate),
-        "TIME" => try_get_string!(NaiveTime),
-        "UUID" => try_get_string!(Uuid),
         _ => {}
     }
 
-    // Types the scalar chain cannot decode skip it entirely: every arm below
-    // would fail (allocating its error) before something further down handles
-    // them. Text types are read from raw bytes; the xid/lsn family is decoded by
-    // pg_ext_types, which the chain would only delay.
-    let skips_scalar_chain = matches!(
-        type_name,
-        "TEXT" | "VARCHAR" | "BPCHAR" | "CHAR" | "NAME" | "XID" | "XID8" | "PG_LSN"
-    );
-    if !skips_scalar_chain {
-        try_get!(bool);
-        try_get!(i16);
-        try_get!(i32);
-        try_get!(i64);
-        try_get!(f32);
-        try_get!(f64);
-        try_get_string!(Decimal);
-        try_get_string!(DateTime<Utc>);
-        try_get_string!(NaiveDateTime);
-        try_get_string!(NaiveDate);
-        try_get_string!(NaiveTime);
-        try_get_string!(Uuid);
-    }
-
-    if type_name == "JSON" || type_name == "JSONB" {
-        if let Ok(raw) = row.try_get_raw(idx) {
-            if raw.is_null() {
-                return Value::Null;
-            }
-            // Peek the wire bytes before decoding: an oversized jsonb cell (e.g. a
-            // file buffer serialized into JSON) would otherwise materialize millions
-            // of serde_json nodes here and then freeze the webview during IPC parse.
-            if let Ok(bytes) = raw.as_bytes() {
-                // Binary-format jsonb = 1-byte version header + JSON text. JSON text
-                // can never start with 0x01, so stripping it is unambiguous.
-                let body = if bytes.first() == Some(&1) { &bytes[1..] } else { bytes };
-                if body.len() > super::sql_util::CELL_VALUE_CAP {
-                    return super::sql_util::oversize_cell(&type_name.to_lowercase(), body.len(), body);
-                }
+    match pg_wire::json_of(pg_wire::Ty::Info(info), bytes, 0) {
+        Some(v @ (Value::String(_) | Value::Array(_) | Value::Object(_))) => {
+            // Measuring a container means serializing it; only worth it when
+            // the wire value is big enough to possibly exceed the cap.
+            let big = bytes.len() > CELL_VALUE_CAP / 8;
+            match &v {
+                Value::String(s) if s.len() > CELL_VALUE_CAP => cap_json_value(&type_name.to_lowercase(), v),
+                Value::Array(_) | Value::Object(_) if big => cap_json_value(&type_name.to_lowercase(), v),
+                _ => v,
             }
         }
-        if let Ok(v) = row.try_get::<Option<serde_json::Value>, _>(idx) {
-            return v.unwrap_or(Value::Null);
-        }
+        Some(v) => v,
+        None if bytes.is_empty() => Value::String(String::new()),
+        None => json!(super::pg_ext_types::hex_preview(bytes, 64)),
     }
-
-    // Array types (varchar[]/text[]/int[]/…). Without this they fall through to the
-    // raw-bytes branch below, which reinterprets Postgres's *binary array wire format*
-    // (dimension/length header + element data) as lossy UTF-8 → garbage □ boxes.
-    // Decode into a Vec and return a JSON array; the frontend renders it {a,b}-style.
-    // sqlx validates the element PgType on each try_get, so only the matching arm
-    // returns - numeric arms are tried before the String arm so text[] isn't misread.
-    if type_name.ends_with("[]") {
-        macro_rules! try_arr {
-            ($t:ty) => {
-                if let Ok(v) = row.try_get::<Option<Vec<Option<$t>>>, _>(idx) {
-                    return match v {
-                        Some(a) => json!(a),
-                        None => Value::Null,
-                    };
-                }
-            };
-        }
-        // Types that JSON can't hold natively (Decimal/dates/Uuid) → stringify each
-        // element so it matches the scalar `to_string()` formatting above.
-        macro_rules! try_arr_str {
-            ($t:ty) => {
-                if let Ok(v) = row.try_get::<Option<Vec<Option<$t>>>, _>(idx) {
-                    return match v {
-                        Some(a) => json!(a
-                            .into_iter()
-                            .map(|x| x.map(|y| y.to_string()))
-                            .collect::<Vec<_>>()),
-                        None => Value::Null,
-                    };
-                }
-            };
-        }
-        try_arr!(bool);
-        try_arr!(i16);
-        try_arr!(i32);
-        try_arr!(i64);
-        try_arr!(f32);
-        try_arr!(f64);
-        try_arr_str!(Decimal);
-        try_arr_str!(DateTime<Utc>);
-        try_arr_str!(NaiveDateTime);
-        try_arr_str!(NaiveDate);
-        try_arr_str!(NaiveTime);
-        try_arr_str!(Uuid);
-        // Text-like arrays (varchar/text/char/name), tried last.
-        if let Ok(v) = row.try_get::<Option<Vec<Option<String>>>, _>(idx) {
-            return match v {
-                Some(a) => json!(a),
-                None => Value::Null,
-            };
-        }
-        // Unknown element type (e.g. enum[]) - fall through to the raw branch.
-    }
-
-    // INTERVAL has no text-compatible decode, so without this it reached the raw
-    // branch below and Postgres's 16-byte binary interval (months/days/micros) was
-    // reinterpreted as UTF-8 - a row of NUL boxes plus whatever byte happened to be
-    // printable ("□□□m"). Rebuild Postgres's own text rendering from the parts.
-    if type_name == "INTERVAL" {
-        if let Ok(v) = row.try_get::<Option<sqlx::postgres::types::PgInterval>, _>(idx) {
-            return match v {
-                Some(iv) => json!(format_pg_interval(&iv)),
-                None => Value::Null,
-            };
-        }
-    }
-
-    // Use raw wire-protocol bytes for all remaining types (TEXT, VARCHAR, enums, domains…).
-    // Skipping try_get::<String>() avoids sqlx's runtime pg_catalog introspection for
-    // custom/enum types, which would fire a `SELECT enumlabel FROM pg_enum WHERE …` query
-    // per unique enum OID encountered - each one a full network round-trip.
-    if let Ok(raw) = row.try_get_raw(idx) {
-        if raw.is_null() {
-            return Value::Null;
-        }
-        // Oversize guard before allocating the String - text cells beyond the
-        // cap ship as a sentinel + preview instead of the whole value. Non-UTF-8
-        // payloads (bytea) fall through to the byte-count placeholder below.
-        if let Ok(bytes) = raw.as_bytes() {
-            if bytes.len() > super::sql_util::CELL_VALUE_CAP && std::str::from_utf8(bytes).is_ok() {
-                return super::sql_util::oversize_cell(&type_name.to_lowercase(), bytes.len(), bytes);
-            }
-        }
-        // Extension types the driver has no decoder for: pgvector, PostGIS, bit
-        // strings. Their binary form is packed numbers, so the UTF-8 attempt
-        // below can never reach them and the cell used to read `<VECTOR>`.
-        // Both byte-level checks happen before `String::decode`, which consumes
-        // `raw` - and neither copies the payload.
-        if let Ok(bytes) = raw.as_bytes() {
-            if let Some(text) = super::pg_ext_types::decode_ext_type(type_name, bytes) {
-                return super::sql_util::cap_json_value(
-                    &type_name.to_lowercase(),
-                    Value::String(text),
-                );
-            }
-            // Not text and not a type we model: show what the bytes are rather
-            // than what they aren't. A hex preview is inspectable; `<TYPE>` isn't.
-            if !bytes.is_empty()
-                && type_name != "BYTEA"
-                && std::str::from_utf8(bytes).is_err()
-            {
-                return json!(super::pg_ext_types::hex_preview(bytes, 64));
-            }
-        }
-        if let Ok(text) = <String as Decode<Postgres>>::decode(raw) {
-            return json!(text);
-        }
-    }
-
-    // Binary types (bytea) that aren't text-decodable.
-    if let Ok(v) = row.try_get::<Option<Vec<u8>>, _>(idx) {
-        return match v {
-            Some(bytes) => json!(format!("[{} bytes]", bytes.len())),
-            None => Value::Null,
-        };
-    }
-
-    Value::String(format!("<{type_name}>"))
 }
 
 async fn fetch_foreign_keys(
@@ -801,8 +630,8 @@ fn pg_cast_type_ref(udt_schema: &str, udt_name: &str) -> Result<String, String> 
     Ok(format!(r#""{udt_schema}"."{udt_name}""#))
 }
 
-/// Returns the PostgreSQL cast keyword for datetime/date/time types so that
-/// string bindings are explicitly cast rather than rejected as `text`.
+/// Returns the PostgreSQL cast keyword for datetime/date/time (and number)
+/// types so that string bindings are explicitly cast rather than rejected as `text`.
 fn pg_datetime_cast(data_type: &str) -> Option<&'static str> {
     match normalize_pg_type(data_type).as_str() {
         "timestamp with time zone" | "timestamptz" => Some("timestamptz"),
@@ -810,6 +639,19 @@ fn pg_datetime_cast(data_type: &str) -> Option<&'static str> {
         "time with time zone" | "timetz" => Some("timetz"),
         "time without time zone" | "time" => Some("time"),
         "date" => Some("date"),
+        _ => pg_number_cast(data_type),
+    }
+}
+
+/// The cast for float and numeric columns, so a value the grid sends as text
+/// (`NaN`, `Infinity`, a numeric too long for f64) is parsed by Postgres
+/// instead of rejected as `text`. Numbers bound as f64/i64 cast exactly as
+/// the implicit assignment would.
+fn pg_number_cast(data_type: &str) -> Option<&'static str> {
+    match normalize_pg_type(data_type).as_str() {
+        "real" | "float4" => Some("real"),
+        "double precision" | "float8" => Some("double precision"),
+        "numeric" | "decimal" => Some("numeric"),
         _ => None,
     }
 }
@@ -1101,6 +943,9 @@ pub(crate) const PG_TEXT_ONLY_TYPES: &[&str] = &[
     "regnamespace",
     "regconfig",
     "regdictionary",
+    // Its text form depends on the server's `lc_monetary` (`$12.50`,
+    // `12,50 €`), which the binary int64 of cents doesn't carry.
+    "money",
 ];
 
 /// True when a result column's type is one of those - matched on the type name
@@ -2247,7 +2092,7 @@ pub async fn get_table_rows(
     match require_conn(&state)? {
         ActiveConnection::Sqlite(pool) => {
             return super::sqlite::get_table_rows(
-                &pool, &table, limit, offset, search, search_case_sensitive, sort_column, sort_direction, filters, include_meta, nulls_order,
+                &pool, &table, limit, offset, search, search_case_sensitive, sort_column, sort_direction, filters, include_meta, include_count, keyset, nulls_order,
             ).await;
         }
         ActiveConnection::D1(cfg) => {
@@ -2258,7 +2103,7 @@ pub async fn get_table_rows(
         }
         ActiveConnection::Mysql(pool) => {
             return super::mysql::get_table_rows(
-                &pool, &schema, &table, limit, offset, search, search_is_regex, search_case_sensitive, sort_column, sort_direction, filters, include_meta, nulls_order,
+                &pool, &schema, &table, limit, offset, search, search_is_regex, search_case_sensitive, sort_column, sort_direction, filters, include_meta, include_count, keyset, nulls_order,
             ).await;
         }
         ActiveConnection::Clickhouse(cfg) => {
@@ -3096,7 +2941,7 @@ pub async fn update_table_cell(
     );
 
     let mut q = sqlx::query(&sql);
-    q = bind_typed_value(q, &col_meta.data_type, &value)?;
+    q = bind_cell_value(q, &col_meta.data_type, &value)?;
     for pk_col in &pk_columns {
         let pk_val = primary_key
             .get(pk_col)
@@ -3313,7 +3158,7 @@ pub async fn insert_table_row(
         let value = values
             .get(col_name)
             .ok_or_else(|| format!("Missing value for column: {col_name}"))?;
-        q = bind_typed_value(q, &meta.data_type, value)?;
+        q = bind_cell_value(q, &meta.data_type, value)?;
     }
 
     let inserted = q
@@ -3664,7 +3509,7 @@ pub(crate) async fn pg_apply_table_changes(
         );
         let mut q = sqlx::query(&sql);
         for col in &cols {
-            q = bind_typed_value(q, &column_meta(col)?.data_type, &row.values[*col])?;
+            q = bind_cell_value(q, &column_meta(col)?.data_type, &row.values[*col])?;
         }
         for c in &pk_columns {
             q = bind_typed_value(q, &column_meta(c)?.data_type, &row.primary_key[c])?;
@@ -3729,7 +3574,7 @@ pub(crate) async fn pg_apply_table_changes(
         );
         let mut q = sqlx::query(&sql);
         for col in &cols {
-            q = bind_typed_value(q, &column_meta(col)?.data_type, &values[*col])?;
+            q = bind_cell_value(q, &column_meta(col)?.data_type, &values[*col])?;
         }
         let row = q.fetch_one(&mut *tx).await.map_err(|e| format!("Insert failed: {e}"))?;
         let mut out = Vec::with_capacity(column_order.len());
@@ -3746,6 +3591,23 @@ pub(crate) async fn pg_apply_table_changes(
 
     tx.commit().await.map_err(|e| format!("Could not commit: {e}"))?;
     Ok(ApplyChangesResult { updated, deleted, inserted })
+}
+
+/// Bind a value for a placeholder from `set_assignment_sql` or
+/// `insert_value_sql`. Float and numeric columns get `$n::type` there and
+/// always take text: sqlx caches a prepared statement by its SQL alone, so a
+/// cell edited once with `NaN` (text) and then with `0.1` (f64) would reuse
+/// the text statement and send the f64's bytes as text. A JSON number's text
+/// is its shortest exact spelling, so nothing is lost.
+pub(crate) fn bind_cell_value<'a>(
+    q: sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    data_type: &str,
+    value: &Value,
+) -> Result<sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>, String> {
+    match value {
+        Value::Number(n) if pg_number_cast(data_type).is_some() => Ok(q.bind(n.to_string())),
+        _ => bind_typed_value(q, data_type, value),
+    }
 }
 
 pub(crate) fn bind_typed_value<'a>(
@@ -5969,23 +5831,24 @@ async fn dispatch_stats_sql(conn: &ActiveConnection, sql: &str) -> Result<SqlRes
 }
 
 /// Lightweight connection health check - runs `SELECT 1` against the active
-/// connection. HTTP-based engines (D1, LibSQL, Clickhouse) are stateless so we
-/// return Ok immediately; a real request would validate their tokens but also
-/// incur network cost every 30 s.
-pub async fn ping_connection(state: Db<'_>) -> Result<(), String> {
+/// connection and returns `"verified"`, `"skipped"` (pool busy), or
+/// `"unsupported"` (stateless HTTP engines with no persistent TCP pool to
+/// sweep). Distinguishing these ensures skipped/unsupported checks never
+/// falsely claim a lost connection has recovered.
+pub async fn ping_connection(state: Db<'_>) -> Result<String, String> {
     let conn = require_conn(&state)?;
     match conn {
         // Remote pools: touch every idle connection, not just one (see keepalive_idle).
-        ActiveConnection::Postgres(pool) => super::connection::keepalive_idle(&pool).await,
+        ActiveConnection::Postgres(pool) => super::connection::keepalive_idle(&pool).await.map(str::to_string),
         ActiveConnection::Sqlite(pool) => {
-            sqlx::query("SELECT 1").execute(&pool).await.map(|_| ()).map_err(|e| e.to_string())
+            sqlx::query("SELECT 1").execute(&pool).await.map(|_| "verified".to_string()).map_err(|e| e.to_string())
         }
-        ActiveConnection::Mysql(pool) => super::connection::keepalive_idle(&pool).await,
-        // HTTP-based: stateless, no persistent TCP connection to validate
-        ActiveConnection::D1(_) | ActiveConnection::LibSql(_) | ActiveConnection::Clickhouse(_) | ActiveConnection::Redis(_) | ActiveConnection::Posthog(_) | ActiveConnection::Dynamodb(_) | ActiveConnection::Doc(_) | ActiveConnection::Spanner(_) | ActiveConnection::Bigquery(_) | ActiveConnection::Snowflake(_) | ActiveConnection::Odbc(_) => Ok(()),
-        ActiveConnection::Duckdb(h) => super::duckdb::execute_sql(&h, "SELECT 1").await.map(|_| ()),
-        ActiveConnection::Mssql(h) => super::mssql::execute_sql(&h, "SELECT 1").await.map(|_| ()),
-        ActiveConnection::Oracle(h) => super::oracle::ping(&h).await,
+        ActiveConnection::Mysql(pool) => super::connection::keepalive_idle(&pool).await.map(str::to_string),
+        // HTTP-based / stateless: no persistent TCP connection to validate
+        ActiveConnection::D1(_) | ActiveConnection::LibSql(_) | ActiveConnection::Clickhouse(_) | ActiveConnection::Redis(_) | ActiveConnection::Posthog(_) | ActiveConnection::Dynamodb(_) | ActiveConnection::Doc(_) | ActiveConnection::Spanner(_) | ActiveConnection::Bigquery(_) | ActiveConnection::Snowflake(_) | ActiveConnection::Odbc(_) => Ok("unsupported".to_string()),
+        ActiveConnection::Duckdb(h) => super::duckdb::execute_sql(&h, "SELECT 1").await.map(|_| "verified".to_string()),
+        ActiveConnection::Mssql(h) => super::mssql::execute_sql(&h, "SELECT 1").await.map(|_| "verified".to_string()),
+        ActiveConnection::Oracle(h) => super::oracle::ping(&h).await.map(|_| "verified".to_string()),
     }
 }
 
@@ -7038,5 +6901,130 @@ mod on_conn_tunnel_tests {
         assert_eq!(r.rows[0][0], serde_json::json!(7));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(logins(), before + 1, "the query went through one SSH login");
+    }
+}
+
+#[cfg(test)]
+mod pg_live_cell_tests {
+    use serde_json::{json, Value};
+    use sqlx::Row;
+
+    /// Against Postgres (STROKE_TEST_PG_URL): every value read over the binary
+    /// protocol shows as Postgres's own text for it (#458, #464, #465, #466).
+    #[tokio::test]
+    #[ignore]
+    async fn live_postgres_cells_match_their_text() {
+        let Ok(base) = std::env::var("STROKE_TEST_PG_URL") else { return };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE EXTENSION IF NOT EXISTS hstore; CREATE EXTENSION IF NOT EXISTS ltree;
+             DROP TABLE IF EXISTS stroke_cells; DROP TYPE IF EXISTS stroke_addr; DROP TYPE IF EXISTS stroke_name; DROP TYPE IF EXISTS stroke_mood;
+             CREATE TYPE stroke_name AS (first_name varchar, last_name varchar);
+             CREATE TYPE stroke_addr AS (who stroke_name, city text, n int);
+             CREATE TYPE stroke_mood AS ENUM ('sad', 'happy');
+             SET lc_monetary = 'C'; SET TIME ZONE 'Asia/Kolkata';",
+        ).execute(&pool).await.unwrap();
+        let exprs = [
+            "ROW('Prabesh','Dangi')::stroke_name",
+            "ROW(ROW('A, B','x\"y')::stroke_name, NULL, 3)::stroke_addr",
+            "ARRAY[ROW('A','B')::stroke_name]",
+            "'10.0.0.1/8'::inet", "'10.0.0.0/8'::cidr", "'::1'::inet", "'08:00:2b:01:02:03'::macaddr", "'08:00:2b:01:02:03:04:05'::macaddr8",
+            "'[1,10)'::int4range", "'[2026-01-01,2026-02-01)'::daterange", "'{[1,3),[5,8)}'::int4multirange", "'empty'::int4range",
+            "'(,5]'::int8range", "'[1.5,2.5]'::numrange",
+            "'[2026-01-01 00:00,)'::tsrange",
+            "'fat cat'::tsvector", "to_tsvector('english', 'the fat cats sat')", "'fat & !cat | (rat <-> mat)'::tsquery",
+            "'<(0,0),5>'::circle", "'a=>1, b=>NULL'::hstore", "'a.b.c'::ltree", "'$.\"a\"[*] ? (@ > 1)'::jsonpath",
+            "'(0,1)'::tid", "'10:20:10,14'::pg_snapshot", "'1 2'::int2vector", "'1 2'::oidvector",
+            "'12:30:00+05:30'::timetz", "'12.50'::money", "'-1234567.89'::money",
+            "'(1,2)'::point", "'(1,1),(0,0)'::box", "'{1,2,3}'::line", "'[(0,0),(1,1)]'::lseg", "'((0,0),(1,1),(2,0))'::path",
+            "'[(0,0),(1,1)]'::path", "'((0,0),(1,1),(1,0))'::polygon",
+            "'0044-03-15 BC'::date", "'0044-03-15 12:00 BC'::timestamp",
+            "'infinity'::date", "'-infinity'::timestamp", "'infinity'::timestamptz", "'294276-12-31'::date",
+            "'NaN'::float8", "'-Infinity'::float4", "'Infinity'::float8", "'NaN'::numeric", "'Infinity'::numeric", "'-Infinity'::numeric",
+            "0.1::float4", "1.0000001::float4", "123.456::numeric(10,4)", "-0.0001::numeric", "1e30::numeric",
+            "9007199254740993::int8", "'-9223372036854775808'::int8", "4294967295::oid",
+            "'1 year 2 mons 3 days 04:05:06.789'::interval", "'-1 day -00:00:01'::interval",
+            "'2026-06-01 12:00:00.123456'::timestamp", "'12:34:56.789'::time",
+            "'happy'::stroke_mood", "B'10101'::bit(5)", "B'101'::varbit", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid",
+            "'<a>x</a>'::xml", "'{\"a\": [1, 2]}'::jsonb", "ARRAY[1,NULL,3]", "ARRAY[['a','b'],['c','d']]", "'{}'::int[]",
+            "ARRAY['10.0.0.1'::inet]", "ARRAY['[1,2)'::int4range]",
+            "'5'::xid8", "'0/16B3748'::pg_lsn", "'-1 year -1 mon -1 day'::interval",
+        ];
+        // Where the grid deliberately differs from psql: timestamptz in UTC
+        // with chrono's spelling, bytea as text or a byte count, and reg*
+        // types as their oid (a name needs a catalog lookup).
+        let cell_style = [
+            ("'0044-03-15 12:00+00 BC'::timestamptz", "0044-03-15 12:00:00 UTC BC"),
+            ("'2026-06-01 12:00:00.123456+00'::timestamptz", "2026-06-01 12:00:00.123456 UTC"),
+            ("'2026-06-01 12:00:00.5'::timestamp", "2026-06-01 12:00:00.500"),
+            ("'[2026-01-01 00:00,2026-02-01 00:00)'::tstzrange", "[\"2025-12-31 18:30:00+00\",\"2026-01-31 18:30:00+00\")"),
+            ("'abc'::bytea", "abc"), ("'\\x00ff'::bytea", "[2 bytes]"),
+            ("'pg_class'::regclass", "1259"), ("'int4'::regtype", "23"),
+        ];
+        let mut bad = Vec::new();
+        for (e, want) in cell_style {
+            let row = sqlx::query(&format!("SELECT {e}")).fetch_one(&pool).await.unwrap();
+            let got = super::cell_to_json(&row, 0);
+            if got != json!(want) { bad.push(format!("{e}: got {got}, want {}", json!(want))); }
+        }
+        for e in exprs {
+            // format('%s') is the type's output function, as psql shows it
+            // (::text on inet adds the mask).
+            let q = format!("SELECT {e} AS v, format('%s', {e}) AS t");
+            let row = match sqlx::query(&q).fetch_one(&pool).await {
+                Ok(r) => r,
+                Err(err) => { bad.push(format!("{e}: query failed: {err}")); continue }
+            };
+            let got = super::cell_to_json(&row, 0);
+            let text: String = row.get(1);
+            let ok = match &got {
+                Value::String(s) => *s == text,
+                Value::Number(n) => n.to_string() == text || n.as_f64().zip(text.parse::<f64>().ok()).is_some_and(|(a, b)| a == b),
+                Value::Bool(b) => text == if *b { "true" } else { "false" },
+                Value::Null => false,
+                // Arrays and JSON come back as JSON; check them by eye below.
+                _ => { eprintln!("{e:60} -> {got}   (text {text})"); true }
+            };
+            if !ok { bad.push(format!("{e}: got {got}, Postgres says {}", json!(text))); }
+        }
+        assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+        sqlx::raw_sql("DROP TYPE stroke_addr; DROP TYPE stroke_name; DROP TYPE stroke_mood;").execute(&pool).await.unwrap();
+    }
+
+    /// A NaN or infinite cell shows as its name; editing it writes that name
+    /// back, not an error or NULL (#466).
+    #[tokio::test]
+    #[ignore]
+    async fn live_postgres_non_finite_edits_round_trip() {
+        let Ok(base) = std::env::var("STROKE_TEST_PG_URL") else { return };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS stroke_nan; CREATE TABLE stroke_nan (id int PRIMARY KEY, f float8, r real, n numeric);
+                       INSERT INTO stroke_nan VALUES (1, 0, 0, 0);").execute(&pool).await.unwrap();
+        // The column types as update_table_cell reads them (pg_type.typname).
+        for (col, ty, v) in [("f", "float8", json!("NaN")), ("r", "float4", json!("-Infinity")), ("n", "numeric", json!("Infinity")),
+                             ("n", "numeric", json!("12345678901234567890.123456789")), ("f", "float8", json!(0.1))] {
+            let value = v;
+            super::validate_typed_value(ty, &value).unwrap();
+            let meta = super::PgColumnMeta { data_type: ty.into(), udt_schema: None, udt_name: None };
+            let sql = format!("UPDATE stroke_nan SET {} WHERE id = $2", meta.set_assignment_sql(col).unwrap());
+            let q = super::bind_cell_value(sqlx::query(&sql), ty, &value).unwrap();
+            q.bind(1i32).execute(&pool).await.unwrap_or_else(|e| panic!("{col} = {value}: {e}"));
+            let row = sqlx::query(&format!("SELECT \"{col}\" FROM stroke_nan")).fetch_one(&pool).await.unwrap();
+            assert_eq!(super::cell_to_json(&row, 0), value, "{col}");
+        }
+        sqlx::raw_sql("DROP TABLE stroke_nan").execute(&pool).await.unwrap();
+
+        // A bigint id past 2^53 reads as text and finds exactly its own row (#486).
+        sqlx::raw_sql("DROP TABLE IF EXISTS stroke_big; CREATE TABLE stroke_big (id bigint PRIMARY KEY, v text);
+                       INSERT INTO stroke_big VALUES (1234567890123456789, 'a'), (1234567890123456788, 'b');").execute(&pool).await.unwrap();
+        let row = sqlx::query("SELECT id FROM stroke_big ORDER BY id DESC").fetch_one(&pool).await.unwrap();
+        let id = super::cell_to_json(&row, 0);
+        assert_eq!(id, json!("1234567890123456789"));
+        super::validate_typed_value("int8", &id).unwrap();
+        let q = super::bind_typed_value(sqlx::query("UPDATE stroke_big SET v = 'z' WHERE id = $1"), "int8", &id).unwrap();
+        assert_eq!(q.execute(&pool).await.unwrap().rows_affected(), 1);
+        let v: String = sqlx::query_scalar("SELECT v FROM stroke_big WHERE id = 1234567890123456789").fetch_one(&pool).await.unwrap();
+        assert_eq!(v, "z");
+        sqlx::raw_sql("DROP TABLE stroke_big").execute(&pool).await.unwrap();
     }
 }

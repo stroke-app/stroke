@@ -1,36 +1,30 @@
 <script>
-  import Loader from "@lucide/svelte/icons/loader";
-  import { EASTER_EGGS } from "$lib/easter-eggs.js";
-  import { nextLoadingMessage } from "$lib/loading-messages.js";
+  import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   // Fallback shown while a lazy tab chunk downloads, so switching to a tab for
-  // the first time fades to a spinner over the app background instead of a
-  // black flash. Fills its container.
+  // the first time fades to a smooth spinner over the app background instead of
+  // a blank flash. Fills its container with zero layout shift.
   let { label = "" } = $props();
 
-  // With no label there is nothing to read while the chunk lands - show a
-  // credit instead, same pool the table loader draws from.
-  // A credit is picked once; a label passed later still shows.
-  const credit = nextLoadingMessage(EASTER_EGGS);
-  const message = $derived(label || credit);
+  const message = $derived(label || "Loading…");
 
-  // Held back like the grid's loader: a chunk that lands in a frame or two
-  // (most of them) never flashes a spinner and a line of text on its way past.
-  // The box itself is there from the start, so nothing shifts when it fills.
   let shown = $state(false);
   $effect(() => {
-    const t = setTimeout(() => (shown = true), 200);
+    const t = setTimeout(() => (shown = true), 160);
     return () => clearTimeout(t);
   });
 </script>
 
 <div
-  class="flex min-h-0 flex-1 flex-col items-center justify-center bg-background"
+  class="flex min-h-0 flex-1 flex-col items-center justify-center bg-panel"
   role="status"
   aria-live="polite"
   aria-busy="true"
 >
-  {#if shown}
-    <Loader class="size-5 shrink-0 animate-spin text-muted-foreground" />
-    <span class="mt-2 text-ui-xs text-muted-foreground">{message}</span>
-  {/if}
+  <div class="flex flex-col items-center gap-2.5 transition-opacity duration-150" class:opacity-0={!shown}>
+    <span class="relative grid size-6 shrink-0 place-items-center" aria-hidden="true">
+      <span class="absolute inset-0.5 rounded-full border-2 border-muted-foreground/20"></span>
+      <LoaderCircle class="size-6 animate-spin text-foreground/80" />
+    </span>
+    <span class="font-mono text-ui-xs text-muted-foreground">{message}</span>
+  </div>
 </div>

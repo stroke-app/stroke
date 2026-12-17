@@ -238,10 +238,17 @@ export function parseCellInput(raw, dataType, enumValues = null) {
       }
     }
     const n = Number(trimmed)
-    if (!Number.isSafeInteger(n)) {
+    if (Number.isSafeInteger(n)) return { ok: true, value: n }
+    // A 64-bit integer past 2^53 (a Snowflake-style id) goes out as its exact
+    // text: as a number the webview would round it. The database checks the
+    // column's own range.
+    const big = BigInt(trimmed)
+    const unsigned = t.includes('unsigned') || t === 'ubigint'
+    const [lo, hi] = unsigned ? [0n, 2n ** 64n - 1n] : [-(2n ** 63n), 2n ** 63n - 1n]
+    if (big < lo || big > hi) {
       return { ok: false, message: 'Integer is out of range' }
     }
-    return { ok: true, value: n }
+    return { ok: true, value: big.toString() }
   }
 
   if (
@@ -252,6 +259,12 @@ export function parseCellInput(raw, dataType, enumValues = null) {
     t.includes('float') ||
     t === 'money'
   ) {
+    // NaN and the infinities are values of float and (Postgres) numeric
+    // columns; send them by name, as the grid shows them.
+    const special = /^(nan|([+-]?)inf(inity)?)$/i.exec(trimmed)
+    if (special && t !== 'money') {
+      return { ok: true, value: special[1].toLowerCase() === 'nan' ? 'NaN' : `${special[2] === '-' ? '-' : ''}Infinity` }
+    }
     if (!/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed)) {
       return {
         ok: false,

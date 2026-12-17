@@ -129,6 +129,12 @@ fn read_header(store: &dyn CredStore) -> Result<Option<(String, Option<Header>)>
     let Some(raw) = store.get(KEYCHAIN_ACCOUNT)? else {
         return Ok(None);
     };
+    // A blank item holds no secrets. Some Secret Service setups leave one
+    // behind (an item created while the collection was locked), and reading it
+    // as a broken vault failed every load and blocked every save after it.
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
     let header = serde_json::from_str::<serde_json::Value>(&raw)
         .ok()
         .filter(|v| v.get("v").and_then(|v| v.as_u64()) == Some(2))
@@ -728,6 +734,18 @@ mod tests {
         let store = MemStore::new(1200);
         store.slots.borrow_mut().insert(KEYCHAIN_ACCOUNT.into(), r#"{"openai":"sk-old"}"#.into());
         assert_eq!(read_vault(&store).unwrap().unwrap()["openai"], "sk-old");
+    }
+
+    #[test]
+    fn a_blank_credential_reads_as_empty_and_can_be_written_over() {
+        let store = MemStore::new(1200);
+        store.slots.borrow_mut().insert(KEYCHAIN_ACCOUNT.into(), String::new());
+        assert_eq!(read_vault(&store).unwrap(), None);
+        let path = tmp_path("blank");
+        let mut changes = Changes::new();
+        changes.insert("openai".into(), Some("sk-new".into()));
+        assert_eq!(commit(&path, &store, &changes).unwrap()["openai"], "sk-new");
+        assert_eq!(read_vault(&store).unwrap().unwrap()["openai"], "sk-new");
     }
 
     #[test]

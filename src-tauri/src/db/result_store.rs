@@ -171,41 +171,63 @@ impl StoredResult {
         let n = offsets.len();
         let start = start.min(n);
         let stop = start.saturating_add(count).min(n);
-        let end_of = |row: usize| if row + 1 < n { offsets[row + 1] } else { self.end.load(AtomicOrdering::Acquire) };
-        let mut out = Vec::with_capacity(2 + (stop - start) * 64);
-        out.push(b'[');
-        let order = self.order.read().unwrap();
-        match order.as_deref() {
-            None if stop > start => {
-                // In stream order the window is one contiguous read.
-                let from = offsets[start];
-                let mut buf = vec![0u8; (end_of(stop - 1) - from) as usize];
-                read_at(&self.read, &mut buf, from)?;
-                // Rows end in '\n': the separators become commas, the last one goes.
-                buf.pop();
-                for b in buf.iter_mut() {
-                    if *b == b'\n' {
-                        *b = b',';
-                    }
-                }
-                out.extend_from_slice(&buf);
-            }
-            None => {}
-            Some(order) => {
-                let mut buf = Vec::new();
-                for (i, &row) in order[start..stop].iter().enumerate() {
-                    let row = row as usize;
-                    let from = offsets[row];
-                    buf.resize((end_of(row) - from) as usize, 0);
-                    read_at(&self.read, &mut buf, from)?;
-                    if i > 0 {
-                        out.push(b',');
-                    }
-                    out.extend_from_slice(&buf[..buf.len() - 1]);
-                }
-            }
+        if start == stop {
+            return Ok("[]".into());
         }
-        out.push(b']');
+        let end = self.end.load(AtomicOrdering::Acquire);
+        let offset = |i: usize| offsets.get(i).copied().unwrap_or(end);
+        let order = self.order.read().unwrap();
+        // Read straight into the response. Each JSONL terminator becomes a
+        // comma, except the very last one which closes the array.
+        let capacity = if order.is_none() {
+            (offset(stop) - offset(start)) as usize
+        } else {
+            (stop - start) * 64
+        };
+        let mut out = Vec::with_capacity(1 + capacity);
+        out.push(b'[');
+        let mut scratch = Vec::new();
+        let mut i = start;
+        while i < stop {
+            let (lo, hi, reorder) = match order.as_deref() {
+                None => (start, stop, false),
+                Some(order) => {
+                    let pending = &order[i..stop];
+                    // A shuffled window can still cover one contiguous file
+                    // range. Check once per request, never per remaining row.
+                    let block = if i == start {
+                        shuffled_block(pending, &offsets, end)
+                    } else {
+                        None
+                    };
+                    block.unwrap_or_else(|| contiguous_run(pending, &offsets, end))
+                }
+            };
+            let from = offsets[lo];
+            let bytes = (offset(hi) - from) as usize;
+            if reorder {
+                // A single positioned read, then emit variable-length rows in
+                // display order using their original byte boundaries.
+                scratch.resize(bytes, 0);
+                read_at(&self.read, &mut scratch, from)?;
+                for &row in &order.as_ref().unwrap()[i..i + (hi - lo)] {
+                    let row = row as usize;
+                    let first = (offsets[row] - from) as usize;
+                    let last = (offset(row + 1) - from) as usize;
+                    out.extend_from_slice(&scratch[first..last - 1]);
+                    out.push(b',');
+                }
+            } else {
+                let base = out.len();
+                out.resize(base + bytes, 0);
+                read_at(&self.read, &mut out[base..], from)?;
+                for row in lo..hi {
+                    out[base + (offset(row + 1) - from) as usize - 1] = b',';
+                }
+            }
+            i += hi - lo;
+        }
+        *out.last_mut().unwrap() = b']';
         String::from_utf8(out).map_err(|e| format!("The result file is corrupt: {e}"))
     }
 
@@ -355,6 +377,54 @@ fn trim_ascii(b: &[u8]) -> &[u8] {
     let start = b.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(b.len());
     let end = b.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(start, |e| e + 1);
     &b[start..end]
+}
+
+const REORDER_BYTES: u64 = 1024 * 1024;
+
+/// Sort order is a permutation. A span exactly as long as the request
+/// contains no gaps, so reading it adds no unrelated rows.
+fn shuffled_block(order: &[u32], offsets: &[u64], end: u64) -> Option<(usize, usize, bool)> {
+    if order.len() < 3 || order[0].abs_diff(order[1]) == 1 {
+        return None;
+    }
+    let mut lo = order[0] as usize;
+    let mut hi = lo + 1;
+    for &row in &order[1..] {
+        lo = lo.min(row as usize);
+        hi = hi.max(row as usize + 1);
+        if hi - lo > order.len() {
+            return None;
+        }
+    }
+    let bytes = offsets.get(hi).copied().unwrap_or(end) - offsets[lo];
+    (hi - lo == order.len() && bytes <= REORDER_BYTES).then_some((lo, hi, true))
+}
+
+/// Maximal consecutive prefix in either direction, in file coordinates.
+/// Never pull in unrelated rows for a scattered sort. Bound reverse scratch
+/// space by splitting long runs before adding another row past the budget.
+fn contiguous_run(order: &[u32], offsets: &[u64], end: u64) -> (usize, usize, bool) {
+    let first = order[0] as usize;
+    let mut lo = first;
+    let mut hi = first + 1;
+    if order.get(1).is_some_and(|&next| next < order[0]) {
+        let limit = offsets.get(first + 1).copied().unwrap_or(end);
+        for &row in &order[1..] {
+            let row = row as usize;
+            if row + 1 != lo || limit - offsets[row] > REORDER_BYTES {
+                break;
+            }
+            lo = row;
+        }
+    } else {
+        for &row in &order[1..] {
+            if row as usize != hi {
+                break;
+            }
+            hi += 1;
+        }
+    }
+    (lo, hi, lo != first)
 }
 
 /// Positioned read, so concurrent windows never share a cursor.
@@ -829,6 +899,32 @@ mod tests {
         assert_eq!(window(&r, 997, 50), rows[997..1000].to_vec());
         assert_eq!(window(&r, 2000, 10), Vec::<Value>::new());
         assert_eq!(r.read_window(1000, 5).unwrap(), "[]");
+    }
+
+    #[test]
+    fn sorted_windows_keep_display_order_across_runs_and_partial_reads() {
+        let rows: Vec<_> = (0..10).map(|i| json!([i, "✓\n,".repeat(i)])).collect();
+        let (_s, r) = store_with(&rows, &["int4", "text"]);
+        let order = vec![3, 4, 5, 9, 8, 7, 2, 0, 1, 6];
+        let expected: Vec<_> = order.iter().map(|&i| rows[i as usize].clone()).collect();
+        *r.order.write().unwrap() = Some(order);
+        for start in 0..=rows.len() {
+            for count in 0..=rows.len() + 1 {
+                assert_eq!(window(&r, start, count), expected[start..(start + count).min(rows.len())]);
+            }
+        }
+    }
+
+    #[test]
+    fn sorted_runs_batch_neighbors_and_skip_gaps() {
+        assert_eq!(shuffled_block(&[3, 1, 2], &[0, 5, 9, 12], 20), Some((1, 4, true)));
+        assert_eq!(shuffled_block(&[3, 0, 2], &[0, 5, 9, 12], 20), None);
+        let offsets = [0, 10, 13, 1_500_000, 1_500_010];
+        assert_eq!(shuffled_block(&[2, 0, 1], &offsets, 1_500_020), None);
+        assert_eq!(contiguous_run(&[0, 1, 2, 4], &offsets, 1_500_020), (0, 3, false));
+        assert_eq!(contiguous_run(&[4, 3, 2, 1], &offsets, 1_500_020), (3, 5, true));
+        assert_eq!(contiguous_run(&[2, 0], &offsets, 1_500_020), (2, 3, false));
+        assert_eq!(contiguous_run(&[0], &offsets, 1_500_020), (0, 1, false));
     }
 
     #[test]

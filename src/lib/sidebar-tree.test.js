@@ -254,6 +254,11 @@ describe('pinned rows slide out', () => {
     expect(stickyTops(rows, [0], 28, 28)).toEqual([0])
     expect(stickyTops(rows, [0], 70, 28)).toEqual([-14])
   })
+  it('gives the same answer with precomputed branch ends', () => {
+    for (const top of [0, 28, 56, 70, 84]) {
+      expect(stickyTops(rows, [0], top, 28, [subtreeEnd(rows, 0)])).toEqual(stickyTops(rows, [0], top, 28))
+    }
+  })
 })
 
 describe('tableSections', () => {

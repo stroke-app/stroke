@@ -54,7 +54,7 @@
   import { smoothScroll } from '$lib/smooth-scroll.js'
   import {
     childId, ancestorIds, makeNode, filterTree, flattenTree, rowIndex,
-    treeKeyAction, typeAheadIndex, stickyIndices, stickyTops, branchRange, tableSections,
+    treeKeyAction, typeAheadIndex, stickyIndices, stickyTops, subtreeEnd, branchRange, tableSections,
   } from '$lib/sidebar-tree.js'
   import { cn, errorText } from '$lib/utils.js'
 
@@ -910,14 +910,18 @@
   const visible = $derived(rows.slice(start, end))
   /** Rows to pin while scrolling: at most a third of the view, at most four. */
   const maxSticky = $derived(Math.max(0, Math.min(4, Math.floor(viewH / rowH / 3))))
-  const sticky = $derived(q ? [] : stickyIndices(rows, Math.floor(scrollTop / rowH), maxSticky))
-  const stickyTop = $derived(stickyTops(rows, sticky, scrollTop, rowH))
+  // The pinned set changes only when a new row reaches the top, so it hangs off
+  // the top row's index (a number, compared by value) rather than the pixel
+  // offset, and the branch ends are found once per set, not on every frame.
+  const topRow = $derived(Math.floor(scrollTop / rowH))
+  const sticky = $derived(q ? [] : stickyIndices(rows, topRow, maxSticky))
+  const stickyEnds = $derived(sticky.map((si) => subtreeEnd(rows, si)))
+  const stickyTop = $derived(stickyTops(rows, sticky, scrollTop, rowH, stickyEnds))
 
   // Read the offset in the scroll event itself. The browser already sends at
   // most one per frame, and deferring to the next animation frame drew the
   // window (and the pinned rows) a frame behind the content: the lag you could
   // feel against a trackpad.
-  let scrollFrame = 0
   let lastScrollAt = 0
   function onScroll() {
     lastScrollAt = performance.now()
@@ -937,7 +941,6 @@
     if (scroller) ro.observe(scroller)
     return () => {
       ro.disconnect()
-      if (scrollFrame) cancelAnimationFrame(scrollFrame)
       if (warmTimer) clearTimeout(warmTimer)
       if (saveTimer) clearTimeout(saveTimer)
     }
@@ -945,9 +948,10 @@
 
   // A list that shrank under the offset (collapse, filter) must not leave the
   // window past its end - that was the blank-list-behind-a-spacer bug.
+  // Runs when the list or the view changes size, not on every scroll event.
   $effect(() => {
     const max = Math.max(0, rows.length * rowH - viewH)
-    if (scroller && scrollTop > max) {
+    if (scroller && untrack(() => scrollTop) > max) {
       scroller.scrollTop = max
       scrollTop = scroller.scrollTop
     }

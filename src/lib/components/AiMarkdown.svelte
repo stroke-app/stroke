@@ -211,7 +211,11 @@
       obs.observe(node, { childList: true, subtree: true })
       inject()
     }
-    node.addEventListener('wheel', onWheelCapture, { capture: true, passive: false })
+    // WebKitGTK only (see onWheelCapture). Elsewhere vertical wheel already
+    // chains out of the block, and a non-passive listener on every message put
+    // the main thread in front of each tick over the whole transcript.
+    const needsWheelForward = typeof document !== 'undefined' && document.documentElement.dataset.os === 'linux'
+    if (needsWheelForward) node.addEventListener('wheel', onWheelCapture, { capture: true, passive: false })
     return {
       destroy() {
         obs?.disconnect()

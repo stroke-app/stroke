@@ -1390,8 +1390,27 @@ pub async fn provider_logout(app: tauri::AppHandle, provider: String) -> Result<
 /// CLI's own `turso auth login` stores, so the terminal can hand it over as
 /// `TURSO_API_TOKEN` and the shell starts without a second login. None when
 /// Stroke is not signed in to Turso; the CLI then falls back to its own login.
+///
+/// Turso stores no expiry next to its token, so `valid_token` hands back one
+/// that lapsed days ago. The CLI then refuses to start at all ("token in
+/// TURSO_API_TOKEN env var is invalid") instead of using its own login, so an
+/// expired token is held back here and the CLI's own login gets its turn.
 pub(crate) async fn turso_cli_token(app: &tauri::AppHandle) -> Option<String> {
-    valid_token(app, Provider::Turso, None).await.ok()
+    let token = valid_token(app, Provider::Turso, None).await.ok()?;
+    jwt_usable(&token, now_secs()).then_some(token)
+}
+
+/// False when `token` is a JWT whose `exp` is past or under a minute away.
+/// A token that is not a JWT, or has no `exp`, is left for the server to judge.
+fn jwt_usable(token: &str, now: u64) -> bool {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let Some(payload) = token.split('.').nth(1) else { return true };
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')) else { return true };
+    let Ok(claims) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return true };
+    match claims.get("exp").and_then(serde_json::Value::as_u64) {
+        Some(exp) => exp > now + 60,
+        None => true,
+    }
 }
 
 #[tauri::command]
@@ -1572,5 +1591,29 @@ mod merge_tests {
     fn an_ended_session_always_wins() {
         let pages = vec![Ok(1), Err(UNAUTHORIZED.to_string())];
         assert_eq!(merge_partial(pages, "").unwrap_err(), UNAUTHORIZED);
+    }
+}
+
+#[cfg(test)]
+mod turso_cli_token_tests {
+    use super::jwt_usable;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    fn jwt(claims: &str) -> String {
+        format!("eyJhbGciOiJFZERTQSJ9.{}.sig", URL_SAFE_NO_PAD.encode(claims))
+    }
+
+    #[test]
+    fn an_expired_token_is_held_back() {
+        assert!(!jwt_usable(&jwt(r#"{"exp":1000}"#), 2000));
+        // Expiring within the minute counts as expired: the shell would die mid-session.
+        assert!(!jwt_usable(&jwt(r#"{"exp":2030}"#), 2000));
+    }
+
+    #[test]
+    fn a_live_or_unreadable_token_is_passed_on() {
+        assert!(jwt_usable(&jwt(r#"{"exp":999999}"#), 2000));
+        assert!(jwt_usable(&jwt(r#"{"sub":"x"}"#), 2000));
+        assert!(jwt_usable("not-a-jwt", 2000));
     }
 }

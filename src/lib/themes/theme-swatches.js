@@ -101,34 +101,42 @@ function computeAll() {
   if (typeof document === 'undefined') return out
 
   const { root, dark, themes } = collectTokenRules()
-  const probe = document.createElement('div')
-  probe.setAttribute('aria-hidden', 'true')
-  probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:0;height:0;visibility:hidden;pointer-events:none;'
-  const baseCss = probe.style.cssText
-  document.body.appendChild(probe)
+  const baseCss = 'position:fixed;left:-9999px;top:0;width:0;height:0;visibility:hidden;pointer-events:none;'
 
-  try {
-    for (const theme of APP_THEMES) {
-      const props = themes.get(theme.id)
-      if (!props) {
-        out.set(theme.id, fallbackSwatches(theme.id))
-        continue
-      }
-      probe.style.cssText = baseCss
-      const merged = { ...root, ...(theme.isDark ? dark : {}), ...props }
-      for (const [name, value] of Object.entries(merged)) probe.style.setProperty(name, value)
-
+  // Resolve each swatch on its own fresh element rather than mutating a shared
+  // probe's `style.color` between synchronous `getComputedStyle` reads: macOS
+  // WKWebView returns a stale computed colour when `style.color` is reassigned
+  // to another `var(--...)` on the same element.
+  for (const theme of APP_THEMES) {
+    const props = themes.get(theme.id)
+    if (!props) {
+      out.set(theme.id, fallbackSwatches(theme.id))
+      continue
+    }
+    const scope = document.createElement('div')
+    scope.setAttribute('aria-hidden', 'true')
+    scope.style.cssText = baseCss
+    const merged = { ...root, ...(theme.isDark ? dark : {}), ...props }
+    for (const [name, value] of Object.entries(merged)) scope.style.setProperty(name, value)
+    /** @type {Array<{ token: string, label: string, el: HTMLSpanElement }>} */
+    const probes = SWATCH_TOKENS.map(([token, label]) => {
+      const el = document.createElement('span')
+      el.style.color = `var(--${token})`
+      scope.appendChild(el)
+      return { token, label, el }
+    })
+    document.body.appendChild(scope)
+    try {
       /** @type {Swatch[]} */
       const swatches = []
-      for (const [token, label] of SWATCH_TOKENS) {
-        probe.style.color = `var(--${token})`
-        const color = getComputedStyle(probe).color
+      for (const { token, label, el } of probes) {
+        const color = getComputedStyle(el).color
         if (color) swatches.push({ key: token, label, color })
       }
       out.set(theme.id, swatches)
+    } finally {
+      scope.remove()
     }
-  } finally {
-    probe.remove()
   }
   return out
 }

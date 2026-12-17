@@ -53,3 +53,27 @@ export async function cfGetValidToken() {
 export async function cfLogout() {
   return inv('cloudflare_logout')
 }
+
+const rejected = /Cloudflare authentication failed \(401\)/i
+
+/** Only an explicit rejection or missing session should discard cached lists. */
+export function cfSessionEnded(error) {
+  return rejected.test(String(error)) ||
+    /not signed in|not connected to Cloudflare|session expired|invalid_grant/i.test(String(error))
+}
+
+/** Retry an OAuth picker read once. Never replay writes or manual API tokens.
+ * @template T
+ * @param {string} token
+ * @param {(token: string) => Promise<T>} read
+ * @returns {Promise<T>}
+ */
+export async function cfRead(token, read) {
+  try {
+    return await read(token)
+  } catch (error) {
+    if (!rejected.test(String(error))) throw error
+    const fresh = await inv('cloudflare_get_valid_token', { rejectedToken: token })
+    return read(fresh)
+  }
+}
