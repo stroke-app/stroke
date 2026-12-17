@@ -202,6 +202,11 @@ pub struct ExportOptions {
     pub include_triggers: bool,
     #[serde(default = "default_true")]
     pub include_views: bool,
+    /// MySQL and SQLite: `DROP TABLE IF EXISTS` before each `CREATE TABLE`,
+    /// as mysqldump's `--add-drop-table`. Off keeps existing tables, and rows
+    /// that clash with theirs fail loudly instead of being skipped.
+    #[serde(default = "default_true")]
+    pub drop_existing: bool,
 }
 
 impl Default for ExportOptions {
@@ -214,6 +219,7 @@ impl Default for ExportOptions {
             include_functions: true,
             include_triggers: true,
             include_views: true,
+            drop_existing: true,
         }
     }
 }
@@ -1217,11 +1223,17 @@ async fn export_sqlite(
         match obj_type.as_str() {
             "table" => {
                 if in_filter(&name) {
+                    if opts.include_schema {
+                        if opts.drop_existing { out.push_str(&format!("DROP TABLE IF EXISTS {};\n", qi(&name))); }
+                        out.push_str(&stmt);
+                    }
                     tables.push(name);
-                    if opts.include_schema { out.push_str(&stmt); }
                 }
             }
-            "view" => if opts.include_views { after.push(stmt) },
+            "view" => if opts.include_views {
+                if opts.drop_existing { after.push(format!("DROP VIEW IF EXISTS {};\n", qi(&name))); }
+                after.push(stmt)
+            },
             "trigger" => if opts.include_triggers && in_filter(&tbl_name) { after.push(stmt) },
             _ => if opts.include_schema && in_filter(&tbl_name) { after.push(stmt) },
         }
@@ -1260,7 +1272,8 @@ async fn export_sqlite(
     Ok(stats)
 }
 
-/// One SQLite table's rows as multi-row `INSERT OR REPLACE` statements.
+/// One SQLite table's rows as multi-row `INSERT` statements. Not `OR REPLACE`:
+/// that silently overwrote rows already in the target.
 async fn sqlite_dump_rows(rep: &Reporter, pool: &sqlx::SqlitePool, table: &str) -> Result<(Chunk, u64), String> {
     let mut chunk = Chunk::new();
     let col_names: Vec<String> = sqlx::query_scalar::<_, String>(
@@ -1278,7 +1291,7 @@ async fn sqlite_dump_rows(rep: &Reporter, pool: &sqlx::SqlitePool, table: &str) 
     let q = format!("SELECT {select_list} FROM {}", qi(table));
 
     let mut batch = InsertBatcher::new(
-        format!("\nINSERT OR REPLACE INTO {} ({col_list}) VALUES", qi(table)),
+        format!("\nINSERT INTO {} ({col_list}) VALUES", qi(table)),
         "",
         SQLITE_BATCH_BYTES,
     );
@@ -2312,7 +2325,11 @@ async fn export_mysql(
     rep.log("info", format!("Starting MySQL export ({} schema{})…", schemas.len(), if schemas.len() == 1 { "" } else { "s" }));
 
     out.push_str(&backup_header("MySQL", schema_filter));
-    out.push_str("SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET AUTOCOMMIT=0;\n\n");
+    out.push_str("SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET AUTOCOMMIT=0;\n");
+    // Rows go in with plain INSERTs, so strict mode reports a value that does
+    // not fit instead of truncating it. Zero dates are allowed (the source
+    // held them), and an explicit 0 in an AUTO_INCREMENT column stays 0.
+    out.push_str("SET SESSION sql_mode = CONCAT_WS(',', REPLACE(REPLACE(@@sql_mode, 'NO_ZERO_IN_DATE', ''), 'NO_ZERO_DATE', ''), 'NO_AUTO_VALUE_ON_ZERO');\n\n");
     // SHOW CREATE for views, routines and triggers on a connection with
     // ANSI_QUOTES off, so the dump uses backticks (see backtick_conn).
     let mut ddl_conn = super::mysql::backtick_conn(pool).await?;
@@ -2499,7 +2516,7 @@ fn push_my_str(buf: &mut String, s: &str) {
     buf.push('\'');
 }
 
-/// One MySQL table: `SHOW CREATE TABLE` plus multi-row `INSERT IGNORE`s.
+/// One MySQL table: `SHOW CREATE TABLE` plus multi-row `INSERT`s.
 ///
 /// Rows are read over the text protocol (an unprepared query), where every value
 /// arrives in the server's own canonical text form - exact DECIMALs, full
@@ -2525,7 +2542,15 @@ async fn my_dump_table(
             .fetch_one(&mut ddl).await
             .map_err(|e| format!("SHOW CREATE TABLE failed: {e}"))?;
         let create_sql = super::mysql::my_text(&row, 1).unwrap_or_default();
-        chunk.put_str(&create_sql.replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1));
+        if opts.drop_existing {
+            // A table left by an earlier restore or an older schema would
+            // otherwise be kept, and its narrower columns would reject or
+            // mangle the rows.
+            chunk.put_str(&format!("DROP TABLE IF EXISTS {};\n", qb(table)));
+            chunk.put_str(&create_sql);
+        } else {
+            chunk.put_str(&create_sql.replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1));
+        }
         chunk.put_str(";\n\n");
     }
     if !opts.include_data { return Ok((chunk, 0)); }
@@ -2543,7 +2568,9 @@ async fn my_dump_table(
                 let cols = row.columns().iter().map(|c| qb(c.name())).collect::<Vec<_>>().join(", ");
                 // Unqualified: the dump's `USE` picks the database, so the
                 // script can be pointed at another one by editing one line.
-                batch = Some(InsertBatcher::new(format!("INSERT IGNORE INTO {} ({cols}) VALUES", qb(table)), "", INSERT_BATCH_BYTES));
+                // Plain INSERT: IGNORE turned every truncation, bad date and
+                // duplicate key into a warning nobody read.
+                batch = Some(InsertBatcher::new(format!("INSERT INTO {} ({cols}) VALUES", qb(table)), "", INSERT_BATCH_BYTES));
             }
             let b = batch.as_mut().expect("batch set above");
             n += 1;
@@ -2711,6 +2738,7 @@ async fn export_d1(
     let in_filter = |t: &str| filter.map_or(true, |f| f.iter().any(|x| x == t));
 
     let mut tables: Vec<String> = Vec::new();
+    let mut creates: Vec<String> = Vec::new();
     let mut after: Vec<String> = Vec::new();
     for row in &ddl_result.rows {
         let obj_type = row.get(type_idx).and_then(|v| v.as_str()).unwrap_or("");
@@ -2724,9 +2752,12 @@ async fn export_d1(
                 // SELECT against them with SQLITE_AUTH.
                 if is_d1_internal_table(name) || !in_filter(name) { continue; }
                 tables.push(name.to_string());
-                if opts.include_schema { out.push_str(&stmt); }
+                if opts.include_schema { creates.push(stmt); }
             }
-            "view" => if opts.include_views { after.push(stmt) },
+            "view" => if opts.include_views {
+                if opts.drop_existing { after.push(format!("DROP VIEW IF EXISTS {};\n", qi(name))); }
+                after.push(stmt)
+            },
             "trigger" => if opts.include_triggers && in_filter(tbl_name) { after.push(stmt) },
             _ => if opts.include_schema && in_filter(tbl_name) { after.push(stmt) },
         }
@@ -2735,7 +2766,8 @@ async fn export_d1(
     // Rows go out parents first: these engines enforce foreign keys on every
     // statement, so a dump in name order (movie_cast before movies) could not
     // be loaded back.
-    if opts.include_data && tables.len() > 1 {
+    let drop_first = opts.include_schema && opts.drop_existing;
+    if (opts.include_data || drop_first) && tables.len() > 1 {
         let mut deps = Vec::with_capacity(tables.len());
         for t in &tables {
             let sql = format!("SELECT DISTINCT \"table\" FROM pragma_foreign_key_list({})", ql(t));
@@ -2746,6 +2778,12 @@ async fn export_d1(
         }
         tables = fk_order(&tables, &deps);
     }
+    if drop_first {
+        // Children first: with foreign keys enforced, dropping a parent that
+        // still has rows pointing at it fails.
+        for t in tables.iter().rev() { out.push_str(&format!("DROP TABLE IF EXISTS {};\n", qi(t))); }
+    }
+    for c in &creates { out.push_str(c); }
 
     rep.plan(tables.iter().map(|t| PlanEntry { schema: None, name: t.clone(), est_rows: None }).collect());
 
@@ -2770,7 +2808,7 @@ async fn export_d1(
         if n > 0 {
             let col_list = data_result.columns.iter().map(|c| qi(&c.name)).collect::<Vec<_>>().join(", ");
             let mut batch = InsertBatcher::new(
-                format!("\nINSERT OR REPLACE INTO {} ({col_list}) VALUES", qi(table)), "", SQLITE_BATCH_BYTES,
+                format!("\nINSERT INTO {} ({col_list}) VALUES", qi(table)), "", SQLITE_BATCH_BYTES,
             );
             for row in &data_result.rows {
                 let buf = batch.row();
@@ -3965,7 +4003,8 @@ mod tests {
         let (bytes, _) = out.finish().unwrap();
         let dump = String::from_utf8(bytes).unwrap();
         assert_eq!(stats.rows, 3300);
-        assert!(dump.matches("INSERT OR REPLACE").count() < 100, "rows should be batched");
+        assert!(dump.matches("INSERT INTO").count() < 100, "rows should be batched");
+        assert!(!dump.contains("OR REPLACE"), "rows must not overwrite existing ones");
 
         let dst = sqlite_pool(&dst_path).await;
         let res = import_sqlite(&rep, &dst, &dump).await.unwrap();
@@ -3986,6 +4025,14 @@ mod tests {
         assert_eq!(trig, 1);
         // FK enforcement is back on for the connection after the restore.
         assert!(sqlx::query("INSERT INTO a_child (id, parent_id) VALUES (99999, 424242)").execute(&dst).await.is_err());
+        // Restoring again over the restored copy replaces its tables cleanly.
+        sqlx::query("UPDATE z_parent SET name = 'changed' WHERE id = 7").execute(&dst).await.unwrap();
+        let res = import_sqlite(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "second restore errors: {:?}", res.errors);
+        let name: String = sqlx::query_scalar("SELECT name FROM z_parent WHERE id = 7").fetch_one(&dst).await.unwrap();
+        assert_eq!(name, "O'Brien; 7\né");
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM a_child").fetch_one(&dst).await.unwrap();
+        assert_eq!(n, 3000);
 
         src.close().await;
         dst.close().await;
@@ -4008,7 +4055,7 @@ mod tests {
         assert_eq!(res.row_count, 2);
         let on_disk = std::fs::read_to_string(&target).unwrap();
         assert_eq!(on_disk.len() as u64, res.bytes);
-        assert!(on_disk.contains("INSERT OR REPLACE INTO \"t\""));
+        assert!(on_disk.contains("INSERT INTO \"t\""));
         assert!(!partial_path(&target).exists());
         src.close().await;
         let _ = std::fs::remove_file(src_path);
@@ -4254,13 +4301,75 @@ mod tests {
         }
     }
 
+    /// Restoring over an older, narrower table used to keep that table and push
+    /// every row through INSERT IGNORE: strings cut, dates zeroed, numbers
+    /// clamped, duplicates dropped, and the restore still reported success.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_restore_never_truncates_rows() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        for db in ["stroke_bk_trunc_src", "stroke_bk_trunc_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        let src = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_trunc_src")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE t (id INT PRIMARY KEY, code VARCHAR(10), d DATE, n INT);
+             INSERT INTO t VALUES (0, 'ABCDEF', '2026-02-27', 999), (1, 'dup', '2026-01-01', 1);",
+        ).execute(&src).await.unwrap();
+        let dst = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_trunc_dst")).await.unwrap();
+        let narrow = "DROP TABLE IF EXISTS t; CREATE TABLE t (id INT PRIMARY KEY, code VARCHAR(3), d DATE, n TINYINT); INSERT INTO t VALUES (1, 'old', NULL, 1);";
+
+        let rep = Reporter::silent();
+        let dump_with = |opts: ExportOptions| {
+            let (rep, src) = (&rep, &src);
+            async move {
+                let mut out = Out::memory();
+                export_mysql(rep, src, Some("stroke_bk_trunc_src"), None, &opts, &mut out).await.unwrap();
+                String::from_utf8(out.finish().unwrap().0).unwrap()
+                    .replace("USE `stroke_bk_trunc_src`;", "USE `stroke_bk_trunc_dst`;")
+            }
+        };
+
+        // Default: the stale table is replaced, every row comes back as it was.
+        let dump = dump_with(ExportOptions::default()).await;
+        assert!(!dump.contains("INSERT IGNORE"), "{dump}");
+        sqlx::raw_sql(narrow).execute(&dst).await.unwrap();
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "restore errors: {:?}", res.errors);
+        let rows: Vec<(i32, String, String, i32)> = sqlx::query_as(
+            "SELECT id, code, CAST(d AS CHAR), n FROM t ORDER BY id",
+        ).fetch_all(&dst).await.unwrap();
+        assert_eq!(rows, vec![(0, "ABCDEF".into(), "2026-02-27".into(), 999), (1, "dup".into(), "2026-01-01".into(), 1)]);
+
+        // Keeping existing tables: the rows that don't fit fail loudly.
+        let dump = dump_with(ExportOptions { drop_existing: false, ..ExportOptions::default() }).await;
+        assert!(!dump.contains("DROP TABLE"), "{dump}");
+        sqlx::raw_sql(narrow).execute(&dst).await.unwrap();
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(!res.errors.is_empty(), "a truncating restore reported success");
+        let old: String = sqlx::query_scalar("SELECT code FROM t WHERE id = 1").fetch_one(&dst).await.unwrap();
+        assert_eq!(old, "old", "an existing row was overwritten");
+        let cut: i64 = sqlx::query_scalar("SELECT count(*) FROM t WHERE code = 'ABC'").fetch_one(&dst).await.unwrap();
+        assert_eq!(cut, 0, "a value was truncated");
+
+        src.close().await;
+        dst.close().await;
+        for db in ["stroke_bk_trunc_src", "stroke_bk_trunc_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
+        }
+    }
+
     /// The app's MySQL pool runs with ANSI_QUOTES (connection.rs), which made
     /// SHOW CREATE write double quotes into the dump, and the mysql client then
     /// rejected CREATE TABLE "t". The dump's DDL must use backticks regardless.
     #[tokio::test(flavor = "multi_thread")]
     async fn live_mysql_dump_ddl_uses_backticks_under_ansi_quotes() {
         let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
-        let base = base.trim_end_matches('/').rsplit_once('/').map(|(b, _)| b.to_string()).unwrap_or(base);
+        // The other live tests take a server URL; this one also accepts a database URL.
+        let trimmed = base.trim_end_matches('/');
+        let base = if trimmed.matches('/').count() > 2 { trimmed.rsplit_once('/').map(|(b, _)| b.to_string()).unwrap_or(base) } else { trimmed.to_string() };
         let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(1).connect(&base).await.unwrap();
         sqlx::query("DROP DATABASE IF EXISTS stroke_bk_ansi").execute(&admin).await.unwrap();
         sqlx::query("CREATE DATABASE stroke_bk_ansi").execute(&admin).await.unwrap();
@@ -4276,7 +4385,7 @@ mod tests {
         let mut out = Out::memory();
         export_mysql(&Reporter::silent(), &pool, Some("stroke_bk_ansi"), None, &ExportOptions::default(), &mut out).await.unwrap();
         let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
-        assert!(dump.contains("CREATE TABLE IF NOT EXISTS `t_ansi`"), "{dump}");
+        assert!(dump.contains("CREATE TABLE `t_ansi`"), "{dump}");
         assert!(!dump.contains("\"t_ansi\"") && !dump.contains("\"note\""), "double quotes in the dump:\n{dump}");
         // The pool itself kept ANSI_QUOTES: the changed mode stayed on the detached connection.
         let mode: String = sqlx::query_scalar("SELECT @@SESSION.sql_mode").fetch_one(&pool).await.unwrap();
