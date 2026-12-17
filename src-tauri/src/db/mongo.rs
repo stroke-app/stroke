@@ -177,16 +177,19 @@ pub fn shell_to_json5(src: &str) -> String {
         ("NumberInt(", "$int"),
         ("UUID(", "$uuid"),
     ];
+    // Unchanged text is copied as `&str` runs, never byte by byte: a byte
+    // pushed as a char is read as Latin-1, which turned "Zoë" into "ZoÃ«".
+    // Every delimiter looked for here is ASCII, so `seg` and `i` only ever
+    // cut the source on a char boundary.
     let mut out = String::with_capacity(src.len());
-    let mut i = 0;
     let bytes = src.as_bytes();
+    let mut i = 0;
+    let mut seg = 0;
     let mut in_str: Option<u8> = None;
-    while i < src.len() {
+    while i < bytes.len() {
         let c = bytes[i];
         if let Some(q) = in_str {
-            out.push(c as char);
-            if c == b'\\' && i + 1 < src.len() {
-                out.push(bytes[i + 1] as char);
+            if c == b'\\' {
                 i += 2;
                 continue;
             }
@@ -198,14 +201,17 @@ pub fn shell_to_json5(src: &str) -> String {
         }
         if c == b'"' || c == b'\'' {
             in_str = Some(c);
-            out.push(c as char);
             i += 1;
             continue;
         }
-        let hit = HELPERS.iter().find(|(name, _)| src[i..].starts_with(name) && (i == 0 || !(bytes[i - 1] as char).is_alphanumeric()));
+        // A helper name starts a word: not after a letter, digit or the
+        // tail of a multi-byte character.
+        let starts_word = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] >= 0x80);
+        let hit = if starts_word { HELPERS.iter().find(|(name, _)| bytes[i..].starts_with(name.as_bytes())) } else { None };
         if let Some((name, key)) = hit {
             let start = i + name.len();
             if let Some(end) = src[start..].find(')') {
+                out.push_str(&src[seg..i]);
                 let arg = src[start..start + end].trim().trim_matches(|c| c == '"' || c == '\'');
                 let arg = if *key == "$date" && arg.len() == 10 { format!("{arg}T00:00:00Z") } else { arg.to_string() };
                 if *key == "$int" {
@@ -214,12 +220,13 @@ pub fn shell_to_json5(src: &str) -> String {
                     out.push_str(&format!("{{\"{key}\": \"{}\"}}", arg.replace('"', "\\\"")));
                 }
                 i = start + end + 1;
+                seg = i;
                 continue;
             }
         }
-        out.push(c as char);
         i += 1;
     }
+    out.push_str(&src[seg.min(bytes.len())..]);
     out
 }
 
@@ -1991,6 +1998,20 @@ mod tests {
     }
 
     #[test]
+    fn shell_literals_keep_non_ascii_text() {
+        let src = r#"{n: "Zoë Müller 東京 😀", 'q': 'é\'s', ü: 1}"#;
+        assert_eq!(shell_to_json5(src), src);
+        assert_eq!(
+            parse_args(r#"{name: "Zoë", city: "東京", at: ISODate("2026-01-01"), e: "😀"}"#).unwrap(),
+            vec![json!({"name": "Zoë", "city": "東京", "at": {"$date": "2026-01-01T00:00:00Z"}, "e": "😀"})]
+        );
+        // A helper right after a multi-byte character is not a word start.
+        assert_eq!(shell_to_json5("éObjectId(1)"), "éObjectId(1)");
+        assert_eq!(parse_filter(r#"{name: "Zoë"}"#).unwrap(), doc! {"name": "Zoë"});
+        assert!(parse_pipeline(r#"[{$match: {city: "東京"}}]"#).unwrap()[0].get_document("$match").unwrap().get_str("city") == Ok("東京"));
+    }
+
+    #[test]
     fn json_bson_round_trip_keeps_types() {
         let stored = doc! {
             "_id": mongodb::bson::oid::ObjectId::parse_str("65a1b2c3d4e5f60718293a4b").unwrap(),
@@ -2069,6 +2090,25 @@ mod tests {
         assert_eq!(docs[1]["ok"], Value::Null);
         let (fmt, docs) = parse_import("x.json", "{\"a\":1}\n{\"a\":2}\n", "", true).unwrap();
         assert_eq!((fmt.as_str(), docs.len()), ("jsonl", 2));
+    }
+
+    /// Non-ASCII text reaches the server intact through the console, the
+    /// filter box and pipelines. Needs a MongoDB on port 27017; uses its own
+    /// database. `cargo test --lib mongo_live_text -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn mongo_live_text_keeps_non_ascii() {
+        let m = connect(&MongoConfig { ssh: None, name: "t".into(), uri: "mongodb://localhost:27017".into(), database: Some("stroke_test_text".into()) }).await.unwrap();
+        query(&m, "db.people.drop()").await.ok();
+        query(&m, r#"db.people.insertOne({name: "Zoë Müller", city: "東京", e: "😀"})"#).await.unwrap();
+        let r = query(&m, r#"db.people.find({name: "Zoë Müller"})"#).await.unwrap();
+        assert_eq!(r.rows.len(), 1, "insert or find mangled the text");
+        let f = find_page_with(&m, "stroke_test_text.people", r#"{city: "東京"}"#, "", "", 0, 10).await.unwrap();
+        assert_eq!(f.docs.len(), 1);
+        assert_eq!(f.docs[0]["name"], "Zoë Müller");
+        assert_eq!(f.docs[0]["e"], "😀");
+        assert_eq!(aggregate_preview(&m, "stroke_test_text.people", r#"[{$match: {name: "Zoë Müller"}}]"#, 3).await.unwrap().len(), 1);
+        query(&m, "db.people.drop()").await.ok();
     }
 
     /// Against dev/nosql MongoDB (port 27017): `cargo test --lib mongo_live -- --ignored`.
