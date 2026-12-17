@@ -1739,6 +1739,8 @@ async fn export_postgres(
              JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
              WHERE n.nspname = ANY($1) AND NOT ix.indisprimary \
                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits pi WHERE pi.inhrelid = i.oid) \
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k \
+                               WHERE k.conindid = i.oid AND k.conrelid = ix.indrelid AND k.contype IN ('p', 'u', 'x')) \
              ORDER BY 1, 2, i.relname"
         )
         .bind(&schemas).fetch_all(&mut *cat).await;
@@ -1755,6 +1757,32 @@ async fn export_postgres(
                 .replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
                 .replacen("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1);
             out.push_str(&safe);
+            out.push_str(";\n");
+        }
+        if !first { out.push('\n'); }
+
+        // ── CHECK, UNIQUE and exclusion constraints ── after the rows, so
+        // they're checked once, and before the foreign keys that may lean
+        // on a UNIQUE. Their indexes come with them (left out above).
+        // Copies a parent or partitioned table hands down are skipped:
+        // adding the constraint to the parent recreates them.
+        let res = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT n.nspname::text, t.relname::text, \
+                    pg_catalog.format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s', n.nspname, t.relname, c.conname, pg_catalog.pg_get_constraintdef(c.oid)) \
+             FROM pg_catalog.pg_constraint c \
+             JOIN pg_catalog.pg_class t ON t.oid = c.conrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+             WHERE c.contype IN ('c', 'u', 'x') AND n.nspname = ANY($1) AND t.relkind IN ('r', 'p') \
+               AND c.coninhcount = 0 AND c.conparentid = 0 \
+             ORDER BY 1, 2, c.contype, c.conname"
+        )
+        .bind(&schemas).fetch_all(&mut *cat).await;
+        let constraints = catalog_or_warn(res, rep, out, "constraints");
+        let mut first = true;
+        for (schema, table, def) in &constraints {
+            if !exported.contains(&(schema.clone(), table.clone())) { continue; }
+            if first { out.push_str("-- Constraints\n"); first = false; }
+            out.push_str(def);
             out.push_str(";\n");
         }
         if !first { out.push('\n'); }
@@ -4271,6 +4299,40 @@ mod tests {
         }
         let code: String = sqlx::query_scalar("INSERT INTO orders (id, qty) VALUES (3, 1) RETURNING code").fetch_one(&dst).await.unwrap();
         assert_eq!(code, "C-2");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// CHECK, UNIQUE and exclusion constraints survive and are enforced.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_constraints_survive() {
+        let setup = r#"
+            CREATE EXTENSION IF NOT EXISTS btree_gist;
+            CREATE TABLE orders (id int PRIMARY KEY, qty int CHECK (qty > 0), sku text CONSTRAINT sku_u UNIQUE,
+                                 CONSTRAINT qty_small CHECK (qty < 1000), CONSTRAINT later CHECK (id > 0) NOT VALID);
+            CREATE TABLE rooms (id int PRIMARY KEY, room int, during tsrange,
+                                EXCLUDE USING gist (room WITH =, during WITH &&));
+            CREATE TABLE lines (id int PRIMARY KEY, sku text REFERENCES orders (sku));
+            CREATE TABLE parent_t (id int CHECK (id > 0));
+            CREATE TABLE child_t () INHERITS (parent_t);
+            CREATE TABLE ev (id int, at date, CONSTRAINT ev_u UNIQUE (id, at), CHECK (id > 0)) PARTITION BY RANGE (at);
+            CREATE TABLE ev_1 PARTITION OF ev FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+            INSERT INTO orders VALUES (1, 5, 'a'), (2, 6, 'b');
+            INSERT INTO rooms VALUES (1, 1, '[2026-01-01 10:00, 2026-01-01 11:00)');
+            INSERT INTO lines VALUES (1, 'a');
+            INSERT INTO ev VALUES (1, '2026-02-01');
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("cons", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        let q = "SELECT conrelid::regclass::text, conname, contype, convalidated, conislocal, coninhcount, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{dump}");
+        let q = "SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1, 2";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{dump}");
+        assert!(sqlx::query("INSERT INTO orders VALUES (3, -5, 'c')").execute(&dst).await.is_err(), "CHECK lost");
+        assert!(sqlx::query("INSERT INTO rooms VALUES (2, 1, '[2026-01-01 10:30, 2026-01-01 12:00)')").execute(&dst).await.is_err(), "EXCLUDE lost");
+        assert!(sqlx::query("INSERT INTO child_t VALUES (-1)").execute(&dst).await.is_err(), "inherited CHECK lost");
+        sqlx::query("INSERT INTO orders VALUES (3, 1, 'c') ON CONFLICT ON CONSTRAINT sku_u DO NOTHING").execute(&dst).await.unwrap();
         src.close().await;
         dst.close().await;
     }
