@@ -153,14 +153,5 @@
       <Icon name="refresh-cw" class={cn('size-3 shrink-0', checkingUpdate && 'animate-spin')} aria-hidden="true" />
       {checkingUpdate ? $tx('launch.checking', 'Checking') : $tx('launch.checkUpdates', 'Check for updates')}
     </button>
-    <span aria-hidden="true">·</span>
-    <span>made with care by
-    <a
-      href="https://nischal-dahal.com.np"
-      target="_blank"
-      rel="noreferrer"
-      class="text-foreground/80 underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-      onclick={(e) => { e.preventDefault(); onopenlink('https://nischal-dahal.com.np') }}
-    >@broisnees</a></span>
   </p>
 </div>

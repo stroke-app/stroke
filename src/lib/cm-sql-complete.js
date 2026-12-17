@@ -31,7 +31,7 @@ import { currentSnippets, snippetsFor } from '$lib/stores/sql-snippets.js'
 import { sqlCompletionContext } from '$lib/sql-complete-context.js'
 import {
   PG_KEYWORDS, DDL_KEYWORDS, DIALECT_KEYWORDS, PG_FUNCTIONS, PG_FUNCTION_FAMILIES, DIALECT_FUNCTIONS,
-  SQL_SNIPPETS, SQL_TYPES, TABLE_CTX_KWS, COLUMN_CTX_KWS, SQL_KW_SET, analyzeQuery, sqlFamily,
+  SQL_SNIPPETS, SQL_TYPES, TABLE_CTX_KWS, COLUMN_CTX_KWS, SQL_KW_SET, analyzeQuery, sqlFamily, isSqlDialect,
 } from '$lib/sql-complete-data.js'
 
 /** @typedef {import('$lib/sql-complete-data.js').SqlSchemaHints} SqlSchemaHints */
@@ -573,6 +573,8 @@ export function sqlCompletionSource(getHints, getDialect) {
   let memo = null
 
   return (context) => {
+    // A console on MongoDB, Redis, Elasticsearch...: nothing here applies.
+    if (!isSqlDialect(getDialect())) return null
     const { state } = context
     // A selected snippet field (`${column}`) is a slot: complete for where it
     // starts, and replace the placeholder text.

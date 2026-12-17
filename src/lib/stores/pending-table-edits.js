@@ -8,8 +8,8 @@
  * Row-index based: only valid while the underlying row set is unchanged. Callers
  * clear the entry whenever rows are refetched/reordered (page, filter, sort).
  *
- * @typedef {{ rowIdx: number, colIdx: number, value: unknown, original: unknown }} StagedEdit
- * @typedef {{ edits: Map<string, StagedEdit>, deletes: Set<number> }} StagedChanges
+ * @typedef {{ rowIdx: number, colIdx: number, value: unknown, original: unknown, primaryKey?: Record<string, unknown> | null }} StagedEdit
+ * @typedef {{ edits: Map<string, StagedEdit>, deletes: Set<number>, deleteKeys: Map<number, Record<string, unknown>> }} StagedChanges
  */
 
 /** @type {Map<string, StagedChanges>} */
@@ -19,8 +19,9 @@ const cache = new Map()
  * @param {string} key
  * @param {Map<string, StagedEdit>} edits
  * @param {Set<number>} deletes
+ * @param {Map<number, Record<string, unknown>>} [deleteKeys]
  */
-export function savePendingChanges(key, edits, deletes) {
+export function savePendingChanges(key, edits, deletes, deleteKeys) {
   if (!key) return
   const hasEdits = (edits?.size ?? 0) > 0
   const hasDeletes = (deletes?.size ?? 0) > 0
@@ -28,7 +29,11 @@ export function savePendingChanges(key, edits, deletes) {
     cache.delete(key)
     return
   }
-  cache.set(key, { edits: new Map(edits), deletes: new Set(deletes) })
+  cache.set(key, {
+    edits: new Map(edits),
+    deletes: new Set(deletes),
+    deleteKeys: new Map(deleteKeys ?? []),
+  })
 }
 
 /**
@@ -37,7 +42,11 @@ export function savePendingChanges(key, edits, deletes) {
  */
 export function loadPendingChanges(key) {
   const v = key ? cache.get(key) : null
-  return { edits: new Map(v?.edits ?? []), deletes: new Set(v?.deletes ?? []) }
+  return {
+    edits: new Map(v?.edits ?? []),
+    deletes: new Set(v?.deletes ?? []),
+    deleteKeys: new Map(v?.deleteKeys ?? []),
+  }
 }
 
 /** @param {string} key */

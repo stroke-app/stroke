@@ -1004,7 +1004,7 @@ macro_rules! ping_if_stale {
 /// and keeps idle time under `STALE_AFTER`, so table opens skip the ping
 /// entirely. A connection that doesn't answer is detached (socket dropped, no
 /// graceful Terminate to wait on) so the pool opens a fresh one in its place.
-pub(crate) async fn keepalive_idle<DB>(pool: &sqlx::Pool<DB>) -> Result<(), String>
+pub(crate) async fn keepalive_idle<DB>(pool: &sqlx::Pool<DB>) -> Result<&'static str, String>
 where
     DB: sqlx::Database,
     for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
@@ -1013,10 +1013,11 @@ where
     const PING_DEADLINE: Duration = Duration::from_secs(5);
     // Never compete with real work: if any connection is checked out the user
     // is doing something, and holding the idle ones for a round trip would make
-    // their next query wait or open a fresh connection. A busy pool is also
-    // proof the path is alive; the next quiet heartbeat sweeps instead.
+    // their next query wait or open a fresh connection. Report "skipped" rather
+    // than "verified" so a stalled checked-out query can't falsely mark a lost
+    // connection recovered.
     if pool.num_idle() < pool.size() as usize {
-        return Ok(());
+        return Ok("skipped");
     }
     // try_acquire takes idle connections only (never opens one, never runs
     // before_acquire), and holding them all makes each one distinct.
@@ -1025,9 +1026,14 @@ where
         idle.push(conn);
     }
     if idle.is_empty() {
-        // Everything is busy, which already proves the connections are live;
-        // still prove the path with one pooled round trip.
-        return sqlx::query("SELECT 1").execute(pool).await.map(|_| ()).map_err(|e| e.to_string());
+        // Pool has no idle connections right now (either empty or grabbed in the
+        // race above). Bound the fallback round trip with the same deadline so
+        // an unreachable server can never wedge the heartbeat forever.
+        return match tokio::time::timeout(PING_DEADLINE, sqlx::query("SELECT 1").execute(pool)).await {
+            Ok(Ok(_)) => Ok("verified"),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!("no answer within {}s", PING_DEADLINE.as_secs())),
+        };
     }
     let results = futures::future::join_all(idle.into_iter().map(|mut conn| async move {
         match tokio::time::timeout(PING_DEADLINE, sqlx::query("SELECT 1").execute(&mut *conn)).await {
@@ -1049,9 +1055,9 @@ where
     }
     // The connection is healthy if any one answered; dead ones were replaced.
     if dead < results.len() {
-        Ok(())
+        Ok("verified")
     } else {
-        results.into_iter().find_map(Result::err).map_or(Ok(()), Err)
+        results.into_iter().find_map(Result::err).map_or(Ok("verified"), Err)
     }
 }
 

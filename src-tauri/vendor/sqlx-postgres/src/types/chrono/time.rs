@@ -39,6 +39,11 @@ impl<'r> Decode<'r, Postgres> for NaiveTime {
             PgValueFormat::Binary => {
                 // TIME is encoded as the microseconds since midnight
                 let us: i64 = Decode::<Postgres>::decode(value)?;
+                // NaiveTime + Duration wraps rather than panics, but a value
+                // outside one day is not a time; refuse it instead of wrapping.
+                if !(0..=86_400_000_000).contains(&us) {
+                    return Err(format!("time out of range: {us} µs").into());
+                }
                 NaiveTime::default() + Duration::microseconds(us)
             }
 

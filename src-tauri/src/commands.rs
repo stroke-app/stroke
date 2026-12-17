@@ -1611,7 +1611,7 @@ pub async fn list_object_comments(
 }
 
 #[tauri::command]
-pub async fn ping_db_connection(state: Db<'_>) -> Result<(), String> {
+pub async fn ping_db_connection(state: Db<'_>) -> Result<String, String> {
     ping_connection(state).await
 }
 
@@ -1718,6 +1718,80 @@ pub async fn pg_get_table_rows(
         nulls_order,
         preview_wide.unwrap_or(true),
         fetch_tag,
+    )
+    .await
+}
+
+/// Same query as `pg_get_table_rows`, packed in the compact `STRW` v1 binary
+/// wire format (`row_wire.rs`) and sent via `tauri::ipc::Response` so large
+/// windows skip JSON escaping in Rust and synchronous `JSON.parse` on the UI
+/// thread during 120 Hz scrolling.
+#[tauri::command]
+pub async fn pg_get_table_rows_bin(
+    state: Db<'_>,
+    schema: String,
+    table: String,
+    limit: i64,
+    offset: i64,
+    search: Option<String>,
+    search_is_regex: Option<bool>,
+    search_case_sensitive: Option<bool>,
+    sort_column: Option<String>,
+    sort_direction: Option<String>,
+    filters: Option<Vec<crate::db::RowFilter>>,
+    include_meta: Option<bool>,
+    include_count: Option<bool>,
+    sorts: Option<Vec<crate::db::SortSpec>>,
+    keyset: Option<crate::db::KeysetCursor>,
+    nulls_order: Option<String>,
+    preview_wide: Option<bool>,
+    fetch_tag: Option<crate::db::FetchTag>,
+) -> Result<tauri::ipc::Response, String> {
+    let _foreground = ForegroundFetch::begin();
+    let rows = get_table_rows(
+        state,
+        schema,
+        table,
+        limit,
+        offset,
+        search,
+        search_is_regex.unwrap_or(false),
+        search_case_sensitive.unwrap_or(false),
+        sort_column,
+        sort_direction,
+        filters,
+        include_meta.unwrap_or(true),
+        include_count.unwrap_or(true),
+        sorts.unwrap_or_default(),
+        keyset,
+        nulls_order,
+        preview_wide.unwrap_or(true),
+        fetch_tag,
+    )
+    .await?;
+    let bytes = crate::db::row_wire::encode_table_rows(&rows)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Lightweight table landmarks for Warp Scroll's Key-Preview HUD (zero-scan
+/// `pg_stats.histogram_bounds` on Postgres; index `MIN`/`MAX` fallback on
+/// SQLite/MySQL). Returns `[]` whenever unavailable.
+#[tauri::command]
+pub async fn pg_table_landmarks(
+    state: Db<'_>,
+    schema: String,
+    table: String,
+    column: String,
+    desc: Option<bool>,
+    filtered: Option<bool>,
+) -> Result<Vec<crate::db::landmarks::TableLandmark>, String> {
+    crate::db::landmarks::table_landmarks(
+        state,
+        schema,
+        table,
+        column,
+        desc.unwrap_or(false),
+        filtered.unwrap_or(false),
     )
     .await
 }

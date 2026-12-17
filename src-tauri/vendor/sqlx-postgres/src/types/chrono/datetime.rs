@@ -52,8 +52,11 @@ impl<'r> Decode<'r, Postgres> for NaiveDateTime {
         Ok(match value.format() {
             PgValueFormat::Binary => {
                 // TIMESTAMP is encoded as the microseconds since the epoch
-                let us = Decode::<Postgres>::decode(value)?;
-                postgres_epoch_datetime() + Duration::microseconds(us)
+                let us: i64 = Decode::<Postgres>::decode(value)?;
+                // `infinity` is i64::MAX; overflowing `+` would panic (and abort).
+                postgres_epoch_datetime()
+                    .checked_add_signed(Duration::microseconds(us))
+                    .ok_or_else(|| format!("timestamp out of range: {us} µs from 2000-01-01"))?
             }
 
             PgValueFormat::Text => {

@@ -270,22 +270,6 @@
     null
   );
 
-  // Section open/collapsed state - persisted across sidebar toggles
-  const SIDEBAR_EXPAND_KEY = 'stroke:sidebar-sections'
-  function loadSidebarSections() {
-    try {
-      const raw = localStorage.getItem(SIDEBAR_EXPAND_KEY)
-      if (raw) return JSON.parse(raw)
-    } catch {}
-    return { tables: true, views: false, matViews: false }
-  }
-  function saveSidebarSection(key, value) {
-    try {
-      const current = loadSidebarSections()
-      localStorage.setItem(SIDEBAR_EXPAND_KEY, JSON.stringify({ ...current, [key]: value }))
-    } catch {}
-  }
-
   const databasesOpen = $derived(sidebarTab === 'databases')
   /** @type {import('$lib/databases.js').DatabaseEntry[]} */
   let dbEntries = $state([]);
@@ -620,7 +604,7 @@
   let tabStripW = $state(0)
   const stripTabs = $derived.by(() => {
     const rem = rootPxFor($appZoom)
-    const slot = 2.125 * rem // w-8 + gap-0.5
+    const slot = 1.875 * rem // w-7 + gap-0.5
     // +1px: the strip's width is whole px, the slots are not.
     const fits = Math.floor((tabStripW + 0.125 * rem + 1) / slot)
     if (!tabStripW || fits >= visibleTabs.length) return { shown: visibleTabs, more: [] }
@@ -2108,7 +2092,7 @@
     <!-- Redis: no tables. The same full-height column, holding the keyspace's
          own navigation (views, databases, namespaces). -->
     <div class="flex min-h-0 flex-1 flex-col">
-      <div class="flex h-(--app-titlebar-h) shrink-0 items-center gap-2 border-b border-sidebar-border/50 pr-3 {isMacChrome ? 'pl-[78px]' : 'pl-3'}" data-tauri-drag-region>
+      <div class="flex h-(--app-titlebar-h) shrink-0 items-center gap-2 border-b border-sidebar-border/50 pr-3 {isMacChrome ? 'pl-[84px]' : 'pl-3'}" data-tauri-drag-region>
         <span class="min-w-0 truncate text-ui-sm font-medium text-foreground" data-tauri-drag-region>{connection?.type === "valkey" ? "Valkey" : "Redis"}</span>
       </div>
       <RedisSidebarNav />
@@ -2130,7 +2114,7 @@
              do with. `ml-auto` is the gap - a fixed one would drift as the sidebar
              is dragged wider. The tablist stays its own element: a tablist holding
              three non-tab buttons is a lie to every screen reader. -->
-        <div class="flex h-(--app-titlebar-h) shrink-0 items-center gap-1 border-b border-sidebar-border/50 pr-2 {isMacChrome ? 'pl-[78px]' : 'pl-2'}" data-tauri-drag-region>
+        <div class="flex h-(--app-titlebar-h) shrink-0 items-center gap-1 border-b border-sidebar-border/50 pr-2.5 {isMacChrome ? 'pl-[84px]' : 'pl-2.5'}" data-tauri-drag-region>
           <div
             role="tablist"
             aria-label="Sidebar sections"
@@ -2151,18 +2135,7 @@
                 tabindex={active ? 0 : -1}
                 disabled={!connectionName}
                 class={cn(
-                  // Full row height, 32px wide: the whole strip is the target, which
-                  // clears 24x24 with room over and lets the accent rail sit on the
-                  // row's own bottom edge. It was a 28px pill with the rail pushed
-                  // 7px below it, so the rail floated in the gap between the pill and
-                  // the border, attached to neither.
-                  // No colour transition: the rail snaps on the switch, so a fading
-                  // pill and icon left two tabs half-lit for 150ms on every change.
-                  "group/tab relative inline-flex h-full w-8 shrink-0 items-center justify-center disabled:pointer-events-none disabled:opacity-40",
-                  // Two cues, not one. Colour alone does not separate four line icons
-                  // at this size, so the selected tab also carries a filled surface and
-                  // an accent rail - the same "which panel am I in" signal the VS Code
-                  // activity bar uses.
+                  "group/tab relative inline-flex h-full w-7 shrink-0 items-center justify-center disabled:pointer-events-none disabled:opacity-40",
                   active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
                 onclick={() => (sidebarTab = tab.id)}
@@ -2185,29 +2158,26 @@
                   })
                 }}
               >
-                <!-- The pill is a child, not the button's own background: the
-                     button spans the full row so its target is generous, while
-                     the shape you see stays 28px and centred. -->
                 <span
                   class={cn(
-                    "pointer-events-none absolute inset-x-0.5 inset-y-1 rounded-md",
+                    "pointer-events-none absolute inset-x-0 inset-y-1.5 rounded-md",
                     active ? "bg-sidebar-accent" : "group-hover/tab:bg-sidebar-accent/50",
                   )}
                   aria-hidden="true"
                 ></span>
-                <Icon name={tab.icon} class="relative size-4 shrink-0" />
+                <Icon name={tab.icon} class="relative size-3.5 shrink-0" />
               </button>
             {/each}
             {#if stripTabs.more.length}
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger
-                  class="group/tab relative inline-flex h-full w-8 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-40 data-[state=open]:text-foreground"
+                  class="group/tab relative inline-flex h-full w-7 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-40 data-[state=open]:text-foreground"
                   disabled={!connectionName}
                   title="More sections"
                   aria-label="More sections"
                 >
-                  <span class="pointer-events-none absolute inset-x-0.5 inset-y-1 rounded-md group-hover/tab:bg-sidebar-accent/50 group-data-[state=open]/tab:bg-sidebar-accent/50" aria-hidden="true"></span>
-                  <Icon name="more-horizontal" class="relative size-4 shrink-0" />
+                  <span class="pointer-events-none absolute inset-x-0 inset-y-1.5 rounded-md group-hover/tab:bg-sidebar-accent/50 group-data-[state=open]/tab:bg-sidebar-accent/50" aria-hidden="true"></span>
+                  <Icon name="more-horizontal" class="relative size-3.5 shrink-0" />
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="start" class="min-w-44">
                   {#each stripTabs.more as tab (tab.id)}
@@ -3512,8 +3482,10 @@
     {/if}
 
     <!-- Footer: app-wide controls as plain icons, the same row height as the
-         status bar beside it (h-8), so the two share one centre line. -->
-    <div class="flex h-8 shrink-0 items-center gap-1 border-t border-sidebar-border/50 px-2.5 in-data-[os=macos]:px-4">
+         status bar beside it (h-8), so the two share one centre line. Balanced
+         horizontal inset keeps the corner icons clear of macOS window rounding
+         and aligned with the sidebar rows on Windows/Linux. -->
+    <div class="flex h-8 shrink-0 items-center gap-1 border-t border-sidebar-border/50 px-2.5 in-data-[os=macos]:px-3.5">
       <button type="button" class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" title={withShortcut('Settings', 'settings.open')} aria-label="Settings" onclick={onopensettings}><Icon name="settings" class="size-3.5 shrink-0" /></button>
       <button type="button" class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" title={$isCurrentThemeDark ? 'Light theme' : 'Dark theme'} aria-label="Toggle theme" onclick={() => toggleLightDark()}><Icon name={$isCurrentThemeDark ? 'sun' : 'moon'} class="size-3.5 shrink-0" /></button>
       <button type="button" class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" title={withShortcut('Keyboard shortcuts', 'help.shortcuts')} aria-label="Keyboard shortcuts" onclick={onopenshortcuts}><Icon name="keyboard" class="size-3.5 shrink-0" /></button>

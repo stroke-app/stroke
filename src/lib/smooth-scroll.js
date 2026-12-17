@@ -22,9 +22,9 @@ const EASE = 0.22
 const EASE_REF_MS = 1000 / 60
 /** Cap on a single frame's step, so a stalled tab doesn't teleport on resume. */
 const MAX_FRAME_MS = 64
-/** Floor on a frame's step. A clock too coarse to resolve the gap between two
- *  frames would otherwise report 0ms, and an ease of zero never converges. */
-const MIN_FRAME_MS = 4
+/** Floor on a single frame's step. Tuned below 144Hz (6.9ms) / 120Hz (8.3ms)
+ *  while guarding against coarse 0ms timer deltas that would stall easing. */
+const MIN_FRAME_MS = 3
 /** Below this many pixels the animation stops and snaps. */
 const EPSILON = 0.5
 /** A "line" of wheel delta, for deltaMode 1 (Firefox / some Linux mice). */
@@ -51,6 +51,21 @@ export function isTrackpadWheel(e) {
   // trackpads / precision touchpads; classic mouse notches are 48/53/100/120px.
   if (!Number.isInteger(primary) || primary < 40) return true
   return false
+}
+
+/**
+ * Keep a precision gesture native through its faster, whole-pixel ticks.
+ * A pause or line/page event starts a fresh classification per scroll area.
+ */
+export function trackpadGesture() {
+  let last = -Infinity
+  return (/** @type {WheelEvent} */ event) => {
+    const now = event.timeStamp
+    if (event.deltaMode !== 0 || now < last || now - last > 120) last = -Infinity
+    if (!isTrackpadWheel(event) && last === -Infinity) return false
+    last = now
+    return true
+  }
 }
 
 /**
@@ -137,6 +152,14 @@ export function createSmoothScroll(el) {
         : Math.min(MAX_FRAME_MS, Math.max(MIN_FRAME_MS, now - _lastFrame))
     _lastFrame = now
     const ease = 1 - Math.pow(1 - EASE, dt / EASE_REF_MS)
+    // A filter, resize or collapsed tree can remove the original target.
+    // Clamping just the position leaves a permanent gap and an endless rAF.
+    const bottom = maxTop()
+    const right = maxLeft()
+    targetTop = clamp(targetTop, bottom)
+    targetLeft = clamp(targetLeft, right)
+    curTop = clamp(curTop, bottom)
+    curLeft = clamp(curLeft, right)
     const dTop = targetTop - curTop
     const dLeft = targetLeft - curLeft
     if (Math.abs(dTop) < EPSILON && Math.abs(dLeft) < EPSILON) {
@@ -150,9 +173,8 @@ export function createSmoothScroll(el) {
       _lastFrame = 0
       return
     }
-    // Re-clamp as we go: content can shrink under us (a filter, a smaller page).
-    curTop = clamp(curTop + dTop * ease, maxTop())
-    curLeft = clamp(curLeft + dLeft * ease, maxLeft())
+    curTop += dTop * ease
+    curLeft += dLeft * ease
     // Written FRACTIONAL on purpose, and rounded only at the landing below.
     //
     // Rounding here instead looks like the obvious fix for the canvas drawing text
@@ -172,6 +194,10 @@ export function createSmoothScroll(el) {
     // Anything that moved the element without going through us (keyboard,
     // scrollbar drag, scrollIntoView) has to be adopted before adding to it.
     if (!raf) sync()
+    // On reversal discard queued travel on that axis. Otherwise a backward
+    // notch can still move several screens forward before reaching its target.
+    if (dy * (targetTop - curTop) < 0) targetTop = curTop
+    if (dx * (targetLeft - curLeft) < 0) targetLeft = curLeft
     const capY = Math.max(1, el.clientHeight) * MAX_PENDING_SCREENS
     const capX = Math.max(1, el.clientWidth) * MAX_PENDING_SCREENS
     if (dy) targetTop = clamp(Math.min(curTop + capY, Math.max(curTop - capY, targetTop + dy)), maxTop())
@@ -205,6 +231,7 @@ export function smoothScroll(node, params = {}) {
   let enabled = params.enabled !== false
   let axis = params.axis ?? 'y'
   let scroller = createSmoothScroll(node)
+  const nativeGesture = trackpadGesture()
 
   /** @param {WheelEvent} e */
   function onWheel(e) {
@@ -212,7 +239,7 @@ export function smoothScroll(node, params = {}) {
     if (e.ctrlKey || e.metaKey) return
     // Trackpads / Precision Touchpads already have native OS momentum; never
     // double-ease them in JS.
-    if (isTrackpadWheel(e)) {
+    if (nativeGesture(e)) {
       scroller.stop()
       scroller.sync()
       return

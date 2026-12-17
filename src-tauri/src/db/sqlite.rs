@@ -10,11 +10,13 @@ const EXECUTE_SQL_MAX_ROWS: usize = 1_000_000_000;
 
 pub fn cell_to_json(row: &sqlx::sqlite::SqliteRow, idx: usize) -> Value {
     // Try types in order matching SQLite's type affinity rules
+    // Integers past 2^53 as strings, or the webview rounds them (#486);
+    // infinities as their names, not null.
     if let Ok(v) = row.try_get::<Option<i64>, _>(idx) {
-        return v.map(|n| json!(n)).unwrap_or(Value::Null);
+        return v.map(super::pg_wire::int_json).unwrap_or(Value::Null);
     }
     if let Ok(v) = row.try_get::<Option<f64>, _>(idx) {
-        return v.map(|n| json!(n)).unwrap_or(Value::Null);
+        return v.map(super::pg_wire::f64_json).unwrap_or(Value::Null);
     }
     if let Ok(v) = row.try_get::<Option<String>, _>(idx) {
         return match v {
@@ -297,6 +299,12 @@ pub async fn get_table_rows(
     // When false, skip the primary-key/foreign-key PRAGMA round-trips - the
     // frontend already holds them for repeat fetches (pagination/sort/filter/live).
     include_meta: bool,
+    // When false, skip `SELECT COUNT(*)` and return total = -1 (window fetches
+    // already know the table length and must not scan millions of rows per page).
+    include_count: bool,
+    // Keyset (cursor) pagination anchor; enables O(log N) B-tree index seeks
+    // both forward (`after = true`) and backward (`after = false`).
+    keyset: Option<crate::db::KeysetCursor>,
     // Null placement ("first"/"last"); None keeps the historical NULLS LAST default.
     nulls_order: Option<String>,
 ) -> Result<TableRows, String> {
@@ -432,44 +440,190 @@ pub async fn get_table_rows(
         out
     };
 
-    // ORDER BY - an explicit NULLS clause keeps ordering consistent when a column
-    // has NULLs; defaults to NULLS LAST when the caller doesn't specify placement.
-    let order_clause = if let Some(col) = sort_column {
-        let dir = sort_direction.as_deref().unwrap_or("asc").to_ascii_uppercase();
-        let dir = if dir == "DESC" { "DESC" } else { "ASC" };
-        let nulls = match nulls_order.as_deref() {
-            Some("first") => "NULLS FIRST",
-            _ => "NULLS LAST",
-        };
-        format!("ORDER BY \"{}\" {dir} {nulls}", col.replace('"', "\"\""))
+    // ORDER BY - omit `NULLS LAST`/`NULLS FIRST` whenever the column is provably
+    // NOT NULL (including INTEGER PRIMARY KEY rowid aliases): SQLite B-tree
+    // indexes store NULLs first on ASC, so appending `NULLS LAST` to a PK sort
+    // forced `USE TEMP B-TREE FOR ORDER BY` (full-table disk sort on every page!).
+    let sort_col_trimmed = sort_column.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let sort_col_not_null = sort_col_trimmed
+        .and_then(|c| pragma_flags.get(c))
+        .is_some_and(|f| !f.nullable || f.auto_generated);
+    let sort_dir_desc = sort_direction
+        .as_deref()
+        .is_some_and(|d| d.eq_ignore_ascii_case("desc"));
+    let build_sqlite_order = |col: &str, desc: bool, not_null: bool| -> String {
+        let dir = if desc { "DESC" } else { "ASC" };
+        let qcol = format!("\"{}\"", col.replace('"', "\"\""));
+        if not_null {
+            format!("ORDER BY {qcol} {dir}")
+        } else {
+            let nulls = match nulls_order.as_deref() {
+                Some("first") => "NULLS FIRST",
+                _ => "NULLS LAST",
+            };
+            format!("ORDER BY {qcol} {dir} {nulls}")
+        }
+    };
+    let order_clause = if let Some(col) = sort_col_trimmed {
+        build_sqlite_order(col, sort_dir_desc, sort_col_not_null)
     } else {
         String::new()
     };
 
-    // COUNT
-    let count_sql = format!("SELECT COUNT(*) FROM {tq} {where_clause}");
-    let mut count_q = sqlx::query(&count_sql);
-    for b in &binds {
-        count_q = count_q.bind(b.clone());
-    }
-    let count_row = count_q
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("Count failed: {e}"))?;
-    let total: i64 = count_row.try_get::<Option<i64>, _>(0).ok().flatten().unwrap_or(0);
+    // COUNT - skip entirely on repeat window fetches (`include_count == false`)
+    // so scrolling a 5M-row SQLite table doesn't re-scan every row per window.
+    let (total, count_sql) = if include_count {
+        let sql = format!("SELECT COUNT(*) FROM {tq} {where_clause}");
+        let mut count_q = sqlx::query(&sql);
+        for b in &binds {
+            count_q = count_q.bind(b.clone());
+        }
+        let count_row = count_q
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("Count failed: {e}"))?;
+        let n: i64 = count_row.try_get::<Option<i64>, _>(0).ok().flatten().unwrap_or(0);
+        (n, sql)
+    } else {
+        (-1, String::new())
+    };
 
-    // ROWS
-    let rows_sql = format!("SELECT * FROM {tq} {where_clause} {order_clause} LIMIT ? OFFSET ?");
-    let mut rows_q = sqlx::query(&rows_sql);
-    for b in &binds {
-        rows_q = rows_q.bind(b.clone());
-    }
-    rows_q = rows_q.bind(limit).bind(offset);
+    // Keyset fast path (O(log N) B-tree seek, both forward and backward).
+    let keyset_ok = keyset.as_ref().filter(|ks| {
+        pragma_flags
+            .get(&ks.column)
+            .is_some_and(|f| !f.nullable || f.auto_generated)
+    });
 
-    let fetched = rows_q
-        .fetch_all(pool)
-        .await
-        .map_err(|e| format!("Query failed: {e}"))?;
+    let mut reverse_rows = false;
+    let rows_sql: String;
+    let mut fetched = if let Some(ks) = keyset_ok {
+        let qcol = format!("\"{}\"", ks.column.replace('"', "\"\""));
+        let op = if ks.after == !ks.desc { ">" } else { "<" };
+        let fetch_desc = if ks.after { ks.desc } else { !ks.desc };
+        let fetch_dir = if fetch_desc { "DESC" } else { "ASC" };
+        reverse_rows = !ks.after;
+        let connector = if where_clause.is_empty() { "WHERE" } else { "AND" };
+        rows_sql = format!(
+            "SELECT * FROM {tq} {where_clause} {connector} {qcol} {op} ? ORDER BY {qcol} {fetch_dir} LIMIT ?"
+        );
+        let mut rows_q = sqlx::query(&rows_sql);
+        for b in &binds {
+            rows_q = rows_q.bind(b.clone());
+        }
+        let dt = pragma_types.get(&ks.column).map(String::as_str).unwrap_or("");
+        rows_q = if dt.contains("int") {
+            match ks.value.parse::<i64>() {
+                Ok(n) => rows_q.bind(n),
+                Err(_) => rows_q.bind(ks.value.clone()),
+            }
+        } else if dt.contains("real") || dt.contains("floa") || dt.contains("doub") || dt.contains("num") || dt.contains("dec") {
+            match ks.value.parse::<f64>() {
+                Ok(f) => rows_q.bind(f),
+                Err(_) => rows_q.bind(ks.value.clone()),
+            }
+        } else {
+            rows_q.bind(ks.value.clone())
+        };
+        rows_q = rows_q.bind(limit);
+        rows_q
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Query failed: {e}"))?
+    } else if include_count
+        && total > 4_000
+        && where_clause.is_empty()
+        && offset > total / 2
+        && offset < total
+        && sort_col_not_null
+        && sort_col_trimmed.is_some()
+    {
+        // Reverse-tail optimization: jumping near the end of a huge table flips
+        // sort direction and scans from the end (e.g. OFFSET 0 instead of 9,995,000).
+        let col = sort_col_trimmed.unwrap();
+        let tail_order = build_sqlite_order(col, !sort_dir_desc, true);
+        let tail_offset = (total - offset - limit).max(0);
+        let tail_limit = (total - offset).min(limit).max(0);
+        reverse_rows = true;
+        let base_sql = format!("SELECT * FROM {tq} {tail_order} LIMIT ? OFFSET ?");
+        let deep_sql = if tail_offset >= 2_000 {
+            Some(format!(
+                "SELECT * FROM {tq} WHERE rowid IN (SELECT rowid FROM {tq} {tail_order} LIMIT ? OFFSET ?) {tail_order}"
+            ))
+        } else {
+            None
+        };
+        if let Some(ref dsql) = deep_sql {
+            match sqlx::query(dsql).bind(tail_limit).bind(tail_offset).fetch_all(pool).await {
+                Ok(r) => {
+                    rows_sql = dsql.clone();
+                    r
+                }
+                Err(_) => {
+                    rows_sql = base_sql;
+                    sqlx::query(&rows_sql)
+                        .bind(tail_limit)
+                        .bind(tail_offset)
+                        .fetch_all(pool)
+                        .await
+                        .map_err(|e| format!("Query failed: {e}"))?
+                }
+            }
+        } else {
+            rows_sql = base_sql;
+            sqlx::query(&rows_sql)
+                .bind(tail_limit)
+                .bind(tail_offset)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("Query failed: {e}"))?
+        }
+    } else if offset >= 2_000 && !order_clause.is_empty() {
+        // Deferred ROWID index join: walk only the index/rowid B-tree for skipped
+        // rows instead of decoding wide row payloads; falls back cleanly on
+        // WITHOUT ROWID tables.
+        let deferred = format!(
+            "SELECT * FROM {tq} WHERE rowid IN (SELECT rowid FROM {tq} {where_clause} {order_clause} LIMIT ? OFFSET ?) {order_clause}"
+        );
+        let mut dq = sqlx::query(&deferred);
+        for b in &binds {
+            dq = dq.bind(b.clone());
+        }
+        dq = dq.bind(limit).bind(offset);
+        match dq.fetch_all(pool).await {
+            Ok(r) => {
+                rows_sql = deferred;
+                r
+            }
+            Err(_) => {
+                rows_sql = format!("SELECT * FROM {tq} {where_clause} {order_clause} LIMIT ? OFFSET ?");
+                let mut rows_q = sqlx::query(&rows_sql);
+                for b in &binds {
+                    rows_q = rows_q.bind(b.clone());
+                }
+                rows_q = rows_q.bind(limit).bind(offset);
+                rows_q
+                    .fetch_all(pool)
+                    .await
+                    .map_err(|e| format!("Query failed: {e}"))?
+            }
+        }
+    } else {
+        rows_sql = format!("SELECT * FROM {tq} {where_clause} {order_clause} LIMIT ? OFFSET ?");
+        let mut rows_q = sqlx::query(&rows_sql);
+        for b in &binds {
+            rows_q = rows_q.bind(b.clone());
+        }
+        rows_q = rows_q.bind(limit).bind(offset);
+        rows_q
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("Query failed: {e}"))?
+    };
+
+    if reverse_rows {
+        fetched.reverse();
+    }
 
     let columns: Vec<ColumnInfo> = fetched
         .first()
@@ -951,6 +1105,31 @@ fn bind_value_typed<'a>(
 }
 
 #[cfg(test)]
+mod big_int_cell_tests {
+    use sqlx::Connection;
+
+    /// Integers past 2^53 ship as strings, and a string id still finds its row (#486).
+    #[tokio::test]
+    async fn big_integers_round_trip() {
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, r REAL);
+                       INSERT INTO t VALUES (1234567890123456789, 'a', 9e999), (1234567890123456788, 'b', 0.5), (42, 'c', 1);")
+            .execute(&mut conn).await.unwrap();
+        let rows = sqlx::query("SELECT id, r FROM t ORDER BY id").fetch_all(&mut conn).await.unwrap();
+        let cells: Vec<_> = rows.iter().map(|r| (super::cell_to_json(r, 0), super::cell_to_json(r, 1))).collect();
+        assert_eq!(cells, [
+            (serde_json::json!(42), serde_json::json!(1.0)),
+            (serde_json::json!("1234567890123456788"), serde_json::json!(0.5)),
+            (serde_json::json!("1234567890123456789"), serde_json::json!("Infinity")),
+        ]);
+        let q = super::bind_value_typed(sqlx::query("UPDATE t SET v = 'z' WHERE id = ?"), &serde_json::json!("1234567890123456789"), "INTEGER");
+        assert_eq!(q.execute(&mut conn).await.unwrap().rows_affected(), 1);
+        let v: String = sqlx::query_scalar("SELECT v FROM t WHERE id = 1234567890123456789").fetch_one(&mut conn).await.unwrap();
+        assert_eq!(v, "z");
+    }
+}
+
+#[cfg(test)]
 mod empty_result_tests {
     use sqlx::Connection;
 
@@ -962,5 +1141,70 @@ mod empty_result_tests {
         let r = super::run_sql(&mut conn, "SELECT id, name FROM t WHERE id < 0").await.unwrap();
         assert!(r.rows.is_empty());
         assert_eq!(r.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "name"]);
+    }
+
+    /// Huge-table fast paths: skipping COUNT(*) on window fetches, bidirectional
+    /// keyset seeks, deferred rowid joins, tail-flip, and index-preserving ORDER BY.
+    #[tokio::test]
+    async fn keyset_deferred_tail_and_skip_count_match_offset_exactly() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE big (id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+             WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 5000)
+             INSERT INTO big (id, label) SELECT x, 'row-' || x FROM cnt;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // 1. include_count: false skips COUNT(*) and returns total = -1.
+        let p0 = super::get_table_rows(
+            &pool, "big", 10, 0, None, false, Some("id".into()), Some("asc".into()),
+            None, false, false, None, None,
+        ).await.unwrap();
+        assert_eq!(p0.total, -1);
+        assert_eq!(p0.rows.len(), 10);
+        assert_eq!(p0.rows[0][0], serde_json::json!(1));
+        assert!(!p0.sql.contains("NULLS LAST"), "NOT NULL PK must not emit NULLS LAST (disables SQLite B-tree index)");
+
+        // 2. Forward keyset seek after id=10 returns 11..20.
+        let ks_fwd = crate::db::KeysetCursor {
+            column: "id".into(), value: "10".into(), sql_type: "integer".into(), after: true, desc: false,
+        };
+        let p1 = super::get_table_rows(
+            &pool, "big", 10, 10, None, false, Some("id".into()), Some("asc".into()),
+            None, false, false, Some(ks_fwd), None,
+        ).await.unwrap();
+        assert_eq!(p1.rows[0][0], serde_json::json!(11));
+        assert_eq!(p1.rows[9][0], serde_json::json!(20));
+
+        // 3. Backward keyset seek before id=21 returns 11..20 in ascending order.
+        let ks_bwd = crate::db::KeysetCursor {
+            column: "id".into(), value: "21".into(), sql_type: "integer".into(), after: false, desc: false,
+        };
+        let p_back = super::get_table_rows(
+            &pool, "big", 10, 10, None, false, Some("id".into()), Some("asc".into()),
+            None, false, false, Some(ks_bwd), None,
+        ).await.unwrap();
+        assert_eq!(p_back.rows[0][0], serde_json::json!(11));
+        assert_eq!(p_back.rows[9][0], serde_json::json!(20));
+
+        // 4. Deep offset (>=2000) deferred rowid join returns exact rows 2501..2510.
+        let deep = super::get_table_rows(
+            &pool, "big", 10, 2500, None, false, Some("id".into()), Some("asc".into()),
+            None, false, false, None, None,
+        ).await.unwrap();
+        assert_eq!(deep.rows[0][0], serde_json::json!(2501));
+        assert_eq!(deep.rows[9][0], serde_json::json!(2510));
+
+        // 5. Tail-flip jump near end of table (offset 4990 of 5000) returns exact 4991..5000.
+        let tail = super::get_table_rows(
+            &pool, "big", 10, 4990, None, false, Some("id".into()), Some("asc".into()),
+            None, false, true, None, None,
+        ).await.unwrap();
+        assert_eq!(tail.total, 5000);
+        assert_eq!(tail.rows[0][0], serde_json::json!(4991));
+        assert_eq!(tail.rows[9][0], serde_json::json!(5000));
     }
 }
