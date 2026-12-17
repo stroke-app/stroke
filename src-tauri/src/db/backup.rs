@@ -1879,6 +1879,26 @@ async fn export_postgres(
         out.push('\n');
     }
 
+    // ── Row level security ── last, so neither the restore's own COPY nor a
+    // materialized view refresh is filtered by it. A policy naming a role
+    // the target lacks is a warning, not a failed restore.
+    if opts.include_schema && !tables.is_empty() {
+        let res = sqlx::query_as::<_, (String, String, String)>(pg_ddl::RLS_SQL).bind(&schemas).fetch_all(&mut *cat).await;
+        let rls = catalog_or_warn(res, rep, out, "row level security");
+        let mut first = true;
+        for (schema, table, stmt) in &rls {
+            if !exported.contains(&(schema.clone(), table.clone())) { continue; }
+            if first { out.push_str("-- Row level security\n"); first = false; }
+            if stmt.starts_with("CREATE POLICY") {
+                out.push_str(&pg_ddl::policy_guarded(stmt));
+            } else {
+                out.push_str(stmt);
+                out.push_str(";\n");
+            }
+        }
+        if !first { out.push('\n'); }
+    }
+
     out.check()?;
     Ok(stats)
 }
@@ -4398,6 +4418,51 @@ mod tests {
             assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
         }
         sqlx::query("REFRESH MATERIALIZED VIEW CONCURRENTLY order_totals").execute(&dst).await.unwrap();
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// RLS stays on (and forced) with its policies; a policy for a role the
+    /// target lacks is skipped with a warning instead of failing the restore.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_row_level_security_survives() {
+        let setup = r#"
+            DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stroke_bk_tenant') THEN CREATE ROLE stroke_bk_tenant; END IF;
+                       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stroke_bk_reader') THEN CREATE ROLE stroke_bk_reader; END IF; END $$;
+            CREATE TABLE orders (id int PRIMARY KEY, email text, qty int);
+            INSERT INTO orders VALUES (1, 'a', 1), (2, 'b', 2);
+            ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE orders FORCE ROW LEVEL SECURITY;
+            CREATE POLICY own_rows ON orders USING (email = current_user);
+            CREATE POLICY no_big ON orders AS RESTRICTIVE FOR INSERT TO stroke_bk_tenant, stroke_bk_reader WITH CHECK (qty < 100);
+            CREATE TABLE open_t (id int);
+            ALTER TABLE open_t ENABLE ROW LEVEL SECURITY;
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("rlsdef", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY 1",
+            "SELECT tablename, policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies ORDER BY 1, 2",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        // The rows went in before RLS was switched on (a superuser sees them all).
+        assert_eq!(pg_rows(&dst, "SELECT * FROM orders ORDER BY id").await, pg_rows(&src, "SELECT * FROM orders ORDER BY id").await);
+
+        // A missing role: the policy is skipped, the restore still succeeds.
+        let dump2 = dump.replace("stroke_bk_tenant", "stroke_bk_no_such_role");
+        let base = std::env::var("STROKE_TEST_PG_URL").unwrap();
+        let admin = sqlx::PgPool::connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rlsdef_dst2 WITH (FORCE)").execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE stroke_bk_rlsdef_dst2").execute(&admin).await.unwrap();
+        let dst2 = sqlx::PgPool::connect(&format!("{base}/stroke_bk_rlsdef_dst2")).await.unwrap();
+        let res = import_postgres(&Reporter::silent(), &dst2, &dump2).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let pols: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_policies").fetch_one(&dst2).await.unwrap();
+        assert_eq!(pols, 1);
+        dst2.close().await;
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rlsdef_dst2 WITH (FORCE)").execute(&admin).await.ok();
         src.close().await;
         dst.close().await;
     }

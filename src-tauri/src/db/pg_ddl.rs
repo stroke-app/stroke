@@ -357,6 +357,44 @@ pub(crate) const AGGREGATES_SQL: &str = r#"
     ORDER BY n.nspname, p.proname, p.oid
 "#;
 
+// ── Row level security ──────────────────────────────────────────────────────
+
+/// `(schema, table, statement)`: `ALTER TABLE … ENABLE / FORCE ROW LEVEL
+/// SECURITY` and `CREATE POLICY …` for every table in `$1` that uses them.
+pub(crate) const RLS_SQL: &str = r#"
+    SELECT n.nspname::text, c.relname::text, s.stmt
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL (
+        SELECT 0 AS ord, NULL::text AS pol, pg_catalog.format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', n.nspname, c.relname) AS stmt
+        WHERE c.relrowsecurity
+        UNION ALL
+        SELECT 1, NULL, pg_catalog.format('ALTER TABLE %I.%I FORCE ROW LEVEL SECURITY', n.nspname, c.relname)
+        WHERE c.relforcerowsecurity
+        UNION ALL
+        SELECT 2, p.polname::text, pg_catalog.format('CREATE POLICY %I ON %I.%I AS %s FOR %s TO %s%s%s',
+                   p.polname, n.nspname, c.relname,
+                   CASE WHEN p.polpermissive THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END,
+                   CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' ELSE 'ALL' END,
+                   (SELECT pg_catalog.string_agg(CASE WHEN r.oid = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(ro.rolname) END, ', '
+                                                 ORDER BY ro.rolname NULLS FIRST)
+                    FROM pg_catalog.unnest(p.polroles) AS r(oid) LEFT JOIN pg_catalog.pg_roles ro ON ro.oid = r.oid),
+                   CASE WHEN p.polqual IS NOT NULL THEN ' USING (' || pg_catalog.pg_get_expr(p.polqual, p.polrelid) || ')' ELSE '' END,
+                   CASE WHEN p.polwithcheck IS NOT NULL THEN ' WITH CHECK (' || pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) || ')' ELSE '' END)
+        FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid
+    ) s
+    WHERE n.nspname = ANY($1) AND c.relkind IN ('r', 'p')
+    ORDER BY 1, 2, s.ord, s.pol
+"#;
+
+/// A `CREATE POLICY` that skips itself, with a warning, when it already
+/// exists or names a role the target doesn't have.
+pub(crate) fn policy_guarded(stmt: &str) -> String {
+    format!(
+        "DO $stroke$ BEGIN\n  {stmt};\nEXCEPTION WHEN duplicate_object THEN NULL;\n  WHEN undefined_object THEN RAISE WARNING 'policy skipped: %', SQLERRM;\nEND $stroke$;\n"
+    )
+}
+
 // ── Views ───────────────────────────────────────────────────────────────────
 
 /// A view or materialized view.
