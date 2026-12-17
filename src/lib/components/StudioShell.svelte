@@ -292,6 +292,9 @@
     shouldWindow,
     stableWindowOrder,
     windowKeepCount,
+    viewportRead,
+    fillMissingRows,
+    requireFullWindow,
     windowsFullyCovered,
   } from '$lib/row-window.js'
   import { readExportRows } from '$lib/table-export-rows.js'
@@ -2147,6 +2150,7 @@
   let editingCell = $state(null)
   // ── Staged (unsaved) cell edits - surfaced as Apply/Reset in the StatusBar ──
   let pendingEditCount = $state(0)
+  let stagedWindows = $state(/** @type {(size: number) => Set<number>} */ (() => new Set()))
   /** @type {() => void | Promise<void>} */
   let applyEdits = $state(() => {})
   /** @type {() => void} */
@@ -2486,8 +2490,6 @@
    *  A failed fetch used to be retried only by the next visible-range emit, so
    *  stopping the scroll left those rows shimmering forever. @type {Map<number, number>} */
   let _windowAttempts = new Map()
-  /** @type {Set<number>} */
-  let _windowFailed = new Set()
   const WINDOW_RETRIES = 3
   /** Set when a keyset window fetch errors - the view then stays on OFFSET. */
   let _windowSeekOff = false
@@ -7582,7 +7584,6 @@ let rowSearch = $state('')
     _windowMs = 0
     _windowSeekOff = false
     _windowAttempts.clear()
-    _windowFailed.clear()
     syncWindowStatus()
   }
 
@@ -7752,9 +7753,6 @@ let rowSearch = $state('')
       : { column: seek.column, value: String(anchor), sqlType: seek.sqlType, after: true, desc: seek.desc }
     const pending = requests
     pending.fetching.add(w)
-    // Re-queued after giving up (a scroll, or the pill's Retry) - it's loading
-    // again, so the grid should say so rather than keep showing the error.
-    if (_windowFailed.delete(w)) syncWindowStatus()
     const t0 = performance.now()
     try {
       // From the mirror when it already holds these rows: a local file read in
@@ -7782,14 +7780,14 @@ let rowSearch = $state('')
       const heavyWindow = limit * (_windowBytesPerRow || 0) > SCREENFUL_FIRST_BYTES || _windowSlow
       if (!local && (limit > VIEWPORT_FIRST_MIN || heavyWindow) && _visStart >= start && _visStart < start + limit && rows[_visStart] === undefined) {
         pending.screenfuls++
-        const from = Math.max(start, _visStart - 20)
-        const count = Math.min(start + limit, Math.max(_visEnd, _visStart) + 60) - from
+        const { start: from, count } = viewportRead(
+          _visStart, Math.max(_visEnd, _visStart), start, start + limit, 20, 59, _windowBytesPerRow,
+        )
         try {
-          const head = await getTableRows(activeSchema, activeTable, Math.min(count, 400), _windowBase + from, { ...currentRowQuery(false), fetchTag: windowFetchTag() })
+          const head = await getTableRows(activeSchema, activeTable, count, _windowBase + from, { ...currentRowQuery(false), fetchTag: windowFetchTag() })
           if (seq !== _windowSeq) return
           const got = head.rows ?? []
-          for (let i = 0; i < got.length; i++) if (rows[from + i] === undefined) rows[from + i] = got[i]
-          rowsChanged(from, got.length)
+          if (fillMissingRows(rows, from, got)) rowsChanged(from, got.length)
           tracePoint(`window ${start} screenful ${got.length} rows ${Math.round(performance.now() - t0)}ms`)
         } catch { /* the full window below still runs */ }
         finally {
@@ -7810,10 +7808,15 @@ let rowSearch = $state('')
       }
       tracePoint(`window ${start} ${local ? 'local' : keyset ? 'seek' : 'offset'} ${Math.round(performance.now() - t0)}ms`)
       const fetched = data.rows ?? []
+      // OFFSET still gives a usable prefix after deletions. A short seek
+      // may have started at the wrong anchor, so wait for its OFFSET retry.
+      if (!keyset && fetched.length < limit && fillMissingRows(rows, start, fetched)) {
+        rowsChanged(start, fetched.length)
+      }
+      requireFullWindow(fetched, limit)
       for (let i = 0; i < fetched.length; i++) rows[start + i] = fetched[i]
       _windowLoaded.add(w)
       _windowAttempts.delete(w)
-      _windowFailed.delete(w)
       rowsChanged(start, fetched.length)
     } catch {
       if (seq !== _windowSeq) return
@@ -7831,7 +7834,7 @@ let rowSearch = $state('')
       const tries = (_windowAttempts.get(w) ?? 0) + 1
       _windowAttempts.set(w, tries)
       if (tries > WINDOW_RETRIES) {
-        _windowFailed.add(w)
+        pending.failed.add(w)
       } else {
         pending.retry(w, tries, () => {
           if (!windowed || seq !== _windowSeq || _windowLoaded.has(w)) return
@@ -7877,8 +7880,12 @@ let rowSearch = $state('')
   function fillRemainingWindows() {
     if (!windowed || requests.fetching.size > 0 || _windowQueue.length > 0) return
     if (_windowCount >= MIRROR_MIN_ROWS || _windowBase !== 0) return
+    // A short table of large values can exceed the cache. Filling it in
+    // the background would repeatedly fetch the windows eviction drops.
+    const keep = windowKeepCount(_windowRows, _windowBytesPerRow, WINDOW_PREFETCH)
+    if (_windowCount > (keep + 1) * _windowRows) return
     for (let w = 0; w * _windowRows < _windowCount; w++) {
-      if (_windowLoaded.has(w) || requests.busy(w) || _windowFailed.has(w)) continue
+      if (_windowLoaded.has(w) || requests.busy(w)) continue
       void fetchWindow(w)
       return
     }
@@ -7895,7 +7902,7 @@ let rowSearch = $state('')
 
   /** Publish fetcher state for the grid's loading pill, only on a real change. */
   function syncWindowStatus() {
-    const failed = _windowFailed.size > 0
+    const failed = requests.hasFailure(Math.floor(_visStart / _windowRows), Math.floor(_visEnd / _windowRows))
     // Slow windows over a fast link are the query's cost (a deep OFFSET reads
     // every row before it), not the connection's: say which, from the ping.
     const cause = _windowSlow && dbLatencyMs != null && dbLatencyMs * 4 < WINDOW_SLOW_MS ? 'query' : 'connection'
@@ -7904,11 +7911,11 @@ let rowSearch = $state('')
     }
   }
 
-  /** "Retry" in the grid's loading pill: re-queue every window that gave up. */
+  /** Retry only failed windows under the loading pill. */
   function retryFailedWindows() {
-    if (!windowed || _windowFailed.size === 0) return
-    const again = [..._windowFailed]
-    _windowFailed.clear()
+    if (!windowed) return
+    const again = requests.retryVisible(Math.floor(_visStart / _windowRows), Math.floor(_visEnd / _windowRows))
+    if (!again.length) return
     for (const w of again) _windowAttempts.delete(w)
     _windowQueue = [...again, ..._windowQueue]
     syncWindowStatus()
@@ -7919,8 +7926,12 @@ let rowSearch = $state('')
   function evictFarWindows(firstW, lastW) {
     if (!windowed) return
     let evicted = false
-    const keep = windowKeepCount(_windowRows)
+    const keep = windowKeepCount(_windowRows, _windowBytesPerRow, WINDOW_PREFETCH)
+    const protectedWindows = stagedWindows(_windowRows)
+    if (editingCell) protectedWindows.add(Math.floor(editingCell.rowIdx / _windowRows))
+    if (inspectorRow != null) protectedWindows.add(Math.floor(inspectorRow / _windowRows))
     for (const w of _windowLoaded) {
+      if (protectedWindows.has(w)) continue
       if (w < firstW - keep || w > lastW + keep) {
         const start = w * _windowRows
         const endI = Math.min(start + _windowRows, _windowCount)
@@ -7946,6 +7957,7 @@ let rowSearch = $state('')
     if (start !== _visStart) _visDir = start > _visStart ? 1 : -1
     _visStart = start
     _visEnd = end
+    if (requests.failed.size) syncWindowStatus()
     const firstW = Math.floor(start / _windowRows)
     const lastW = Math.floor(end / _windowRows)
     if (firstW !== _lastFirstW) {
@@ -7974,8 +7986,6 @@ let rowSearch = $state('')
     }, 300)
   }
 
-  /** Most a gap fetch carries: one quick round trip, not a window. */
-  const GAP_MAX_BYTES = 160_000
   /**
    * Rows on screen that no fetch will paint soon: their window is already on
    * its way, but it started for another part of the screen (the screenful
@@ -8006,12 +8016,10 @@ let rowSearch = $state('')
     // finds the next rows already here instead of asking for each screenful
     // as it arrives. Capped by bytes, so wide rows don't make it a window.
     const screen = Math.max(20, end - start + 1)
-    const byteCap = _windowBytesPerRow > 0 ? Math.max(60, Math.floor(GAP_MAX_BYTES / _windowBytesPerRow)) : 400
-    const cap = Math.min(400, byteCap)
-    const span = to - from + 1
-    const extra = Math.max(0, Math.min(screen * 2, cap - span - 10))
-    const begin = _visDir < 0 ? Math.max(0, from - 10 - extra) : Math.max(0, from - 10)
-    const count = Math.min(cap, to - begin + 1 + (_visDir < 0 ? 10 : extra), _windowCount - begin)
+    const { start: begin, count } = viewportRead(
+      from, to, 0, _windowCount, _visDir < 0 ? 10 + screen * 2 : 10,
+      _visDir < 0 ? 10 : screen * 2, _windowBytesPerRow,
+    )
     const seq = _windowSeq
     const schema = activeSchema
     const table = activeTable
@@ -8023,7 +8031,7 @@ let rowSearch = $state('')
       .then((head) => {
         if (seq !== _windowSeq) return
         const got = head.rows ?? []
-        for (let i = 0; i < got.length; i++) if (rows[begin + i] === undefined) { rows[begin + i] = got[i]; filled++ }
+        filled = fillMissingRows(rows, begin, got)
         if (filled) rowsChanged(begin, got.length)
         tracePoint(`window gap ${begin}+${got.length} rows ${Math.round(performance.now() - t0)}ms`)
       })
@@ -12938,6 +12946,7 @@ let rowSearch = $state('')
                 bind:inspectorRow
                 bind:editingCell
                 bind:pendingEditCount
+                bind:stagedWindows
                 bind:applyEdits
                 bind:copyEditsSql
                 bind:resetEdits

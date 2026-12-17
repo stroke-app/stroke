@@ -267,6 +267,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     onsortchange = /** @type {(sorts: { column: string, direction: 'asc' | 'desc' }[]) => void} */ (() => {}),
     /** Number of staged (unsaved) cell edits. Bindable so the StatusBar can show Apply/Reset. */
     pendingEditCount = $bindable(0),
+    stagedWindows = $bindable(/** @type {(size: number) => Set<number>} */ (() => new Set())),
     /** Assigned by this component; the parent calls these to flush / discard staged edits. */
     applyEdits = $bindable(/** @type {() => void | Promise<void>} */ (() => {})),
     /** Copy the staged changes as SQL instead of running them. */
@@ -2467,6 +2468,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   $effect(() => {
     pendingEditCount = pendingEdits.size + pendingDeletes.size + draftCount;
   });
+
+  // Resolve only when the parent evicts rows. Apply still needs their keys.
+  $effect(() => {
+    stagedWindows = (size) => {
+      const keep = new Set()
+      for (const row of _editedRowSet) keep.add(Math.floor(row / size))
+      for (const row of pendingDeletes) keep.add(Math.floor(row / size))
+      return keep
+    }
+  })
 
   // Surface scroll-to-top / scroll-to-bottom to the parent (→ StatusBar buttons).
   $effect(() => {

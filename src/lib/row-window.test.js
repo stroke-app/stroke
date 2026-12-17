@@ -5,6 +5,9 @@ import {
   WINDOW_ROWS_MAX,
   WINDOW_ROWS_MIN,
   measureRowBytes,
+  viewportRead,
+  requireFullWindow,
+  fillMissingRows,
   pickWindowRows,
   seekKeyFor,
   shouldWindow,
@@ -221,5 +224,42 @@ describe('pickMirrorPage', () => {
     expect(pickMirrorPage(20)).toBe(5000)
     expect(pickMirrorPage(50_000)).toBe(200)
     expect(pickMirrorPage(0)).toBe(2000)
+  })
+})
+
+describe('viewport reads', () => {
+  it('counts serialized UTF-8 bytes, including multi-byte and surrogate pairs', () => {
+    expect(measureRowBytes([['界😀']])).toBe(11)
+  })
+
+  it('puts visible rows before padding in either direction', () => {
+    for (const before of [10, 20, 90]) {
+      expect(viewportRead(50, 80, 0, 100, before, 60, 17_000)).toEqual({ start: 50, count: 9 })
+    }
+    expect(viewportRead(50, 80, 0, 100, 20, 59, 200_000)).toEqual({ start: 50, count: 1 })
+  })
+
+  it('clips padding at both ends and limits unmeasured reads', () => {
+    expect(viewportRead(104, 121, 100, 125, 20, 59, 100)).toEqual({ start: 100, count: 25 })
+    expect(viewportRead(500, 1000, 0, 1200, 20, 59, 0)).toEqual({ start: 500, count: 400 })
+  })
+
+  it('keeps newer rows and skips redraws for duplicate prefixes', () => {
+    const rows = [undefined, [2]]
+    expect(fillMissingRows(rows, 0, [[1], [9]])).toBe(1)
+    expect(fillMissingRows(rows, 0, [[1], [9]])).toBe(0)
+    expect(rows).toEqual([[1], [2]])
+  })
+
+  it('rejects empty and short windows but accepts a correctly sized tail', () => {
+    expect(() => requireFullWindow([], 100)).toThrow()
+    expect(() => requireFullWindow([[1]], 100)).toThrow()
+    expect(() => requireFullWindow([[1]], 1)).not.toThrow()
+  })
+
+  it('budgets wide rows by bytes while retaining prefetched windows', () => {
+    expect(windowKeepCount(100, 17_000, 4)).toBe(19)
+    expect(windowKeepCount(100, 200_000, 4)).toBe(4)
+    expect(windowKeepCount(10_000, 100, 4)).toBe(8)
   })
 })

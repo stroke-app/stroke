@@ -3,6 +3,9 @@
 export class WindowRequests {
   fetching = new Set()
   remote = new Set()
+  /** Exhausted windows stay blocked until explicit retry or a new view.
+   * @type {Set<number>} */
+  failed = new Set()
   screenfuls = 0
   gap = false
   /** @type {Map<number, ReturnType<typeof setTimeout>>} */
@@ -10,7 +13,21 @@ export class WindowRequests {
 
   /** @param {number} w */
   busy(w) {
-    return this.fetching.has(w) || this.retries.has(w)
+    return this.fetching.has(w) || this.retries.has(w) || this.failed.has(w)
+  }
+
+  /** @param {number} first @param {number} last */
+  hasFailure(first, last) {
+    for (let w = first; w <= last; w++) if (this.failed.has(w)) return true
+    return false
+  }
+
+  /** Only restart the windows the user is looking at.
+   * @param {number} first @param {number} last */
+  retryVisible(first, last) {
+    const again = []
+    for (let w = first; w <= last; w++) if (this.failed.delete(w)) again.push(w)
+    return again
   }
 
   /** Visible windows take priority even over a retry at the front. For

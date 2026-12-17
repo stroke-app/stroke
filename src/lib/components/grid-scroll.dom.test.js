@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { SvelteMap } from 'svelte/reactivity'
+import { clearPendingChanges, savePendingChanges } from '../stores/pending-table-edits.js'
 import DataTable from './DataTable.svelte'
 import { flushSync, mount, unmount } from 'svelte'
 
@@ -8,6 +9,7 @@ import { flushSync, mount, unmount } from 'svelte'
 let grid
 afterEach(() => {
   if (grid) unmount(grid)
+  clearPendingChanges('test.protected')
   document.body.replaceChildren()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -39,10 +41,13 @@ function renderGrid(scratchAvailable = true, props = {}) {
   const rows = Array.from({ length: 1000 }, (_, i) => [i, 'item ' + i])
   const columns = [{ name: 'id', dataType: 'int' }, { name: 'name', dataType: 'text' }]
   const versions = new SvelteMap([['data', 0], ['paint', 0]])
+  let stagedWindows = () => new Set()
   grid = mount(DataTable, {
     target: document.body,
     props: {
       columns, rows, ...props,
+      get stagedWindows() { return stagedWindows },
+      set stagedWindows(fn) { stagedWindows = fn },
       get dataVersion() { return versions.get('data') },
       get paintVersion() { return versions.get('paint') },
     },
@@ -67,7 +72,7 @@ function renderGrid(scratchAvailable = true, props = {}) {
     frame()
     return text.mock.calls.length
   }
-  return { scroll, copy, text, frame, el, versions }
+  return { scroll, copy, text, frame, el, versions, stagedWindows }
 }
 
 it('copies the previous painted band on consecutive vertical scroll events', () => {
@@ -155,4 +160,13 @@ it('only animates a visible loading cell and releases the scroll loop when it le
   expect(text).not.toHaveBeenCalled()
   gate.resolve()
   await gate.promise
+})
+
+it('keeps the source windows of staged edits and deletes available after scrolling', () => {
+  savePendingChanges('test.protected', new Map([
+    ['109:1', { rowIdx: 109, colIdx: 1, original: 'item 109', value: 'edited' }],
+  ]), new Set([113, 501]))
+  const { stagedWindows, scroll } = renderGrid(true, { columnWidthsKey: 'test.protected' })
+  scroll(16000)
+  expect(stagedWindows(100)).toEqual(new Set([1, 5]))
 })

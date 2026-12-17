@@ -58,20 +58,21 @@ export const WINDOW_HEAVY_BYTES = 1_500_000
 export const WINDOW_KEEP_ROWS = 80_000
 
 /**
- * Average serialized bytes per row, from up to three sampled rows.
+ * Average serialized bytes per row, from three sampled rows by default.
  * Sampled rather than summed: stringifying a whole page of embedding rows to
  * measure it would cost exactly what the measurement exists to avoid.
- * @param {any[]} sample
+ * @param {any[]} sample @param {number} [samples]
  * @returns {number} bytes per row, or 0 when nothing could be measured
  */
-export function measureRowBytes(sample) {
+export function measureRowBytes(sample, samples = 3) {
   if (!Array.isArray(sample) || sample.length === 0) return 0
+  const encoder = new TextEncoder()
   let bytes = 0
   let n = 0
-  const step = Math.max(1, Math.floor(sample.length / 3))
-  for (let i = 0; i < sample.length && n < 3; i += step) {
+  const step = Math.max(1, Math.floor(sample.length / samples))
+  for (let i = 0; i < sample.length && n < samples; i += step) {
     try {
-      bytes += JSON.stringify(sample[i]).length
+      bytes += encoder.encode(JSON.stringify(sample[i])).byteLength
       n += 1
     } catch {
       // Unstringifiable cell (cyclic / BigInt) - skip this sample row.
@@ -88,6 +89,39 @@ export function pickWindowRows(bytesPerRow) {
   if (!bytesPerRow || bytesPerRow <= 0) return WINDOW_ROWS_DEFAULT
   const rows = Math.round(WINDOW_TARGET_BYTES / bytesPerRow)
   return Math.max(WINDOW_ROWS_MIN, Math.min(WINDOW_ROWS_MAX, rows))
+}
+
+/** Prioritise missing rows over padding. The end is inclusive and the
+ * upper bound is exclusive. Even an oversized row must make progress.
+ * @param {number} first @param {number} last @param {number} lower
+ * @param {number} upper @param {number} before @param {number} after
+ * @param {number} bytesPerRow */
+export function viewportRead(first, last, lower, upper, before, after, bytesPerRow) {
+  const cap = bytesPerRow > 0 ? Math.max(1, Math.min(400, Math.floor(160_000 / bytesPerRow))) : 400
+  const visible = Math.min(last + 1, upper) - first
+  const start = Math.max(lower, first - Math.min(before, Math.max(0, cap - visible)))
+  const count = Math.min(cap, Math.min(upper, last + 1 + after) - start)
+  return { start, count }
+}
+
+/** Fill only empty slots so a late preview cannot replace a newer value.
+ * @param {any[]} rows @param {number} start @param {any[]} fetched */
+export function fillMissingRows(rows, start, fetched) {
+  let filled = 0
+  for (let i = 0; i < fetched.length; i++) {
+    if (rows[start + i] !== undefined) continue
+    rows[start + i] = fetched[i]
+    filled++
+  }
+  return filled
+}
+
+/** A short read can mean a stale count or an incomplete seek. Signal the
+ * existing fallback/retry path before marking any window resident.
+ * @param {any[]} fetched @param {number} limit */
+export function requireFullWindow(fetched, limit) {
+  if (fetched.length !== limit) throw new Error('Incomplete table window')
+  return fetched
 }
 
 /**
@@ -118,12 +152,13 @@ export function windowsFullyCovered(rowsHave, rowsPerWindow) {
   return out
 }
 
-/**
- * Windows kept each side of the viewport - a row budget, so it tracks window size.
- * @param {number} rowsPerWindow
- */
-export function windowKeepCount(rowsPerWindow) {
-  return Math.max(3, Math.round(WINDOW_KEEP_ROWS / Math.max(1, rowsPerWindow)))
+/** Target serialized size on each side. Keep at least the prefetch depth.
+ * @param {number} rowsPerWindow @param {number} [bytesPerRow] @param {number} [prefetch] */
+export function windowKeepCount(rowsPerWindow, bytesPerRow = 0, prefetch = 3) {
+  const size = Math.max(1, rowsPerWindow)
+  const byRows = Math.round(WINDOW_KEEP_ROWS / size)
+  const byBytes = bytesPerRow > 0 ? Math.floor(32 * 1024 * 1024 / (size * bytesPerRow)) : Infinity
+  return Math.max(prefetch, Math.min(byRows, byBytes))
 }
 
 /**

@@ -15,7 +15,7 @@
  * grid's `dataVersion` on `onchange` (rows spliced in place).
  */
 import { resultWindow, resultDrop } from '$lib/api.js'
-import { pickWindowRows } from '$lib/row-window.js'
+import { measureRowBytes, pickWindowRows } from '$lib/row-window.js'
 
 const MAX_INFLIGHT = 2
 const PREFETCH = 2
@@ -72,13 +72,7 @@ export class StoredResultView {
     this.publishFailure(false)
     this.fetching.clear()
     this.queue = []
-    let bytes = 0
-    const step = Math.max(1, Math.floor(firstRows.length / 4))
-    let sampled = 0
-    for (let i = 0; i < firstRows.length && sampled < 4; i += step, sampled++) {
-      try { bytes += JSON.stringify(firstRows[i]).length } catch { bytes += 256 }
-    }
-    this.windowRows = pickWindowRows(sampled ? bytes / sampled : 0)
+    this.windowRows = pickWindowRows(measureRowBytes(firstRows, 4))
     this.count = count
     this.rows = new Array(count)
     for (let i = 0; i < firstRows.length && i < count; i++) this.rows[i] = firstRows[i]

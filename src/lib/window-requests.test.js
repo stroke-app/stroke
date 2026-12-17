@@ -62,3 +62,19 @@ describe('window requests', () => {
     expect(view.finishGap(0, true)).toBe(true)
   })
 })
+
+it('blocks exhausted windows across scrolls until the visible range is retried', () => {
+  const view = new WindowRequests()
+  view.failed.add(1)
+  view.failed.add(7)
+  for (let i = 0; i < 10; i++) {
+    expect(view.next([1, 7], new Set(), 1, 1, null)).toBe(-1)
+  }
+  expect(view.hasFailure(2, 6)).toBe(false)
+  expect(view.hasFailure(6, 7)).toBe(true)
+  expect(view.retryVisible(6, 7)).toEqual([7])
+  expect(view.next([7], new Set(), 7, 7, null)).toBe(0)
+  expect(view.busy(1)).toBe(true)
+  expect(view.retryVisible(6, 7)).toEqual([])
+  expect(new WindowRequests().busy(1)).toBe(false)
+})
