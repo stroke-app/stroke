@@ -1801,24 +1801,50 @@ async fn export_postgres(
         if !first { out.push('\n'); }
     }
 
-    // ── Views ──
+    // ── Views and materialized views ── each after the views it reads. A
+    // materialized view is created empty and refreshed at the very end,
+    // once every table, function and view it may read is in place.
+    let mut refresh: Vec<String> = Vec::new();
     if opts.include_views {
-        let res = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT n.nspname::text, c.relname::text, pg_get_viewdef(c.oid, true) \
-             FROM pg_catalog.pg_class c \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = ANY($1) AND c.relkind = 'v' \
-               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') \
-             ORDER BY 1, 2"
-        )
-        .bind(&schemas).fetch_all(&mut *cat).await;
-        let views = catalog_or_warn(res, rep, out, "views");
+        let views = match pg_ddl::load_views(&mut cat, &schemas).await {
+            Ok(v) => v,
+            Err(e) => {
+                rep.log("warn", format!("Could not export views: {e}"));
+                out.push_str(&format!("-- WARNING: could not export views: {e}\n\n"));
+                Vec::new()
+            }
+        };
         if !views.is_empty() {
             out.push_str("-- Views\n");
-            for (schema, name, def) in &views {
-                out.push_str(&format!("CREATE OR REPLACE VIEW {} AS\n{};\n", qn(schema, name), def.trim().trim_end_matches(';')));
+            for v in &views {
+                out.push_str(&v.create_sql(opts.include_data));
+                if v.materialized && v.populated && opts.include_data {
+                    refresh.push(format!("REFRESH MATERIALIZED VIEW {};\n", v.qname()));
+                }
             }
             out.push('\n');
+        }
+        if views.iter().any(|v| v.materialized) && opts.include_schema {
+            let res = sqlx::query_scalar::<_, String>(
+                "SELECT pg_catalog.pg_get_indexdef(i.oid) \
+                 FROM pg_catalog.pg_index ix \
+                 JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid \
+                 JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+                 WHERE n.nspname = ANY($1) AND t.relkind = 'm' \
+                 ORDER BY n.nspname, t.relname, i.relname"
+            )
+            .bind(&schemas).fetch_all(&mut *cat).await;
+            let idx = catalog_or_warn(res, rep, out, "materialized view indexes");
+            if !idx.is_empty() {
+                out.push_str("-- Materialized view indexes\n");
+                for d in &idx {
+                    out.push_str(&d.replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
+                        .replacen("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1));
+                    out.push_str(";\n");
+                }
+                out.push('\n');
+            }
         }
     }
 
@@ -1845,6 +1871,12 @@ async fn export_postgres(
             out.push_str(";\n");
         }
         if !first { out.push('\n'); }
+    }
+
+    if !refresh.is_empty() {
+        out.push_str("-- Materialized view contents\n");
+        for r in &refresh { out.push_str(r); }
+        out.push('\n');
     }
 
     out.check()?;
@@ -4333,6 +4365,39 @@ mod tests {
         assert!(sqlx::query("INSERT INTO rooms VALUES (2, 1, '[2026-01-01 10:30, 2026-01-01 12:00)')").execute(&dst).await.is_err(), "EXCLUDE lost");
         assert!(sqlx::query("INSERT INTO child_t VALUES (-1)").execute(&dst).await.is_err(), "inherited CHECK lost");
         sqlx::query("INSERT INTO orders VALUES (3, 1, 'c') ON CONFLICT ON CONSTRAINT sku_u DO NOTHING").execute(&dst).await.unwrap();
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Views on views (created in reverse name order) and materialized views
+    /// with their indexes restore, populated.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_views_restore_in_dependency_order() {
+        let setup = r#"
+            CREATE SCHEMA analytics;
+            CREATE TABLE orders (id int PRIMARY KEY, qty int);
+            INSERT INTO orders SELECT g, g % 5 FROM generate_series(1, 50) g;
+            CREATE VIEW c_view AS SELECT * FROM orders WHERE qty > 1;
+            CREATE VIEW b_view AS SELECT * FROM c_view WHERE qty > 2;
+            CREATE VIEW a_view WITH (security_barrier) AS SELECT count(*) AS n FROM b_view;
+            CREATE MATERIALIZED VIEW order_totals AS SELECT qty, count(*) AS n FROM b_view GROUP BY qty;
+            CREATE UNIQUE INDEX order_totals_qty ON order_totals (qty);
+            CREATE VIEW analytics.a_on_totals AS SELECT sum(n) AS total FROM order_totals;
+            CREATE MATERIALIZED VIEW analytics.empty_mv AS SELECT 1 AS x WITH NO DATA;
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("views", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT * FROM a_view",
+            "SELECT * FROM order_totals ORDER BY qty",
+            "SELECT * FROM analytics.a_on_totals",
+            "SELECT relname, relkind, relispopulated, reloptions FROM pg_class WHERE relkind IN ('v', 'm') AND relnamespace IN ('public'::regnamespace, 'analytics'::regnamespace) ORDER BY 1",
+            "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'order_totals'",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        sqlx::query("REFRESH MATERIALIZED VIEW CONCURRENTLY order_totals").execute(&dst).await.unwrap();
         src.close().await;
         dst.close().await;
     }

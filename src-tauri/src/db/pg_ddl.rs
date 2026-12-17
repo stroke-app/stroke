@@ -357,6 +357,98 @@ pub(crate) const AGGREGATES_SQL: &str = r#"
     ORDER BY n.nspname, p.proname, p.oid
 "#;
 
+// ── Views ───────────────────────────────────────────────────────────────────
+
+/// A view or materialized view.
+#[derive(Debug, Clone)]
+pub(crate) struct PgView {
+    pub oid: i64,
+    pub schema: String,
+    pub name: String,
+    pub materialized: bool,
+    pub def: String,
+    pub populated: bool,
+    pub reloptions: Vec<String>,
+    /// Relations its query reads.
+    deps: Vec<i64>,
+}
+
+impl PgView {
+    pub fn qname(&self) -> String { qn(&self.schema, &self.name) }
+
+    /// `CREATE VIEW` / `CREATE MATERIALIZED VIEW`. A materialized view is
+    /// created empty when `no_data`, to be refreshed once everything it reads
+    /// is loaded.
+    pub fn create_sql(&self, no_data: bool) -> String {
+        let with = if self.reloptions.is_empty() { String::new() } else { format!(" WITH ({})", self.reloptions.join(", ")) };
+        let body = self.def.trim().trim_end_matches(';');
+        if self.materialized {
+            let data = if no_data { "\nWITH NO DATA" } else { "" };
+            format!("CREATE MATERIALIZED VIEW IF NOT EXISTS {}{with} AS\n{body}{data};\n", self.qname())
+        } else {
+            format!("CREATE OR REPLACE VIEW {}{with} AS\n{body};\n", self.qname())
+        }
+    }
+}
+
+/// Views and materialized views in `schemas`, each after the views it reads.
+pub(crate) async fn load_views(conn: &mut PgConnection, schemas: &[String]) -> Result<Vec<PgView>, String> {
+    let rows = sqlx::query(&format!(
+        "SELECT c.oid::int8, n.nspname::text, c.relname::text, c.relkind = 'm', pg_catalog.pg_get_viewdef(c.oid, true), \
+                c.relispopulated, COALESCE(c.reloptions, '{{}}')::text[], \
+                ARRAY(SELECT DISTINCT d.refobjid::int8 FROM pg_catalog.pg_rewrite r \
+                      JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = r.oid \
+                       AND d.refclassid = 'pg_catalog.pg_class'::regclass \
+                      WHERE r.ev_class = c.oid AND d.refobjid <> c.oid) \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = ANY($1) AND c.relkind IN ('v', 'm') AND {NOT_EXT_CLASS} \
+         ORDER BY 2, 3"
+    ))
+    .bind(schemas).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
+    let views: Vec<PgView> = rows.iter().map(|r| PgView {
+        oid: r.try_get(0).unwrap_or_default(),
+        schema: r.try_get(1).unwrap_or_default(),
+        name: r.try_get(2).unwrap_or_default(),
+        materialized: r.try_get(3).unwrap_or(false),
+        def: r.try_get(4).unwrap_or_default(),
+        populated: r.try_get(5).unwrap_or(true),
+        reloptions: r.try_get(6).unwrap_or_default(),
+        deps: r.try_get(7).unwrap_or_default(),
+    }).collect();
+    Ok(order_by_deps(views, |v| v.oid, |v| &v.deps))
+}
+
+/// Stable order with every item after the items it depends on. Dependencies
+/// outside the list are ignored; a cycle keeps the original order.
+fn order_by_deps<T>(items: Vec<T>, id: impl Fn(&T) -> i64, deps: impl Fn(&T) -> &[i64]) -> Vec<T> {
+    let pos: HashMap<i64, usize> = items.iter().enumerate().map(|(i, t)| (id(t), i)).collect();
+    let mut state = vec![0u8; items.len()]; // 0 new, 1 visiting, 2 done
+    let mut order = Vec::with_capacity(items.len());
+    // Iterative DFS, so a long chain can't overflow the stack.
+    for start in 0..items.len() {
+        if state[start] != 0 { continue; }
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        state[start] = 1;
+        while let Some(&mut (i, ref mut next)) = stack.last_mut() {
+            let ds = deps(&items[i]);
+            if *next < ds.len() {
+                let d = ds[*next];
+                *next += 1;
+                if let Some(&j) = pos.get(&d) {
+                    if state[j] == 0 { state[j] = 1; stack.push((j, 0)); }
+                }
+            } else {
+                state[i] = 2;
+                order.push(i);
+                stack.pop();
+            }
+        }
+    }
+    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
 // ── Types ───────────────────────────────────────────────────────────────────
 
 /// A user-defined enum, composite, domain or range type.
@@ -636,6 +728,23 @@ mod tests {
         let mut e = ty(3, "mood", "e", vec![]);
         e.labels = vec!["ok".into(), "it's".into()];
         assert_eq!(e.create_sql(true), r#"CREATE TYPE "public"."mood" AS ENUM ('ok', 'it''s')"#);
+    }
+
+    #[test]
+    fn views_come_after_the_views_they_read() {
+        let v = |oid: i64, name: &str, deps: Vec<i64>| PgView {
+            oid, schema: "public".into(), name: name.into(), materialized: false, def: "SELECT 1".into(),
+            populated: true, reloptions: vec![], deps,
+        };
+        // a_view reads b_view reads c_view (plus a table, 99, not in the list).
+        let names: Vec<String> = order_by_deps(vec![v(1, "a_view", vec![2]), v(2, "b_view", vec![3, 99]), v(3, "c_view", vec![99])], |x| x.oid, |x| &x.deps)
+            .into_iter().map(|x| x.name).collect();
+        assert_eq!(names, ["c_view", "b_view", "a_view"]);
+        // A cycle still lists everything once.
+        assert_eq!(order_by_deps(vec![v(1, "x", vec![2]), v(2, "y", vec![1])], |x| x.oid, |x| &x.deps).len(), 2);
+        let mut m = v(4, "totals", vec![]);
+        m.materialized = true;
+        assert_eq!(m.create_sql(true), "CREATE MATERIALIZED VIEW IF NOT EXISTS \"public\".\"totals\" AS\nSELECT 1\nWITH NO DATA;\n");
     }
 
     #[test]
