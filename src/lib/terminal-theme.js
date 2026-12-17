@@ -14,42 +14,206 @@
 let ctx = null
 
 /**
- * A CSS colour expression (a token, `var()`, `color-mix()`) as [r, g, b], or
- * null when it does not resolve here.
+ * Resolve a CSS colour expression (a token, `var()`, `color-mix()`) to its
+ * computed colour string in `host`, or null when it is unset or invalid.
+ *
+ * Uses two fresh elements inside wrappers with distinct sentinel colours rather
+ * than mutating a single probe's `style.color` between synchronous
+ * `getComputedStyle` reads:
+ *   1. macOS WKWebView returns a STALE computed colour when `style.color` is
+ *      reassigned to another `var(--...)` on the same element (see canvas-table.js).
+ *   2. Comparing against the host's inherited colour failed for `var(--foreground)`
+ *      because the host itself inherits `var(--foreground)`.
+ * With two distinct wrapper sentinels, every valid expression (including
+ * `var(--foreground)` and even a sentinel colour itself) produces identical
+ * computed colours on both probes, while an unset/invalid token falls back to
+ * inheritance and produces two different strings.
+ *
  * @param {string} expr
  * @param {HTMLElement} host where the probe goes, so scoped tokens apply
- * @returns {[number, number, number] | null}
+ * @returns {string | null}
  */
-function rgbOf(expr, host) {
-  const probe = document.createElement('span')
-  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none'
-  host.appendChild(probe)
-  probe.style.color = 'var(--stroke-unset-token)'
-  const unset = getComputedStyle(probe).color
-  probe.style.color = expr
-  const color = getComputedStyle(probe).color
-  probe.remove()
-  // An unknown token makes the declaration invalid at computed-value time, and
-  // the probe then inherits: the same colour as the deliberately unset one.
-  if (!color || color === unset) return null
-  if (!ctx) {
+function resolveColorString(expr, host) {
+  const parent = host?.isConnected ? host : document.body
+  if (!parent) return null
+
+  /** @param {HTMLElement} target @param {string} sentinel */
+  const readOn = (target, sentinel) => {
+    const wrap = document.createElement('span')
+    wrap.setAttribute('aria-hidden', 'true')
+    wrap.style.cssText = `position:absolute;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;color:${sentinel}`
+    const probe = document.createElement('span')
+    probe.style.color = expr
+    wrap.appendChild(probe)
+    target.appendChild(wrap)
+    const color = getComputedStyle(probe).color
+    wrap.remove()
+    return color
+  }
+
+  let a = readOn(parent, 'rgb(1, 2, 3)')
+  let b = readOn(parent, 'rgb(4, 5, 6)')
+  if (!a && parent !== document.body && document.body) {
+    a = readOn(document.body, 'rgb(1, 2, 3)')
+    b = readOn(document.body, 'rgb(4, 5, 6)')
+  }
+  if (!a || a !== b) return null
+  return a
+}
+
+/** @param {number} c linear sRGB component */
+function linearToSrgbByte(c) {
+  const clamped = Math.max(0, Math.min(1, c))
+  const v = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * (clamped ** (1 / 2.4)) - 0.055
+  return Math.round(Math.max(0, Math.min(1, v)) * 255)
+}
+
+/** @param {string | undefined} raw */
+function parseAlpha(raw) {
+  if (!raw) return 1
+  const s = raw.trim()
+  if (s === 'none') return 0
+  const n = parseFloat(s)
+  if (!Number.isFinite(n)) return 1
+  return Math.max(0, Math.min(1, s.endsWith('%') ? n / 100 : n))
+}
+
+/**
+ * Pure-JS fallback parser for resolved CSS colours (`rgb()`, `rgba()`, `#hex`,
+ * `color(srgb ...)`, `oklab()`, `oklch()`) in case Canvas2D is unavailable or
+ * declines to parse a CSS Color 4 string.
+ * @param {string} color
+ * @returns {{ rgb: [number, number, number], alpha: number } | null}
+ */
+export function parseCssColor(color) {
+  const s = color.trim()
+  if (!s) return null
+
+  const hexMatch = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s)
+  if (hexMatch) {
+    const h = hexMatch[1]
+    if (h.length === 3 || h.length === 4) {
+      const r = parseInt(h[0] + h[0], 16)
+      const g = parseInt(h[1] + h[1], 16)
+      const b = parseInt(h[2] + h[2], 16)
+      const a = h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1
+      return { rgb: [r, g, b], alpha: a }
+    }
+    const r = parseInt(h.slice(0, 2), 16)
+    const g = parseInt(h.slice(2, 4), 16)
+    const b = parseInt(h.slice(4, 6), 16)
+    const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1
+    return { rgb: [r, g, b], alpha: a }
+  }
+
+  const rgbMatch = /^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i.exec(s)
+  if (rgbMatch) {
+    const ch = (/** @type {string} */ raw) => {
+      const n = parseFloat(raw)
+      const v = raw.endsWith('%') ? (n / 100) * 255 : n
+      return Math.round(Math.max(0, Math.min(255, v)))
+    }
+    return { rgb: [ch(rgbMatch[1]), ch(rgbMatch[2]), ch(rgbMatch[3])], alpha: parseAlpha(rgbMatch[4]) }
+  }
+
+  const srgbMatch = /^color\(\s*srgb\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/i.exec(s)
+  if (srgbMatch) {
+    const ch = (/** @type {string} */ raw) => {
+      if (raw === 'none') return 0
+      const n = parseFloat(raw)
+      if (!Number.isFinite(n)) return 0
+      const v = raw.endsWith('%') ? n / 100 : n
+      return Math.round(Math.max(0, Math.min(1, v)) * 255)
+    }
+    return { rgb: [ch(srgbMatch[1]), ch(srgbMatch[2]), ch(srgbMatch[3])], alpha: parseAlpha(srgbMatch[4]) }
+  }
+
+  const okMatch = /^(oklch|oklab)\(\s*([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/i.exec(s)
+  if (okMatch) {
+    const fn = okMatch[1].toLowerCase()
+    const num = (/** @type {string} */ raw, pctScale = 1) => {
+      if (raw === 'none') return 0
+      const n = parseFloat(raw)
+      if (!Number.isFinite(n)) return 0
+      return raw.endsWith('%') ? (n / 100) * pctScale : n
+    }
+    const L = num(okMatch[2], 1)
+    let a = 0
+    let b = 0
+    if (fn === 'oklch') {
+      const C = num(okMatch[3], 0.4)
+      const hRaw = okMatch[4].toLowerCase()
+      let hRad = 0
+      if (hRaw !== 'none') {
+        const hVal = parseFloat(hRaw)
+        if (Number.isFinite(hVal)) {
+          if (hRaw.endsWith('rad')) hRad = hVal
+          else if (hRaw.endsWith('grad')) hRad = (hVal * Math.PI) / 200
+          else if (hRaw.endsWith('turn')) hRad = hVal * Math.PI * 2
+          else hRad = (hVal * Math.PI) / 180
+        }
+      }
+      a = C * Math.cos(hRad)
+      b = C * Math.sin(hRad)
+    } else {
+      a = num(okMatch[3], 0.4)
+      b = num(okMatch[4], 0.4)
+    }
+    const l_ = L + 0.3963377774 * a + 0.2158037573 * b
+    const m_ = L - 0.1055613458 * a - 0.0638541728 * b
+    const s_ = L - 0.0894841775 * a - 1.2914855480 * b
+    const l = l_ * l_ * l_
+    const m = m_ * m_ * m_
+    const s3 = s_ * s_ * s_
+    const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s3
+    const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s3
+    const lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s3
+    return {
+      rgb: [linearToSrgbByte(lr), linearToSrgbByte(lg), linearToSrgbByte(lb)],
+      alpha: parseAlpha(okMatch[5]),
+    }
+  }
+
+  return null
+}
+
+/**
+ * A CSS colour expression (a token, `var()`, `color-mix()`) as
+ * `{ rgb: [r, g, b], alpha }`, or null when it does not resolve here.
+ * @param {string} expr
+ * @param {HTMLElement} host where the probe goes, so scoped tokens apply
+ * @returns {{ rgb: [number, number, number], alpha: number } | null}
+ */
+function colorOf(expr, host) {
+  const color = resolveColorString(expr, host)
+  if (!color) return null
+  if (!ctx && typeof document !== 'undefined') {
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
     ctx = canvas.getContext('2d', { willReadFrequently: true })
   }
-  if (!ctx) return null
-  ctx.clearRect(0, 0, 1, 1)
-  // Rasterised over opaque black is wrong for a translucent token (the Glass
-  // themes' panel is a few percent white): read its alpha separately.
-  ctx.fillStyle = color
-  ctx.fillRect(0, 0, 1, 1)
-  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
-  lastAlpha = a / 255
-  return [r, g, b]
+  if (ctx) {
+    // Sentinel reset: an unparseable colour string leaves `fillStyle` untouched,
+    // so never let a failed parse silently reuse the previous call's colour.
+    ctx.fillStyle = '#010203'
+    ctx.fillStyle = color
+    let accepted = ctx.fillStyle !== '#010203'
+    if (!accepted) {
+      ctx.fillStyle = '#040506'
+      ctx.fillStyle = color
+      accepted = ctx.fillStyle !== '#040506'
+    }
+    if (accepted) {
+      ctx.clearRect(0, 0, 1, 1)
+      // Rasterised over opaque black is wrong for a translucent token (the Glass
+      // themes' panel is a few percent white): read its alpha separately.
+      ctx.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+      return { rgb: [r, g, b], alpha: a / 255 }
+    }
+  }
+  return parseCssColor(color)
 }
-
-/** Alpha of the colour `rgbOf` resolved last (1 = opaque). */
-let lastAlpha = 1
 
 /**
  * Whether the terminal's surface lets the window show through - the Glass
@@ -58,8 +222,8 @@ let lastAlpha = 1
  * @param {HTMLElement} host
  */
 export function terminalIsTranslucent(host) {
-  rgbOf('var(--panel, var(--background))', host)
-  return lastAlpha < 0.98
+  const panel = colorOf('var(--panel, var(--background))', host)
+  return !!panel && panel.alpha < 0.98
 }
 
 /** @param {[number, number, number]} rgb @param {number} [alpha] 0..1 */
@@ -82,16 +246,18 @@ function luminance(/** @type {[number, number, number]} */ [r, g, b]) {
  * @returns {import('@xterm/xterm').ITheme}
  */
 export function terminalTheme(host) {
+  const docDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
   // The SQL editor's surface, so the two read as one family.
-  let bg = rgbOf('var(--panel, var(--background))', host) ?? [10, 10, 10]
-  const clear = lastAlpha < 0.98
+  const panel = colorOf('var(--panel, var(--background))', host)
+  const clear = !!panel && panel.alpha < 0.98
+  let bg = panel?.rgb ?? (docDark ? [10, 10, 10] : [250, 250, 250])
   // A see-through panel's own rgb is meaningless as a surface; judge dark or
-  // light from the text instead, and stand in the popover colour for the
-  // cursor's inner colour (the one place a concrete background is needed).
-  if (clear) bg = rgbOf('var(--popover)', host) ?? bg
+  // light from the popover colour (and stand it in for cursorAccent, the one
+  // place a concrete background is needed).
+  if (clear) bg = colorOf('var(--popover)', host)?.rgb ?? bg
   const dark = luminance(bg) < 0.25
   /** @param {string} expr @param {[number, number, number]} fallback */
-  const rgb = (expr, fallback) => rgbOf(expr, host) ?? fallback
+  const rgb = (expr, fallback) => colorOf(expr, host)?.rgb ?? fallback
   const fg = rgb('var(--foreground)', dark ? [229, 229, 229] : [26, 26, 26])
   const muted = rgb('var(--muted-foreground)', dark ? [160, 160, 160] : [100, 100, 100])
   const surface = rgb('var(--muted)', dark ? [38, 38, 38] : [235, 235, 235])
