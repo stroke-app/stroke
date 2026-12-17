@@ -81,6 +81,24 @@ describe("parseCellInput — timestamps", () => {
   });
 });
 
+describe('parseCellInput — numbers', () => {
+  it('keeps 64-bit integers past 2^53 exact, as text', () => {
+    expect(parseCellInput('42', 'int8')).toEqual({ ok: true, value: 42 })
+    expect(parseCellInput('1234567890123456789', 'bigint')).toEqual({ ok: true, value: '1234567890123456789' })
+    expect(parseCellInput('-9223372036854775808', 'int8')).toEqual({ ok: true, value: '-9223372036854775808' })
+    expect(parseCellInput('18446744073709551615', 'bigint unsigned')).toEqual({ ok: true, value: '18446744073709551615' })
+    expect(parseCellInput('9223372036854775808', 'int8').ok).toBe(false)
+    expect(parseCellInput('-1', 'bigint unsigned')).toEqual({ ok: true, value: -1 })
+  })
+
+  it('takes NaN and the infinities by name for float and numeric columns', () => {
+    expect(parseCellInput('nan', 'float8')).toEqual({ ok: true, value: 'NaN' })
+    expect(parseCellInput('-Infinity', 'real')).toEqual({ ok: true, value: '-Infinity' })
+    expect(parseCellInput('inf', 'numeric')).toEqual({ ok: true, value: 'Infinity' })
+    expect(parseCellInput('NaN', 'money').ok).toBe(false)
+  })
+})
+
 describe('asBooleanValue', () => {
   it('reads 0/1 stored booleans as false/true', () => {
     expect(asBooleanValue(0)).toBe(false)

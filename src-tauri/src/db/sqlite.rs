@@ -10,11 +10,13 @@ const EXECUTE_SQL_MAX_ROWS: usize = 1_000_000_000;
 
 pub fn cell_to_json(row: &sqlx::sqlite::SqliteRow, idx: usize) -> Value {
     // Try types in order matching SQLite's type affinity rules
+    // Integers past 2^53 as strings, or the webview rounds them (#486);
+    // infinities as their names, not null.
     if let Ok(v) = row.try_get::<Option<i64>, _>(idx) {
-        return v.map(|n| json!(n)).unwrap_or(Value::Null);
+        return v.map(super::pg_wire::int_json).unwrap_or(Value::Null);
     }
     if let Ok(v) = row.try_get::<Option<f64>, _>(idx) {
-        return v.map(|n| json!(n)).unwrap_or(Value::Null);
+        return v.map(super::pg_wire::f64_json).unwrap_or(Value::Null);
     }
     if let Ok(v) = row.try_get::<Option<String>, _>(idx) {
         return match v {
@@ -947,6 +949,31 @@ fn bind_value_typed<'a>(
             q.bind(s.clone())
         }
         other => q.bind(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod big_int_cell_tests {
+    use sqlx::Connection;
+
+    /// Integers past 2^53 ship as strings, and a string id still finds its row (#486).
+    #[tokio::test]
+    async fn big_integers_round_trip() {
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, r REAL);
+                       INSERT INTO t VALUES (1234567890123456789, 'a', 9e999), (1234567890123456788, 'b', 0.5), (42, 'c', 1);")
+            .execute(&mut conn).await.unwrap();
+        let rows = sqlx::query("SELECT id, r FROM t ORDER BY id").fetch_all(&mut conn).await.unwrap();
+        let cells: Vec<_> = rows.iter().map(|r| (super::cell_to_json(r, 0), super::cell_to_json(r, 1))).collect();
+        assert_eq!(cells, [
+            (serde_json::json!(42), serde_json::json!(1.0)),
+            (serde_json::json!("1234567890123456788"), serde_json::json!(0.5)),
+            (serde_json::json!("1234567890123456789"), serde_json::json!("Infinity")),
+        ]);
+        let q = super::bind_value_typed(sqlx::query("UPDATE t SET v = 'z' WHERE id = ?"), &serde_json::json!("1234567890123456789"), "INTEGER");
+        assert_eq!(q.execute(&mut conn).await.unwrap().rows_affected(), 1);
+        let v: String = sqlx::query_scalar("SELECT v FROM t WHERE id = 1234567890123456789").fetch_one(&mut conn).await.unwrap();
+        assert_eq!(v, "z");
     }
 }
 

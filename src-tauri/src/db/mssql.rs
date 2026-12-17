@@ -235,12 +235,13 @@ fn cell_to_json(row: &Row, i: usize) -> Value {
             .unwrap_or(Value::Null);
     }
     try_scalar!(i32, Value::from);
-    try_scalar!(i64, Value::from);
+    try_scalar!(i64, super::pg_wire::int_json);
     try_scalar!(i16, Value::from);
     try_scalar!(u8, Value::from);
     try_scalar!(bool, Value::Bool);
-    try_scalar!(f64, |f| serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null));
-    try_scalar!(f32, |f| serde_json::Number::from_f64(f as f64).map(Value::Number).unwrap_or(Value::Null));
+    try_scalar!(f64, super::pg_wire::f64_json);
+    // real through its shortest decimal: 0.1, not 0.10000000149011612 (#488).
+    try_scalar!(f32, super::pg_wire::f32_json);
 
     // decimal/numeric as exact text: an f64 would round a decimal(38) and drop
     // the scale's trailing zeros (12.50 became 12.5). Before this case the

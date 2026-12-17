@@ -7012,5 +7012,18 @@ mod pg_live_cell_tests {
             assert_eq!(super::cell_to_json(&row, 0), value, "{col}");
         }
         sqlx::raw_sql("DROP TABLE stroke_nan").execute(&pool).await.unwrap();
+
+        // A bigint id past 2^53 reads as text and finds exactly its own row (#486).
+        sqlx::raw_sql("DROP TABLE IF EXISTS stroke_big; CREATE TABLE stroke_big (id bigint PRIMARY KEY, v text);
+                       INSERT INTO stroke_big VALUES (1234567890123456789, 'a'), (1234567890123456788, 'b');").execute(&pool).await.unwrap();
+        let row = sqlx::query("SELECT id FROM stroke_big ORDER BY id DESC").fetch_one(&pool).await.unwrap();
+        let id = super::cell_to_json(&row, 0);
+        assert_eq!(id, json!("1234567890123456789"));
+        super::validate_typed_value("int8", &id).unwrap();
+        let q = super::bind_typed_value(sqlx::query("UPDATE stroke_big SET v = 'z' WHERE id = $1"), "int8", &id).unwrap();
+        assert_eq!(q.execute(&pool).await.unwrap().rows_affected(), 1);
+        let v: String = sqlx::query_scalar("SELECT v FROM stroke_big WHERE id = 1234567890123456789").fetch_one(&pool).await.unwrap();
+        assert_eq!(v, "z");
+        sqlx::raw_sql("DROP TABLE stroke_big").execute(&pool).await.unwrap();
     }
 }
