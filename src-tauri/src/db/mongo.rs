@@ -176,6 +176,7 @@ pub fn shell_to_json5(src: &str) -> String {
         ("NumberDecimal(", "$numberDecimal"),
         ("NumberInt(", "$int"),
         ("UUID(", "$uuid"),
+        ("Date.now(", "now"),
     ];
     // Unchanged text is copied as `&str` runs, never byte by byte: a byte
     // pushed as a char is read as Latin-1, which turned "Zoë" into "ZoÃ«".
@@ -212,10 +213,25 @@ pub fn shell_to_json5(src: &str) -> String {
             let start = i + name.len();
             if let Some(end) = src[start..].find(')') {
                 out.push_str(&src[seg..i]);
-                let arg = src[start..start + end].trim().trim_matches(|c| c == '"' || c == '\'');
+                let raw = src[start..start + end].trim();
+                let arg = raw.trim_matches(|c| c == '"' || c == '\'');
                 let arg = if *key == "$date" && arg.len() == 10 { format!("{arg}T00:00:00Z") } else { arg.to_string() };
+                let is_millis = |a: &str| {
+                    let digits = a.strip_prefix('-').unwrap_or(a);
+                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                };
                 if *key == "$int" {
                     out.push_str(&arg);
+                } else if *key == "now" {
+                    // Date.now(): epoch milliseconds, a plain number in mongosh.
+                    out.push_str(&chrono::Utc::now().timestamp_millis().to_string());
+                } else if *key == "$date" && raw.is_empty() {
+                    // new Date() / ISODate(): now.
+                    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    out.push_str(&format!("{{\"$date\": \"{now}\"}}"));
+                } else if *key == "$date" && raw == arg && is_millis(&arg) {
+                    // new Date(1700000000000): milliseconds since the epoch.
+                    out.push_str(&format!("{{\"$date\": {{\"$numberLong\": \"{arg}\"}}}}"));
                 } else {
                     out.push_str(&format!("{{\"{key}\": \"{}\"}}", arg.replace('"', "\\\"")));
                 }
@@ -1998,6 +2014,23 @@ mod tests {
     }
 
     #[test]
+    fn shell_dates_follow_mongosh() {
+        let v = parse_args("{a: new Date(), b: ISODate(), c: new Date(1700000000000), d: new Date(-1000), e: Date.now()}").unwrap().remove(0);
+        for k in ["a", "b"] {
+            let d = to_bson(&v[k], None).unwrap();
+            let Bson::DateTime(dt) = d else { panic!("{k}: {d:?}") };
+            assert!((dt.timestamp_millis() - chrono::Utc::now().timestamp_millis()).abs() < 60_000, "{k} is not now");
+        }
+        assert_eq!(to_bson(&v["c"], None).unwrap(), Bson::DateTime(mongodb::bson::DateTime::from_millis(1_700_000_000_000)));
+        assert_eq!(to_bson(&v["d"], None).unwrap(), Bson::DateTime(mongodb::bson::DateTime::from_millis(-1000)));
+        assert!(v["e"].as_i64().unwrap() > 1_700_000_000_000);
+        // A quoted all-digit string stays a date string, as before.
+        assert_eq!(parse_args(r#"new Date("2026-01-01")"#).unwrap(), vec![json!({"$date": "2026-01-01T00:00:00Z"})]);
+        let zero = to_bson(&parse_args("new Date(0)").unwrap()[0], None).unwrap();
+        assert_eq!(zero, Bson::DateTime(mongodb::bson::DateTime::from_millis(0)));
+    }
+
+    #[test]
     fn shell_literals_keep_non_ascii_text() {
         let src = r#"{n: "Zoë Müller 東京 😀", 'q': 'é\'s', ü: 1}"#;
         assert_eq!(shell_to_json5(src), src);
@@ -2109,6 +2142,24 @@ mod tests {
         assert_eq!(f.docs[0]["e"], "😀");
         assert_eq!(aggregate_preview(&m, "stroke_test_text.people", r#"[{$match: {name: "Zoë Müller"}}]"#, 3).await.unwrap().len(), 1);
         query(&m, "db.people.drop()").await.ok();
+    }
+
+    /// mongosh date forms through the console (#484). Same server as above.
+    #[tokio::test]
+    #[ignore]
+    async fn mongo_live_text_dates() {
+        let m = connect(&MongoConfig { ssh: None, name: "t".into(), uri: "mongodb://localhost:27017".into(), database: Some("stroke_test_text".into()) }).await.unwrap();
+        query(&m, "db.dates.drop()").await.ok();
+        query(&m, "db.dates.insertOne({_id: 1, at: new Date(0), now: new Date(), iso: ISODate(), ms: new Date(1700000000000), n: Date.now()})").await.unwrap();
+        let d = find_page_with(&m, "stroke_test_text.dates", "{_id: 1}", "", "", 0, 1).await.unwrap().docs.remove(0);
+        assert_eq!(d["at"], json!({"$date": "1970-01-01T00:00:00Z"}), "{d}");
+        assert_eq!(d["ms"], json!({"$date": "2023-11-14T22:13:20Z"}), "{d}");
+        assert!(d["now"]["$date"].as_str().unwrap().starts_with("20"), "{d}");
+        assert!(d["iso"]["$date"].is_string(), "{d}");
+        assert!(d["n"].as_i64().unwrap() > 1_700_000_000_000, "{d}");
+        let r = query(&m, "db.dates.find({at: {$lt: new Date()}})").await.unwrap();
+        assert_eq!(r.rows.len(), 1);
+        query(&m, "db.dates.drop()").await.ok();
     }
 
     /// Against dev/nosql MongoDB (port 27017): `cargo test --lib mongo_live -- --ignored`.
