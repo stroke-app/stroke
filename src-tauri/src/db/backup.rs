@@ -21,6 +21,7 @@ Speed notes (why the code is shaped the way it is):
 */
 
 use crate::db::connection::Db;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -1238,6 +1239,90 @@ fn split_statements(sql: &str, esc: Escapes) -> Vec<String> {
 
 // ── SQLite export ─────────────────────────────────────────────────────────────
 
+/// Where a virtual table's rows live, as far as a dump is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VtabRows {
+    /// In the table itself (plain FTS, R*Tree): dump them through it.
+    Own { with_rowid: bool },
+    /// External-content FTS (`content=tbl`): no rows of its own; rebuild the
+    /// index from the content table once that is loaded.
+    External,
+    /// Contentless FTS (`content=''`): the indexed text is gone, so there is
+    /// nothing to dump and nothing to rebuild from.
+    Contentless,
+}
+
+/// A `CREATE VIRTUAL TABLE` statement's module and how its rows should be
+/// dumped. `None` for anything else.
+fn sqlite_vtab(sql: &str) -> Option<(String, VtabRows)> {
+    let head = sql.trim_start();
+    if !head.get(..20).is_some_and(|h| h.eq_ignore_ascii_case("create virtual table")) { return None; }
+    let low = head.to_ascii_lowercase();
+    let at = low.find(" using ")? + 7;
+    let rest = &head[at..];
+    let end = rest.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(rest.len());
+    let module = rest[..end].to_ascii_lowercase();
+    let fts = module.starts_with("fts");
+    let mut rows = VtabRows::Own { with_rowid: fts };
+    if fts {
+        let args = rest[end..].trim_start().strip_prefix('(').unwrap_or("");
+        let args = args.rsplit_once(')').map_or(args, |(a, _)| a);
+        for arg in split_vtab_args(args) {
+            let Some((key, val)) = arg.split_once('=') else { continue };
+            if !key.trim().eq_ignore_ascii_case("content") { continue; }
+            let val = val.trim().trim_matches(|c| c == '\'' || c == '"' || c == '`' || c == '[' || c == ']');
+            rows = if val.is_empty() { VtabRows::Contentless } else { VtabRows::External };
+        }
+    }
+    Some((module, rows))
+}
+
+/// A virtual table's arguments, split at commas outside quotes.
+fn split_vtab_args(args: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut quote) = (0, None::<char>);
+    for (i, c) in args.char_indices() {
+        match quote {
+            Some(q) => if c == q { quote = None },
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '[' => quote = Some(']'),
+                ',' => { out.push(&args[start..i]); start = i + 1; }
+                _ => {}
+            },
+        }
+    }
+    out.push(&args[start..]);
+    out
+}
+
+/// Tables that a virtual table creates and owns (FTS and R*Tree shadow
+/// tables). `CREATE VIRTUAL TABLE` makes them again, so dumping them would
+/// fail on restore and write the index twice.
+fn sqlite_shadow_tables<'a>(schema: impl Iterator<Item = (&'a str, &'a str)>) -> HashSet<String> {
+    let mut shadows = HashSet::new();
+    for (name, sql) in schema {
+        let Some((module, _)) = sqlite_vtab(sql) else { continue };
+        let suffixes: &[&str] = match module.as_str() {
+            "fts5" => &["config", "content", "data", "docsize", "idx"],
+            "fts3" | "fts4" => &["content", "segments", "segdir", "docsize", "stat"],
+            "rtree" | "rtree_i32" | "geopoly" => &["node", "parent", "rowid"],
+            _ => &[],
+        };
+        shadows.extend(suffixes.iter().map(|s| format!("{name}_{s}")));
+    }
+    shadows
+}
+
+/// `sqlite_sequence` rows for the exported tables, so AUTOINCREMENT never
+/// hands out an id the source already used. Empty without any.
+fn sqlite_sequence_sql(seqs: &[(String, i64)]) -> String {
+    if seqs.is_empty() { return String::new(); }
+    let names = seqs.iter().map(|(n, _)| ql(n)).collect::<Vec<_>>().join(", ");
+    let rows = seqs.iter().map(|(n, v)| format!("({}, {v})", ql(n))).collect::<Vec<_>>().join(", ");
+    format!("\nDELETE FROM sqlite_sequence WHERE name IN ({names});\nINSERT INTO sqlite_sequence (name, seq) VALUES {rows};\n")
+}
+
 async fn export_sqlite(
     rep: &Reporter,
     pool: &sqlx::SqlitePool,
@@ -1260,33 +1345,38 @@ async fn export_sqlite(
     // the selection, or the restore would reference a table that was never created.
     let in_filter = |t: &str| filter.map_or(true, |f| f.iter().any(|x| x == t));
 
+    let ddl: Vec<(String, String, String, String)> = ddl_rows.iter().map(|row| (
+        row.try_get(0).unwrap_or_default(), row.try_get(1).unwrap_or_default(),
+        row.try_get(2).unwrap_or_default(), row.try_get(3).unwrap_or_default(),
+    )).collect();
+    let shadows = sqlite_shadow_tables(ddl.iter().map(|(_, n, _, s)| (n.as_str(), s.as_str())));
+
     let mut tables: Vec<String> = Vec::new();
+    let mut vtabs: HashMap<String, VtabRows> = HashMap::new();
     // Indexes, views and triggers go after the data: building an index once is
     // cheaper than maintaining it row by row, and a trigger created before the
     // rows would fire for every one of them on restore.
     let mut after: Vec<String> = Vec::new();
-    for row in &ddl_rows {
-        let obj_type: String = row.try_get(0).unwrap_or_default();
-        let name: String = row.try_get(1).unwrap_or_default();
-        let tbl_name: String = row.try_get(2).unwrap_or_default();
-        let sql: String = row.try_get(3).unwrap_or_default();
+    for (obj_type, name, tbl_name, sql) in &ddl {
         let stmt = format!("{};\n", sql.trim());
         match obj_type.as_str() {
             "table" => {
-                if in_filter(&name) {
+                if shadows.contains(name) { continue; }
+                if in_filter(name) {
+                    if let Some((_, rows)) = sqlite_vtab(sql) { vtabs.insert(name.clone(), rows); }
                     if opts.include_schema {
-                        if opts.drop_existing { out.push_str(&format!("DROP TABLE IF EXISTS {};\n", qi(&name))); }
+                        if opts.drop_existing { out.push_str(&format!("DROP TABLE IF EXISTS {};\n", qi(name))); }
                         out.push_str(&stmt);
                     }
-                    tables.push(name);
+                    tables.push(name.clone());
                 }
             }
             "view" => if opts.include_views {
-                if opts.drop_existing { after.push(format!("DROP VIEW IF EXISTS {};\n", qi(&name))); }
+                if opts.drop_existing { after.push(format!("DROP VIEW IF EXISTS {};\n", qi(name))); }
                 after.push(stmt)
             },
-            "trigger" => if opts.include_triggers && in_filter(&tbl_name) { after.push(stmt) },
-            _ => if opts.include_schema && in_filter(&tbl_name) { after.push(stmt) },
+            "trigger" => if opts.include_triggers && in_filter(tbl_name) { after.push(stmt) },
+            _ => if opts.include_schema && in_filter(tbl_name) { after.push(stmt) },
         }
     }
 
@@ -1296,8 +1386,13 @@ async fn export_sqlite(
     if opts.include_data {
         for table in &tables {
             if is_cancelled() { break; }
+            let with_rowid = match vtabs.get(table) {
+                None => false,
+                Some(VtabRows::Own { with_rowid }) => *with_rowid,
+                Some(other) => { rep.table(None, table, "done", 0, None); vtab_note(rep, out, table, *other); continue; }
+            };
             rep.table(None, table, "running", 0, None);
-            match sqlite_dump_rows(rep, pool, table).await {
+            match sqlite_dump_rows(rep, pool, table, with_rowid).await {
                 Ok((chunk, n)) => {
                     out.append(chunk)?;
                     stats.rows += n as usize;
@@ -1312,6 +1407,10 @@ async fn export_sqlite(
                 }
             }
         }
+        let seqs: Vec<(String, i64)> = sqlx::query_as::<_, (String, i64)>("SELECT name, CAST(seq AS INTEGER) FROM sqlite_sequence ORDER BY name")
+            .fetch_all(pool).await.unwrap_or_default()
+            .into_iter().filter(|(n, _)| tables.contains(n)).collect();
+        out.push_str(&sqlite_sequence_sql(&seqs));
     } else {
         for t in &tables { rep.table(None, t, "done", 0, None); }
     }
@@ -1323,14 +1422,30 @@ async fn export_sqlite(
     Ok(stats)
 }
 
+/// A virtual table whose rows are not its own: write the rebuild that refills
+/// an external-content index (after every table's rows, so its content table
+/// is loaded), or say why a contentless one comes back empty.
+fn vtab_note(rep: &Reporter, out: &mut Out, table: &str, rows: VtabRows) {
+    match rows {
+        VtabRows::External => out.push_str(&format!("\nINSERT INTO {0}({0}) VALUES('rebuild');\n", qi(table))),
+        VtabRows::Contentless => {
+            out.push_str(&format!("\n-- {table}: contentless full-text index; its text isn't stored, so it restores empty.\n"));
+            rep.log("warn", format!("{table} is a contentless full-text index: it restores empty; re-index it from its source."));
+        }
+        VtabRows::Own { .. } => {}
+    }
+}
+
 /// One SQLite table's rows as multi-row `INSERT` statements. Not `OR REPLACE`:
 /// that silently overwrote rows already in the target.
-async fn sqlite_dump_rows(rep: &Reporter, pool: &sqlx::SqlitePool, table: &str) -> Result<(Chunk, u64), String> {
+async fn sqlite_dump_rows(rep: &Reporter, pool: &sqlx::SqlitePool, table: &str, with_rowid: bool) -> Result<(Chunk, u64), String> {
     let mut chunk = Chunk::new();
-    let col_names: Vec<String> = sqlx::query_scalar::<_, String>(
+    let mut col_names: Vec<String> = sqlx::query_scalar::<_, String>(
         &format!("SELECT name FROM pragma_table_info({})", ql(table))
     ).fetch_all(pool).await.map_err(|e| e.to_string())?;
     if col_names.is_empty() { return Ok((chunk, 0)); }
+    // A full-text table's rowid is its document id, which other rows refer to.
+    if with_rowid { col_names.insert(0, "rowid".into()); }
 
     // `quote()` is SQLite's own value-to-literal function: it returns X'…' for
     // a blob, an escaped 'string' for text, a bare number, or the four
@@ -2895,8 +3010,11 @@ async fn export_d1(
     let sql_idx  = ddl_result.columns.iter().position(|c| c.name == "sql").unwrap_or(3);
 
     let in_filter = |t: &str| filter.map_or(true, |f| f.iter().any(|x| x == t));
+    fn cell(row: &[serde_json::Value], i: usize) -> &str { row.get(i).and_then(|v| v.as_str()).unwrap_or("") }
+    let shadows = sqlite_shadow_tables(ddl_result.rows.iter().map(|r| (cell(r, name_idx), cell(r, sql_idx))));
 
     let mut tables: Vec<String> = Vec::new();
+    let mut vtabs: HashMap<String, VtabRows> = HashMap::new();
     let mut creates: Vec<String> = Vec::new();
     let mut after: Vec<String> = Vec::new();
     for row in &ddl_result.rows {
@@ -2909,7 +3027,8 @@ async fn export_d1(
             "table" => {
                 // Skip Cloudflare D1 internal tables (e.g. _cf_KV): D1 rejects
                 // SELECT against them with SQLITE_AUTH.
-                if is_d1_internal_table(name) || !in_filter(name) { continue; }
+                if is_d1_internal_table(name) || shadows.contains(name) || !in_filter(name) { continue; }
+                if let Some((_, rows)) = sqlite_vtab(ddl_sql) { vtabs.insert(name.to_string(), rows); }
                 tables.push(name.to_string());
                 if opts.include_schema { creates.push(stmt); }
             }
@@ -2950,8 +3069,13 @@ async fn export_d1(
     for table in &tables {
         if is_cancelled() { break; }
         if !opts.include_data { rep.table(None, table, "done", 0, None); continue; }
+        let select = match vtabs.get(table) {
+            None | Some(VtabRows::Own { with_rowid: false }) => "*",
+            Some(VtabRows::Own { with_rowid: true }) => "rowid, *",
+            Some(other) => { rep.table(None, table, "done", 0, None); vtab_note(rep, out, table, *other); continue; }
+        };
         rep.table(None, table, "running", 0, None);
-        let data_result = match cfg.query(&format!("SELECT * FROM {}", qi(table))).await {
+        let data_result = match cfg.query(&format!("SELECT {select} FROM {}", qi(table))).await {
             Ok(r) => r,
             Err(e) => {
                 // A single unreadable/prohibited table shouldn't abort the whole backup.
@@ -2982,6 +3106,16 @@ async fn export_d1(
         out.append(chunk)?;
         stats.rows += n;
         rep.table(None, table, "done", n as u64, None);
+    }
+    if opts.include_data && !is_cancelled() {
+        // No sqlite_sequence (no AUTOINCREMENT table) is an error here: none to keep.
+        let seqs: Vec<(String, i64)> = cfg.query("SELECT name, CAST(seq AS INTEGER) AS seq FROM sqlite_sequence ORDER BY name").await
+            .map(|r| r.rows.iter().filter_map(|row| Some((
+                row.first()?.as_str()?.to_string(),
+                row.get(1)?.as_i64()?,
+            ))).filter(|(n, _)| tables.contains(n)).collect())
+            .unwrap_or_default();
+        out.push_str(&sqlite_sequence_sql(&seqs));
     }
 
     out.push('\n');
@@ -4240,6 +4374,84 @@ mod tests {
         assert_eq!(name, "O'Brien; 7\né");
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM a_child").fetch_one(&dst).await.unwrap();
         assert_eq!(n, 3000);
+
+        src.close().await;
+        dst.close().await;
+        let _ = std::fs::remove_file(src_path);
+        let _ = std::fs::remove_file(dst_path);
+    }
+
+    #[test]
+    fn sqlite_virtual_tables_are_classified() {
+        let v = |s: &str| sqlite_vtab(s);
+        assert_eq!(v("CREATE VIRTUAL TABLE docs USING fts5(title, body)"), Some(("fts5".into(), VtabRows::Own { with_rowid: true })));
+        assert_eq!(v("create virtual table \"d\" using FTS5 (b, content='notes', content_rowid='id')"), Some(("fts5".into(), VtabRows::External)));
+        assert_eq!(v("CREATE VIRTUAL TABLE d USING fts5(b, content='')"), Some(("fts5".into(), VtabRows::Contentless)));
+        assert_eq!(v("CREATE VIRTUAL TABLE d USING fts4(b, content=\"notes\")"), Some(("fts4".into(), VtabRows::External)));
+        // A column named content, or a comma inside a quoted option, is not the option.
+        assert_eq!(v("CREATE VIRTUAL TABLE d USING fts5(content, tokenize='unicode61 separators '',=''')"), Some(("fts5".into(), VtabRows::Own { with_rowid: true })));
+        assert_eq!(v("CREATE VIRTUAL TABLE r USING rtree(id, x0, x1)"), Some(("rtree".into(), VtabRows::Own { with_rowid: false })));
+        assert_eq!(v("CREATE TABLE docs_data (id INTEGER PRIMARY KEY, block BLOB)"), None);
+        let sh = sqlite_shadow_tables([("docs", "CREATE VIRTUAL TABLE docs USING fts5(b)"), ("docs_audit", "CREATE TABLE docs_audit (x)")].into_iter());
+        assert!(sh.contains("docs_idx") && sh.contains("docs_config") && !sh.contains("docs_audit"));
+        assert_eq!(sqlite_sequence_sql(&[]), "");
+        assert_eq!(sqlite_sequence_sql(&[("it's".into(), 3)]),
+            "\nDELETE FROM sqlite_sequence WHERE name IN ('it''s');\nINSERT INTO sqlite_sequence (name, seq) VALUES ('it''s', 3);\n");
+    }
+
+    #[tokio::test]
+    async fn sqlite_round_trip_keeps_virtual_tables_and_autoincrement() {
+        let src_path = scratch("vt-src.db");
+        let dst_path = scratch("vt-dst.db");
+        let src = sqlite_pool(&src_path).await;
+        sqlx::raw_sql(
+            "CREATE VIRTUAL TABLE docs USING fts5(title, body);
+             INSERT INTO docs (rowid, title, body) VALUES (10, 'hello', 'world'), (20, 'second', 'doc');
+             CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT);
+             INSERT INTO notes (body) VALUES ('alpha beta'), ('gamma'), ('delta');
+             DELETE FROM notes WHERE id = 3;
+             CREATE VIRTUAL TABLE notes_fts USING fts5(body, content='notes', content_rowid='id');
+             INSERT INTO notes_fts(notes_fts) VALUES('rebuild');
+             CREATE VIRTUAL TABLE blind USING fts5(body, content='');
+             INSERT INTO blind (rowid, body) VALUES (1, 'gone');
+             CREATE VIRTUAL TABLE old USING fts4(body);
+             INSERT INTO old (docid, body) VALUES (5, 'four score');
+             CREATE VIRTUAL TABLE boxes USING rtree(id, x0, x1, y0, y1);
+             INSERT INTO boxes VALUES (1, 0, 10, 0, 5), (2, -3.5, 2.25, 1, 1);",
+        ).execute(&src).await.unwrap();
+
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_sqlite(&rep, &src, None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        for shadow in ["docs_config", "docs_data", "docs_idx", "notes_fts_data", "old_segdir", "boxes_node"] {
+            assert!(!dump.contains(&format!("\"{shadow}\"")) && !dump.contains(&format!("'{shadow}'")), "{shadow} in dump:\n{dump}");
+        }
+        assert!(!dump.contains("INSERT INTO \"notes_fts\" ("), "{dump}");
+        assert!(dump.contains("INSERT INTO \"notes_fts\"(\"notes_fts\") VALUES('rebuild');"), "{dump}");
+
+        let dst = sqlite_pool(&dst_path).await;
+        for pass in 0..2 {
+            let res = import_sqlite(&rep, &dst, &dump).await.unwrap();
+            assert!(res.errors.is_empty(), "restore {pass} errors: {:?}\n{dump}", res.errors);
+        }
+        let hit: i64 = sqlx::query_scalar("SELECT rowid FROM docs WHERE docs MATCH 'world'").fetch_one(&dst).await.unwrap();
+        assert_eq!(hit, 10);
+        let hit: i64 = sqlx::query_scalar("SELECT rowid FROM notes_fts WHERE notes_fts MATCH 'beta'").fetch_one(&dst).await.unwrap();
+        assert_eq!(hit, 1);
+        let hit: i64 = sqlx::query_scalar("SELECT docid FROM old WHERE old MATCH 'score'").fetch_one(&dst).await.unwrap();
+        assert_eq!(hit, 5);
+        for check in ["INSERT INTO docs(docs) VALUES('integrity-check')", "INSERT INTO notes_fts(notes_fts) VALUES('integrity-check')"] {
+            sqlx::query(check).execute(&dst).await.unwrap();
+        }
+        let area: f64 = sqlx::query_scalar("SELECT sum((x1 - x0) * (y1 - y0)) FROM boxes").fetch_one(&dst).await.unwrap();
+        assert_eq!(area, 50.0);
+        let inside: i64 = sqlx::query_scalar("SELECT id FROM boxes WHERE x0 <= -1 AND x1 >= -1").fetch_one(&dst).await.unwrap();
+        assert_eq!(inside, 2);
+        // AUTOINCREMENT keeps its counter: id 3 was used and deleted.
+        sqlx::query("INSERT INTO notes (body) VALUES ('new')").execute(&dst).await.unwrap();
+        let id: i64 = sqlx::query_scalar("SELECT id FROM notes WHERE body = 'new'").fetch_one(&dst).await.unwrap();
+        assert_eq!(id, 4);
 
         src.close().await;
         dst.close().await;
