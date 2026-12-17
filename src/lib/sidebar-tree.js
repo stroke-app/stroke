@@ -322,11 +322,13 @@ export function subtreeEnd(rows, i) {
  * How far each pinned row is pushed up, so the end of its branch slides it out
  * of the stack (the way VS Code and Finder do) instead of it vanishing in one
  * frame. Returns a top offset per pinned row, in px.
- * @param {FlatRow[]} rows @param {number[]} pinned @param {number} scrollTop @param {number} rowH
+ * `ends` (each pinned row's `subtreeEnd`) can be passed in so a scroll that
+ * keeps the same rows pinned does not re-scan their branches on every frame.
+ * @param {FlatRow[]} rows @param {number[]} pinned @param {number} scrollTop @param {number} rowH @param {number[]} [ends]
  */
-export function stickyTops(rows, pinned, scrollTop, rowH) {
-  return pinned.map((si, k) => {
-    const room = (subtreeEnd(rows, si) + 1) * rowH - scrollTop - (k + 1) * rowH
+export function stickyTops(rows, pinned, scrollTop, rowH, ends = pinned.map((si) => subtreeEnd(rows, si))) {
+  return pinned.map((_, k) => {
+    const room = (ends[k] + 1) * rowH - scrollTop - (k + 1) * rowH
     return k * rowH + Math.min(0, room)
   })
 }

@@ -122,7 +122,7 @@
             bubbles: false, cancelable: true,
           }))
         }
-      }, { capture: true, passive: false, signal })
+      }, { capture: true, passive: true, signal })
     }
 
     // Double-click → reset pan/zoom to initial world view

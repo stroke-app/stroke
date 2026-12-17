@@ -53,6 +53,30 @@ export function isTrackpadWheel(e) {
   return false
 }
 
+/** A pause longer than this ends a wheel gesture. */
+const GESTURE_GAP_MS = 150
+
+/**
+ * `isTrackpadWheel`, latched per gesture. A smoothed wheel stream (a fast
+ * trackpad flick, or a system smooth-scroll tool such as Smooly or Mos) starts
+ * with big integer deltas and tails off below 40px. Classified event by event,
+ * the head was eased and the tail handed to the OS, and the hand-off threw away
+ * the distance still queued (about a third of a flick). Once a gesture is
+ * eased it stays eased until the wheel pauses.
+ * @returns {(e: WheelEvent) => boolean} true when this event should pass to the OS
+ */
+export function createWheelClassifier() {
+  let lastAt = -Infinity
+  let eased = false
+  return (e) => {
+    const now = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : Date.now()
+    const sameGesture = now - lastAt < GESTURE_GAP_MS
+    lastAt = now
+    if (!(sameGesture && eased)) eased = !isTrackpadWheel(e)
+    return !eased
+  }
+}
+
 /**
  * Wheel delta in CSS pixels. Wheel events arrive in pixels, lines or pages
  * depending on the browser and device; a scroller that assumes pixels moves by a
@@ -205,6 +229,7 @@ export function smoothScroll(node, params = {}) {
   let enabled = params.enabled !== false
   let axis = params.axis ?? 'y'
   let scroller = createSmoothScroll(node)
+  const passesToOs = createWheelClassifier()
 
   /** @param {WheelEvent} e */
   function onWheel(e) {
@@ -212,7 +237,7 @@ export function smoothScroll(node, params = {}) {
     if (e.ctrlKey || e.metaKey) return
     // Trackpads / Precision Touchpads already have native OS momentum; never
     // double-ease them in JS.
-    if (isTrackpadWheel(e)) {
+    if (passesToOs(e)) {
       scroller.stop()
       scroller.sync()
       return

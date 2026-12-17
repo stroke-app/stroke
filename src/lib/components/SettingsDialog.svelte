@@ -2030,7 +2030,7 @@
   {#if show('Native scrolling', 'Let the OS scroll the grid and the sidebar instead of the app\'s eased scrolling')}
     {@render switchRow(
       'Native scrolling',
-      "Hand the data grid and the sidebar back to the OS scroller. Off (the default) the app eases each wheel tick to its destination, which reads as smoother on mice that scroll in big jumps; on, scrolling behaves exactly like the rest of your desktop (including its own momentum) and nothing of ours sits in front of the wheel.",
+      "On (the default), the grid and the sidebar scroll exactly like the rest of your desktop, with its own momentum, and nothing of ours sits in front of the wheel. Turn it off to have Stroke ease each wheel tick instead, which can help on mice that scroll in big jumps. Leave it on if you use a smooth-scrolling tool such as Smooly or Mos.",
       settings.nativeScroll,
       toggleNativeScroll,
     )}

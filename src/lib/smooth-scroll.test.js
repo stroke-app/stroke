@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSmoothScroll, isTrackpadWheel, wheelPixels } from './smooth-scroll.js'
+import { createSmoothScroll, createWheelClassifier, isTrackpadWheel, wheelPixels } from './smooth-scroll.js'
 
 /**
  * A scroll container that QUANTIZES its offset, the way a real element does.
@@ -173,5 +173,33 @@ describe('isTrackpadWheel', () => {
     expect(isTrackpadWheel(wheel({ deltaMode: 1, deltaY: 3 }))).toBe(false)
     expect(isTrackpadWheel(wheel({ deltaMode: 0, deltaY: 100 }))).toBe(false)
     expect(isTrackpadWheel(wheel({ deltaMode: 0, deltaY: -120 }))).toBe(false)
+  })
+})
+
+describe('createWheelClassifier', () => {
+  /** @param {number} deltaY @param {number} timeStamp */
+  const ev = (deltaY, timeStamp) => /** @type {WheelEvent} */ ({ deltaMode: 0, deltaX: 0, deltaY, timeStamp })
+
+  it('keeps a smoothed stream eased from its big head through its small tail', () => {
+    // A Smooly-style flick at 120Hz: big integer frames, then a tail under 40px.
+    const flick = [24, 48, 62, 56, 48, 42, 36, 30, 25, 20, 16, 12, 9, 7, 5, 4, 3, 2, 2, 1, 1, 1]
+    const passes = createWheelClassifier()
+    const decisions = flick.map((d, i) => passes(ev(d, 1000 + i * 8)))
+    // The first frame looks like a trackpad and goes to the OS...
+    expect(decisions[0]).toBe(true)
+    // ...and once a notch-sized frame arrives, the rest of the gesture stays eased.
+    expect(decisions.slice(1).every((d) => d === false)).toBe(true)
+  })
+
+  it('re-classifies after a pause', () => {
+    const passes = createWheelClassifier()
+    expect(passes(ev(120, 1000))).toBe(false)
+    expect(passes(ev(3, 1010))).toBe(false)
+    expect(passes(ev(3, 1400))).toBe(true)
+  })
+
+  it('leaves a trackpad gesture to the OS throughout', () => {
+    const passes = createWheelClassifier()
+    expect([1.5, 4, 12, 30, 12, 4].map((d, i) => passes(ev(d, 1000 + i * 8))).every(Boolean)).toBe(true)
   })
 })

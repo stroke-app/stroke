@@ -1564,12 +1564,13 @@
     return lo
   }
 
-  /** The rows to draw: the window, plus the focused row and the tab stop wherever they are. */
-  const tableRendered = $derived.by(() => {
-    const list = filteredRegularTables
+  // The window as one "start:end" string, so a scroll that keeps the same rows
+  // in view changes nothing downstream: deriveds compare primitives by value,
+  // and `tableRendered` below rebuilds only when a row enters or leaves.
+  const tWindow = $derived.by(() => {
     const o = tableOffsets
-    const n = list.length
-    if (n === 0) return /** @type {{ table: any, i: number }[]} */ ([])
+    const n = filteredRegularTables.length
+    if (n === 0) return '0:0'
     const total = o[n]
     let y0 = Math.max(0, tScrollTop - tListTop)
     // A stale offset past the end draws the last screenful, never nothing.
@@ -1577,6 +1578,15 @@
     const y1 = y0 + Math.max(tViewH, 1)
     const start = Math.max(0, rowAtY(o, y0) - T_OVERSCAN)
     const end = Math.min(n, rowAtY(o, y1) + 1 + T_OVERSCAN)
+    return `${start}:${end}`
+  })
+
+  /** The rows to draw: the window, plus the focused row and the tab stop wherever they are. */
+  const tableRendered = $derived.by(() => {
+    const list = filteredRegularTables
+    const n = list.length
+    if (n === 0) return /** @type {{ table: any, i: number }[]} */ ([])
+    const [start, end] = tWindow.split(':').map((v) => Math.min(Number(v), n))
     /** @type {number[]} */
     const extra = []
     for (const key of [rovingRowKey, stopKey]) {
@@ -1606,11 +1616,14 @@
     if (tableListEl) tListTop = tableListEl.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop
   }
 
+  // Scroll only moves scrollTop. The list's offset inside the scroller does not
+  // change while scrolling, and is re-measured on resize and on every change to
+  // the list's shape (below); reading two layout rects here forced layout on
+  // every scroll event.
   function onTablesScroll() {
     const sc = listScrollers.tables
     if (!sc) return
     tScrollTop = sc.scrollTop
-    if (tableListEl) tListTop = tableListEl.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop
   }
 
   // Zoom (rem changes the probes), a resize, and the panel coming back from

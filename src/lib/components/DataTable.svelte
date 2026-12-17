@@ -12,7 +12,7 @@
   // with the rest of the UI (applySettings mirrors the app zoom into zoomState).
   import { increaseZoom, decreaseZoom, resetZoom, appPreviewDml, appTableStyle, TABLE_STYLES, normalizeTableStyle, appVimMode, appTableAlign, appNativeScroll, appRowSpacing, appZebraRows, rowSpacingHeight, appNumberGrouping, appHighlightActiveRow, appGridFontSize, appImagePreview, appOpenUrlsOnClick, appRowNumbers, appDisplayTimezone } from '$lib/stores/settings.js'
   import { instantIn, resolveZone } from '$lib/timezone.js'
-  import { createSmoothScroll, isTrackpadWheel, wheelPixels } from '$lib/smooth-scroll.js'
+  import { createSmoothScroll, createWheelClassifier, wheelPixels } from '$lib/smooth-scroll.js'
   import { isJsonColumnType } from '$lib/cell-expand.js'
   import { readClipboardText } from '$lib/clipboard.js'
   import { setVimSubMode } from '$lib/vim/vim.js'
@@ -5316,6 +5316,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   // so skipping unchanged-position frames never drops a requested repaint.
   let _loopLastTop = -1
   let _loopLastLeft = -1
+  /** Virtual scrollTop the canvas body was last painted at; -1 before any paint. */
+  let _paintedVirt = -1
   // Repaint requested (via scheduleDraw) while the scroll loop owns the frame -
   // the loop draws it instead of a second rAF double-painting the same frame.
   let _loopNeedsDraw = false
@@ -5365,7 +5367,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       const st = Math.round(el.scrollTop)
       const sl = Math.round(el.scrollLeft)
       if (st !== _loopLastTop || sl !== _loopLastLeft || _loopNeedsDraw) {
-        const prevVirt = _scrollTop
+        // The offset the canvas was last PAINTED at (draw() records it), not
+        // `_scrollTop`: the scroll event has already moved `_scrollTop` to the new
+        // offset before this frame runs, so diffing against it gave 0 and every
+        // scroll frame repainted in full instead of blitting.
+        const prevVirt = _paintedVirt
         _physScrollTop = st
         _scrollTop = physToVirt(st)
         // Offer draw() a blit only when this frame is a pure vertical move of the
@@ -5375,7 +5381,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         // single "something other than position changed" signal). draw() applies
         // the remaining, geometric preconditions.
         _blitDy =
-          sl === _loopLastLeft && _loopLastTop >= 0 && !_loopNeedsDraw
+          sl === _loopLastLeft && _loopLastTop >= 0 && prevVirt >= 0 && !_loopNeedsDraw
             ? _scrollTop - prevVirt
             : 0
         // And a pure horizontal move: same vertical offset, columns slide.
@@ -6487,6 +6493,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // hold is a different table and must repaint whole, never blit the old one.
     if (holdPaint && _surfaceHasFrame) { _blitDy = 0; _blitDx = 0; return }
     _surfaceHasFrame = true
+    _paintedVirt = _scrollTop
     if (!hasHeldFrame && columns.length > 0) hasHeldFrame = true
 
   // ── Scroll blitting ──────────────────────────────────────────────────────
@@ -8392,17 +8399,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const el = tableContainer
     if (!el) return
     const easedScroll = !$appNativeScroll
-    // macOS WebKit locks a trackpad gesture to the axis it starts on (its
-    // "predominant axis" filter), so a diagonal swipe in a wide grid moved one
-    // way only. Natively scrolled there, the grid takes plain wheel events
-    // itself and applies both axes 1:1, momentum included, as a spreadsheet
-    // does. The rest of the time (and everywhere else) the OS scrolls.
-    const freeAxes = !easedScroll && typeof document !== 'undefined' && document.documentElement.dataset.os === 'macos'
+    // Natively scrolled, plain wheel events never reach JS: no listener sits in
+    // front of the wheel, so the OS scrolls the container with its own momentum.
+    // (macOS once had a non-passive listener here to undo WebKit's axis lock on
+    // diagonal swipes; it made every tick wait on the main thread, so it went.)
     // Accumulates pinch/ctrl-wheel delta so many small gesture ticks map to whole
     // app-zoom steps instead of one step per event.
     let _zoomAccum = 0
     let _activeAttached = false
     const scroller = easedScroll ? createSmoothScroll(el) : null
+    const passesToOs = createWheelClassifier()
 
     function doZoom(/** @type {number} */ deltaY) {
       _zoomAccum += deltaY
@@ -8498,25 +8504,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         else el.scrollLeft += delta
         return
       }
-      if (!scroller && freeAxes) {
-        if (inner && inner !== el) return
-        const { dx, dy } = wheelPixels(e, el.clientHeight)
-        const canY = dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1
-        const canX = dx < 0 ? el.scrollLeft > 0 : el.scrollLeft + el.clientWidth < el.scrollWidth - 1
-        const moveY = !!dy && canY
-        const moveX = !!dx && canX
-        // At the edges the tick goes on to whatever is around the grid.
-        if (!moveY && !moveX) return
-        e.preventDefault()
-        if (moveY) el.scrollTop += dy
-        if (moveX) el.scrollLeft += dx
-        return
-      }
       if (!scroller) return
       // Plain wheel, eased: animate notched mouse wheels only. Trackpads and
       // Precision Touchpads already carry native OS inertia and pass straight
       // through to the compositor.
-      if (isTrackpadWheel(e)) {
+      if (passesToOs(e)) {
         scroller.stop()
         scroller.sync()
         return
@@ -8568,7 +8560,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     /** @param {KeyboardEvent} e */
     let _detachTimer = 0
     const onKey = (e) => {
-      if (easedScroll || freeAxes) return
+      if (easedScroll) return
       clearTimeout(_detachTimer)
       if (e.ctrlKey || e.shiftKey || e.altKey) { attach(); return }
       // Modifiers up: hand plain scrolling back to the browser, which scrolls
@@ -8582,14 +8574,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // another window has focus never reaches us. Under eased scrolling the
     // listener is not modifier-gated and must survive - detaching it there would
     // leave the grid unable to scroll until the component remounted.
-    const onBlur = () => { if (!easedScroll && !freeAxes) detach() }
+    const onBlur = () => { if (!easedScroll) detach() }
 
     // A press interrupts coasting - grabbing the scrollbar, or clicking a cell
     // while the tail of an ease is still running, takes effect now.
     const onInterrupt = () => { scroller?.stop(); scroller?.sync() }
 
     el.addEventListener('wheel', onWheelPassive, { passive: true })
-    if (freeAxes) attach()
     if (easedScroll) {
       attach()
       el.addEventListener('scroll', onScrollSync, { passive: true })
@@ -8946,6 +8937,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   /** Swallow pinch/scroll zoom on resize handles; reset stray webview page-zoom. */
   function blockPointerZoom(/** @type {Event} */ e) {
+    // A plain wheel over a column divider is a scroll: let it through. Only a
+    // zoom (Ctrl/Cmd+wheel, a pinch, a WebKit gesture) is stopped here; this
+    // used to swallow every tick and call setZoom over IPC for each one.
+    const we = /** @type {WheelEvent} */ (e)
+    if ((e.type === 'wheel' || e.type === 'mousewheel') && !we.ctrlKey && !we.metaKey) return
     e.preventDefault()
     e.stopPropagation()
     void import('@tauri-apps/api/webview')

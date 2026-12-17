@@ -101,6 +101,14 @@
     }
     return out
   }
+  // Sizer rows per list, once per list change rather than on every scroll
+  // event (each call walks every item of the list). Lazy: read only by the
+  // sizer rows, which only long lists draw.
+  const sizer1 = $derived(sizerOf(filteredIndexes))
+  const sizer2 = $derived(sizerOf(filteredTriggers))
+  const sizer3 = $derived(sizerOf(filteredSequences))
+  const sizer4 = $derived(sizerOf(filteredViews))
+  const sizer5 = $derived(sizerOf(filteredMatViews))
   // The first measure can run before any row exists: measure again once the
   // section or its list has drawn.
   $effect(() => {
@@ -436,7 +444,7 @@
           </thead>
           <tbody>
             {#if w1.top}<tr aria-hidden="true" style:height="{w1.top}px"></tr>{/if}
-            {#if w1.top || w1.bottom}{@render row1(sizerOf(w1.all), true)}{/if}
+            {#if w1.top || w1.bottom}{@render row1(sizer1, true)}{/if}
             {#each w1.items as idx (idx.name)}
               {@render row1(idx)}
             {/each}
@@ -472,7 +480,7 @@
           </thead>
           <tbody>
             {#if w2.top}<tr aria-hidden="true" style:height="{w2.top}px"></tr>{/if}
-            {#if w2.top || w2.bottom}{@render row2(sizerOf(w2.all), true)}{/if}
+            {#if w2.top || w2.bottom}{@render row2(sizer2, true)}{/if}
             {#each w2.items as trig (`${trig.name}:${trig.tableName}`)}
               {@render row2(trig)}
             {/each}
@@ -510,7 +518,7 @@
           </thead>
           <tbody>
             {#if w3.top}<tr aria-hidden="true" style:height="{w3.top}px"></tr>{/if}
-            {#if w3.top || w3.bottom}{@render row3(sizerOf(w3.all), true)}{/if}
+            {#if w3.top || w3.bottom}{@render row3(sizer3, true)}{/if}
             {#each w3.items as seq (seq.name)}
               {@render row3(seq)}
             {/each}
@@ -586,7 +594,7 @@
           </thead>
           <tbody>
             {#if w4.top}<tr aria-hidden="true" style:height="{w4.top}px"></tr>{/if}
-            {#if w4.top || w4.bottom}{@render row4(sizerOf(w4.all), true)}{/if}
+            {#if w4.top || w4.bottom}{@render row4(sizer4, true)}{/if}
             {#each w4.items as v (v.name)}
               {@render row4(v)}
             {/each}
@@ -612,7 +620,7 @@
           </thead>
           <tbody>
             {#if w5.top}<tr aria-hidden="true" style:height="{w5.top}px"></tr>{/if}
-            {#if w5.top || w5.bottom}{@render row5(sizerOf(w5.all), true)}{/if}
+            {#if w5.top || w5.bottom}{@render row5(sizer5, true)}{/if}
             {#each w5.items as mv (mv.name)}
               {@render row5(mv)}
             {/each}
