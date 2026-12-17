@@ -18,7 +18,6 @@
   import { openTransfer } from '$lib/stores/transfer-ui.js'
   import { listTimezones, resolveZone } from '$lib/timezone.js'
   import { bindingFor } from '$lib/stores/keybindings.js'
-  import { startTelemetry, stopTelemetry } from "$lib/telemetry.js";
   import Minus from "@lucide/svelte/icons/minus";
   import Plus from "@lucide/svelte/icons/plus";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
@@ -34,7 +33,6 @@
   import { sidebarSideStore, setSidebarSide } from "$lib/stores/layout.js";
   import { pluginState, isPluginEnabled, setPluginEnabled } from "$lib/stores/plugins.js";
   import { t, tx, locale, LOCALES, setLocale } from "$lib/i18n.js";
-  import { licenseStatus } from "$lib/stores/license.js";
   import AccountCard from "./AccountCard.svelte";
   import SyncSection from "./SyncSection.svelte";
   import { isSignedIn, signInWithToast } from "$lib/stores/account.js";
@@ -644,13 +642,6 @@
   function toggleAutoUpdate() {
     settings = updateSettings({ autoUpdate: !settings.autoUpdate });
   }
-  function toggleTelemetry() {
-    settings = updateSettings({ telemetry: !settings.telemetry });
-    // Takes effect immediately rather than at next launch: a privacy switch
-    // that needs a restart to mean anything is not a privacy switch.
-    if (!settings.telemetry) stopTelemetry();
-    else startTelemetry();
-  }
   const thinkingStyleOption = $derived(
     THINKING_STYLES.find((s) => s.id === settings.agentThinkingStyle) ?? THINKING_STYLES[0],
   );
@@ -695,13 +686,6 @@
   }
 
   const zoomLabel = $derived(`${Math.round(settings.zoom * 100)}%`);
-
-  const planBadge = $derived.by(() => {
-    const s = $licenseStatus;
-    if (s?.status === "Valid") return { label: "Pro", class: "chip-gloss" };
-    if (s?.status === "Trial") return { label: `Trial · ${s.days_remaining}d`, class: "chip-gloss chip-warning" };
-    return { label: "Free", class: "chip-gloss chip-muted" };
-  });
 
   // ── Updates: version and track ─────────────────────────────────────
   // Stable and Nightly are separate apps (own name and data), so the track is
@@ -1470,17 +1454,6 @@
     )}
   {/if}
 
-  <!-- Privacy lives in General, not Agent: this switch covers the whole app, and
-       under Agent it read as if it were about the AI features alone. -->
-  {@render secLabel('Privacy')}
-  {#if show('Anonymous usage data', 'Help decide what to build next')}
-    {@render switchRow(
-      'Anonymous usage data',
-      'Which features you use, the app version and your OS. Never queries, names or data.',
-      settings.telemetry,
-      toggleTelemetry,
-    )}
-  {/if}
 {/snippet}
 
 {#snippet appearanceContent()}
@@ -2069,16 +2042,13 @@
   {/if}
 {/snippet}
 
-<!-- Account & Sync: who you are, your plan and devices, and end-to-end
+<!-- Account & Sync: who you are, your devices, and end-to-end
      encrypted sync, in one place instead of under Integrations and the
      License page. -->
 {#snippet accountContent()}
   {@render secLabel($t('settings.sec.account'))}
-  {#if show('Account', 'Sign in with GitHub or Google, plan, devices, sign out')}
+  {#if show('Account', 'Sign in with GitHub or Google, devices, sign out')}
     <AccountCard variant="row" />
-  {/if}
-  {#if show($t('settings.license'), $t('settings.license.desc'))}
-    {@render actionRow($t('settings.license'), $t('settings.license.desc'), $t('settings.btn.manage'), () => { open = false; onopenlicense(); }, planBadge)}
   {/if}
   {#if show('Sync', 'End-to-end encrypted sync of connections, workspaces and settings across your devices')}
     {#if $isSignedIn}

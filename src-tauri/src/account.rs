@@ -1,5 +1,5 @@
-//! Stroke account: sign in with GitHub or Google through the website, and take
-//! the license from the account.
+//! Stroke account: sign in with GitHub or Google through the website, for the
+//! optional cloud services.
 //!
 //! Flow (docs/accounts-and-sync.md, Appendix A):
 //! 1. Bind a one-shot listener on `127.0.0.1:0`, open
@@ -14,11 +14,10 @@
 //!    until `valid_until`. Every read of the cache re-verifies the signature, so
 //!    editing the file grants nothing.
 //!
-//! Stroke 3 has no license keys and no device trial: the signed-in account is
-//! the only source of Pro. A license bought with the account's email makes it
-//! Pro; every other account gets one trial (`X-Stroke-Trial: account-v3`, a
-//! fresh one for v3), then the free plan. A `license.json` left by 2.x stays on
-//! disk, untouched and unread, so going back to 2.x still works.
+//! Stroke is free and open source: the app needs no account. Signing in only
+//! enables the services that keep data on stroke.click (sync, cloud backups,
+//! shared links), and the server decides access to those. A `license.json` left by
+//! 2.x stays on disk, untouched and unread.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
@@ -32,8 +31,6 @@ use std::time::Duration;
 use tauri::Manager;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-
-use crate::license::LicenseStatus;
 
 const DEFAULT_BASE: &str = "https://stroke.click";
 /// Vault entry holding the desktop session token.
@@ -204,34 +201,6 @@ pub fn entitlement_fresh(ent: &Entitlement, now: u64) -> bool {
     now < ent.valid_until
 }
 
-/// How long a paid entitlement keeps working past `valid_until` when the app
-/// can't get a new one: offline, on a plane, or stroke.click down. Paid users
-/// get ~37 days without the internet (7-day window + this), then have to go
-/// online once. Bounded, signed and clock-guarded, so it is not a way around
-/// paying: a refund or revocation lands the next time the app reaches the server.
-pub const OFFLINE_GRACE_SECS: u64 = 30 * 86_400;
-
-/// A paid (license-backed) Pro entitlement past its window but inside the
-/// offline grace. Trials get no grace: they fall back to the device trial.
-fn in_offline_grace(ent: &Entitlement, now: u64) -> bool {
-    !entitlement_fresh(ent, now)
-        && ent.plan == "pro"
-        && ent.source == "license"
-        && now < ent.valid_until.saturating_add(OFFLINE_GRACE_SECS)
-}
-
-/// The cached entitlement may decide the license status: fresh, or paid and
-/// inside the offline grace.
-pub fn entitlement_usable(ent: &Entitlement, now: u64) -> bool {
-    entitlement_fresh(ent, now) || in_offline_grace(ent, now)
-}
-
-/// When a paid entitlement running on the offline grace stops counting, so the
-/// UI can ask for a connection before then. `None` when not on the grace.
-pub fn offline_grace_until(ent: &Entitlement, now: u64) -> Option<u64> {
-    in_offline_grace(ent, now).then(|| ent.valid_until.saturating_add(OFFLINE_GRACE_SECS))
-}
-
 // ── Cache file ────────────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize, Default, Debug, Clone)]
@@ -277,88 +246,6 @@ fn cached_me(dir: &Path) -> Option<(Me, CacheFile)> {
         return None;
     }
     Some((me, c))
-}
-
-// ── Licensing integration ─────────────────────────────────────────────────────
-
-/// What a fresh entitlement means in `LicenseStatus` terms.
-pub fn entitlement_status(ent: &Entitlement, email: &str, now: u64) -> LicenseStatus {
-    if ent.plan == "pro" {
-        if ent.source == "trial" {
-            if let Some(t) = &ent.trial {
-                if t.ends_at <= now {
-                    return LicenseStatus::TrialExpired;
-                }
-                let days = t.ends_at.saturating_sub(now).div_ceil(86_400) as i64;
-                return LicenseStatus::Trial { days_remaining: days.max(1) };
-            }
-        }
-        let lic = ent.license.as_ref();
-        // A cached entitlement can outlive a term license (offline grace): the
-        // license's own end date, which is signed, still applies.
-        if lic.is_some_and(|l| l.expires_at > 0 && l.expires_at <= now) {
-            return LicenseStatus::TrialExpired;
-        }
-        return LicenseStatus::Valid {
-            email: email.to_string(),
-            plan: lic.map(|l| l.plan.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| "pro".into()),
-            issued_at: ent.issued_at,
-            expires_at: lic.map(|l| l.expires_at).filter(|&e| e > 0),
-        };
-    }
-    LicenseStatus::TrialExpired
-}
-
-/// The account's status from the cache only: no network, no keychain. Used by
-/// the license commands so existing Pro gates see account entitlements, also
-/// when stroke.click can't be reached (see `OFFLINE_GRACE_SECS`).
-pub fn account_license_status(dir: &Path) -> Option<LicenseStatus> {
-    let (me, _) = cached_me(dir)?;
-    // Clock-guarded: setting the clock back can't stretch a cached entitlement.
-    let now = crate::license::trusted_now(dir);
-    if !entitlement_usable(&me.entitlement, now) {
-        return None;
-    }
-    Some(entitlement_status(&me.entitlement, &me.user.email, now))
-}
-
-/// A debug build pointed at a local stroke-web (`STROKE_API_BASE=http://localhost:…`)
-/// is a developer's own setup: never gate it behind the trial.
-fn local_dev_pro() -> Option<LicenseStatus> {
-    if !cfg!(debug_assertions) {
-        return None;
-    }
-    let base = base_url();
-    let host = base.split("://").nth(1)?.split(['/', ':']).next()?;
-    matches!(host, "localhost" | "127.0.0.1").then(|| LicenseStatus::Valid {
-        email: "dev@localhost".into(),
-        plan: "pro".into(),
-        issued_at: 0,
-        expires_at: None,
-    })
-}
-
-/// The license status, from the signed-in account alone.
-///
-/// - Signed out, or no usable entitlement: no Pro (the app asks to sign in).
-/// - Fresh entitlement, or paid Pro on the offline grace: what it says.
-/// - A trial entitlement past its window keeps counting offline until the
-///   trial's own signed end, so a trial doesn't stop on a flight.
-pub fn license_status(dir: &Path) -> LicenseStatus {
-    if let Some(dev) = local_dev_pro() {
-        return dev;
-    }
-    if let Some(status) = account_license_status(dir) {
-        return status;
-    }
-    if let Some((me, _)) = cached_me(dir) {
-        let now = crate::license::trusted_now(dir);
-        let ent = &me.entitlement;
-        if ent.plan == "pro" && ent.source == "trial" && ent.trial.as_ref().is_some_and(|t| t.ends_at > now) {
-            return entitlement_status(ent, &me.user.email, now);
-        }
-    }
-    LicenseStatus::TrialExpired
 }
 
 // ── HTTP ──────────────────────────────────────────────────────────────────────
@@ -476,15 +363,12 @@ async fn me_text(req: reqwest::RequestBuilder) -> Result<String, ApiError> {
     resp.text().await.map_err(|e| ApiError::Network(e.to_string()))
 }
 
-/// Asks for the v3 account trial: one fresh trial per account, separate from 2.x.
-const TRIAL_SCHEME: (&str, &str) = ("X-Stroke-Trial", "account-v3");
-
 /// This app's version, sent with every `/api/me` so the account's device list
 /// shows what each computer runs now. Set on the first refresh.
 static APP_VERSION: OnceLock<String> = OnceLock::new();
 
 pub async fn fetch_me(base: &str, token: &str) -> Result<String, ApiError> {
-    let mut req = http().get(format!("{base}/api/me")).bearer_auth(token).header(TRIAL_SCHEME.0, TRIAL_SCHEME.1);
+    let mut req = http().get(format!("{base}/api/me")).bearer_auth(token);
     if let Some(v) = APP_VERSION.get() {
         req = req.header("X-Stroke-Version", v.as_str());
     }
@@ -726,15 +610,10 @@ pub struct AccountStatus {
     pub entitlement: Option<Entitlement>,
     /// The cached entitlement verified and is inside its validity window.
     pub entitlement_fresh: bool,
-    /// Paid Pro running on the offline grace: unix seconds by which the app
-    /// has to reach stroke.click once. 0 when not on the grace.
-    pub offline_grace_until: u64,
     pub devices: Vec<Device>,
     pub fetched_at: u64,
     /// The last refresh couldn't reach the server; showing the cache.
     pub offline: bool,
-    /// Not signed in: the app shows the sign-in screen first.
-    pub needs_onboarding: bool,
     pub error: Option<String>,
     pub manage_url: String,
 }
@@ -742,7 +621,6 @@ pub struct AccountStatus {
 fn build_status(dir: &Path, signed_in: bool) -> AccountStatus {
     let mut s = AccountStatus {
         signed_in,
-        needs_onboarding: !signed_in,
         manage_url: format!("{}/app", base_url()),
         ..Default::default()
     };
@@ -750,7 +628,6 @@ fn build_status(dir: &Path, signed_in: bool) -> AccountStatus {
         if let Some((me, c)) = cached_me(dir) {
             let now = crate::license::trusted_now(dir);
             s.entitlement_fresh = entitlement_fresh(&me.entitlement, now);
-            s.offline_grace_until = offline_grace_until(&me.entitlement, now).unwrap_or(0);
             s.user = Some(me.user);
             s.entitlement = Some(me.entitlement);
             s.devices = me.devices;
@@ -1127,39 +1004,6 @@ mod tests {
     }
 
     #[test]
-    fn paid_pro_survives_an_outage_for_the_grace_only() {
-        let e = ent("pro", "license", 2_000);
-        // Inside the window: fresh, no grace.
-        assert!(entitlement_usable(&e, 1_999));
-        assert_eq!(offline_grace_until(&e, 1_999), None);
-        // Past the window: still Pro, with a deadline.
-        assert!(entitlement_usable(&e, 2_000));
-        assert!(entitlement_usable(&e, 2_000 + OFFLINE_GRACE_SECS - 1));
-        assert_eq!(offline_grace_until(&e, 2_500), Some(2_000 + OFFLINE_GRACE_SECS));
-        // And no further.
-        assert!(!entitlement_usable(&e, 2_000 + OFFLINE_GRACE_SECS));
-        assert_eq!(offline_grace_until(&e, 2_000 + OFFLINE_GRACE_SECS), None);
-    }
-
-    #[test]
-    fn trials_and_free_get_no_offline_grace() {
-        assert!(!entitlement_usable(&ent("pro", "trial", 2_000), 2_000));
-        assert!(!entitlement_usable(&ent("free", "none", 2_000), 2_000));
-        assert_eq!(offline_grace_until(&ent("pro", "trial", 2_000), 2_500), None);
-    }
-
-    #[test]
-    fn an_ended_term_license_is_not_pro_even_on_the_grace() {
-        let mut e = ent("pro", "license", 2_000);
-        e.license = Some(EntLicense { plan: "pro".into(), expires_at: 3_000, key_hint: None });
-        assert!(matches!(entitlement_status(&e, "a", 2_999), LicenseStatus::Valid { .. }));
-        assert!(matches!(entitlement_status(&e, "a", 3_000), LicenseStatus::TrialExpired));
-        // 0 = lifetime.
-        e.license = Some(EntLicense { plan: "pro".into(), expires_at: 0, key_hint: None });
-        assert!(matches!(entitlement_status(&e, "a", 9e9 as u64), LicenseStatus::Valid { .. }));
-    }
-
-    #[test]
     fn server_outages_are_not_verdicts() {
         use reqwest::StatusCode as S;
         for s in [S::INTERNAL_SERVER_ERROR, S::BAD_GATEWAY, S::SERVICE_UNAVAILABLE, S::GATEWAY_TIMEOUT, S::REQUEST_TIMEOUT] {
@@ -1169,18 +1013,6 @@ mod tests {
         for s in [S::UNAUTHORIZED, S::FORBIDDEN, S::NOT_FOUND, S::TOO_MANY_REQUESTS, S::BAD_REQUEST] {
             assert!(!is_outage(s), "{s}");
         }
-    }
-
-    #[test]
-    fn entitlement_maps_to_license_status() {
-        let now = 1_000;
-        assert!(matches!(entitlement_status(&ent("pro", "license", 9e9 as u64), "a", now), LicenseStatus::Valid { .. }));
-        match entitlement_status(&ent("pro", "trial", 9e9 as u64), "a", now) {
-            LicenseStatus::Trial { days_remaining } => assert_eq!(days_remaining, 3),
-            s => panic!("{s:?}"),
-        }
-        assert!(matches!(entitlement_status(&ent("pro", "trial", 9e9 as u64), "a", 1_000 + 4 * 86_400), LicenseStatus::TrialExpired));
-        assert!(matches!(entitlement_status(&ent("free", "none", 9e9 as u64), "a", now), LicenseStatus::TrialExpired));
     }
 
     #[test]

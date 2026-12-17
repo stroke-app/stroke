@@ -133,7 +133,6 @@
     /** Name for that connection, e.g. the project folder it came from. */
     initialName = $bindable(""),
     onconnected = (conn, id) => {},
-    maxConnections = Infinity,
     /** Name of the live session, '' when nothing is connected. Drives Disconnect. */
     activeConnectionName = "",
     ondisconnect = () => {},
@@ -3063,12 +3062,6 @@
    */
   function handleSave() {
     if (isProviderTab) return; // nothing in the form to save; pick a database
-    if (!editingId && saved.length >= maxConnections) {
-      failWith(
-        `Free plan allows ${maxConnections} saved connections. Upgrade to Stroke Pro for unlimited.`,
-      );
-      return;
-    }
     error = "";
     const payload = formPayload();
     if (blockedAsDuplicate(payload, handleSave)) return;
@@ -3111,12 +3104,6 @@
       return;
     }
     const save = opts.save !== false;
-    if (save && !editingId && saved.length >= maxConnections) {
-      failWith(
-        `Free plan allows ${maxConnections} saved connections. Upgrade to Stroke Pro for unlimited.`,
-      );
-      return;
-    }
     // Built before the spinner goes up: the duplicate check needs the resolved
     // target, and in connection-string mode that is what parses the URI into
     // fields. It reads state and allocates an object - nothing that can fail.

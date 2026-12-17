@@ -95,12 +95,13 @@
     shareList()
       .then((r) => {
         plan = { plan: r.plan, limits: r.limits }
-        // A Pro-only default on the free plan falls back to the longest it allows.
+        // An account with the limited share tier falls back to the longest expiry it allows.
         if (r.plan !== 'pro' && expiry === null) expiry = 7 * 86400
       })
       .catch((e) => { planError = String(e?.message ?? e) })
   }
 
+  /** The server grants the full share limits (every account once stroke.click is updated). */
   const pro = $derived(plan?.plan === 'pro')
   const rowCap = $derived(plan?.limits.rows ?? 1000)
   const rowCount = $derived(src?.kind === 'json' ? (Array.isArray(src.value) ? src.value.length : 1) : src && 'rows' in src ? src.rows.length : 0)
@@ -194,12 +195,12 @@
   const tinp = 'field-surface h-9 w-full bg-transparent px-2.5 text-ui-sm text-foreground placeholder:text-muted-foreground outline-none transition-colors'
   const row = 'flex items-center gap-x-4 gap-y-2.5 border-b border-border/40 px-3.5 py-3 last:border-0'
 
-  /** "Never" is Pro: picking it without Pro says so instead of switching. */
+  /** "Never" needs the full share limits: picking it without them says so instead of switching. */
   let lockedNote = $state('')
   /** @param {string} v */
   function pickExpiry(v) {
     if (v === 'never' && !pro) {
-      lockedNote = 'Links that never expire are part of Stroke Pro.'
+      lockedNote = "Links that never expire aren't available for this account right now."
       return
     }
     lockedNote = ''
@@ -334,7 +335,7 @@
             </ul>
             <p class={hint}>
               {#if rowCount > rowCap}
-                Shares the first {rowCap.toLocaleString()} of {rowCount.toLocaleString()} {unit}s{pro ? '' : '. Pro shares up to 100,000'}.
+                Shares the first {rowCap.toLocaleString()} of {rowCount.toLocaleString()} {unit}s.
               {:else}
                 {rowCount.toLocaleString()} {unit}{rowCount === 1 ? '' : 's'}. Masked values keep their shape, like a••@e••••.com.
               {/if}
@@ -357,7 +358,7 @@
               align="end"
               value={expiry === null ? 'never' : String(expiry)}
               onValueChange={(v) => pickExpiry(v)}
-              items={SHARE_EXPIRIES.map((e) => ({ value: e.seconds === null ? 'never' : String(e.seconds), label: e.label, hint: e.seconds === null && !pro ? 'Pro' : undefined }))}
+              items={SHARE_EXPIRIES.map((e) => ({ value: e.seconds === null ? 'never' : String(e.seconds), label: e.label, hint: e.seconds === null && !pro ? 'Unavailable' : undefined }))}
             />
           </div>
           <div class={row}>
@@ -387,7 +388,6 @@
             <div class="min-w-0 flex-1">
               <p class={cn(lbl, 'flex items-center gap-1.5')}>
                 Password
-                {#if plan && !pro}<span class="inline-flex h-4 items-center rounded-full bg-primary/12 px-1.5 text-ui-3xs font-semibold text-primary">PRO</span>{/if}
               </p>
               <p class={hint}>Part of the key, so the link alone won't open it.</p>
             </div>

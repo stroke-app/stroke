@@ -27,7 +27,6 @@
   import { toast } from "$lib/components/ui/sonner/toast.svelte.js";
   import { checkObjectSql, objectProblemSummary } from "$lib/sql-object-check.js";
   import { cn, isNetworkError } from "$lib/utils.js";
-  import { hasPro } from '$lib/stores/license.js'
   import SqlEditor from "./SqlEditor.svelte";
   import { sqlToDrizzle, sqlToPrisma } from "$lib/orm-builder.js";
   import QueryHistoryPanel from "./QueryHistoryPanel.svelte";
@@ -154,7 +153,6 @@
      * @type {((undoId: string) => Promise<boolean>) | undefined}
      */
     onrevertrun = undefined,
-    onprorequired = /** @type {() => void} */ (() => {}),
     /** The result lives in the backend's result store and `rows` is a sparse
      *  view of it (stored-result-view.js): the grid runs windowed, sorting
      *  happens in the backend, export reads the store. */
@@ -383,10 +381,6 @@
       const prep = prepareRun(text)
       if (prep) onrunnewtab(prep.text)
       else pendingRunSql = text
-      return
-    }
-    if (action === 'json' && !$hasPro) {
-      onprorequired()
       return
     }
     if (handleRun(text) && action === 'json') {
@@ -1572,20 +1566,18 @@
       <div class="flex items-center">
       <div class="flex items-center gap-0.5 px-1" role="group" aria-label="Result view">
         {#each [
-          { id: 'table',   label: 'Table',   Icon: Table2,     pro: false },
-          { id: 'chart',   label: 'Chart',   Icon: BarChart2,  pro: true },
-          { id: 'json',    label: 'JSON',    Icon: Braces,     pro: true },
-          { id: 'explain', label: 'Explain', Icon: ScanSearch, pro: true },
-          ...(shownError ? [{ id: 'error', label: stopped ? 'Stopped' : 'Error', Icon: stopped ? Square : CircleAlert, pro: false }] : []),
+          { id: 'table',   label: 'Table',   Icon: Table2 },
+          { id: 'chart',   label: 'Chart',   Icon: BarChart2 },
+          { id: 'json',    label: 'JSON',    Icon: Braces },
+          { id: 'explain', label: 'Explain', Icon: ScanSearch },
+          ...(shownError ? [{ id: 'error', label: stopped ? 'Stopped' : 'Error', Icon: stopped ? Square : CircleAlert }] : []),
         ] as tab (tab.id)}
-          {@const locked = tab.pro && !$hasPro}
-          {@const tabActive = !locked && outputVisible && outputView === tab.id}
+          {@const tabActive = outputVisible && outputView === tab.id}
           {@const isError = tab.id === 'error' && !stopped}
           {@const Icon = tab.Icon}
           <button
             type="button"
             onclick={() => {
-              if (locked) { onprorequired(); return }
               if (tab.id === 'explain') { void handleExplain() }
               else { outputView = /** @type {'table'|'chart'|'json'|'error'} */ (tab.id); if (!outputVisible) toggleOutput() }
             }}
@@ -1593,13 +1585,11 @@
             aria-label="{tab.label} view"
             class={cn(
               'flex h-7 min-w-7 items-center justify-center gap-1 rounded-md transition-colors', tab.id === 'error' && 'px-2.5',
-              locked
-                ? 'cursor-not-allowed opacity-40 text-muted-foreground'
-                : isError
+              isError
                   ? tabActive ? 'bg-destructive/12 text-destructive' : 'text-destructive hover:bg-destructive/10'
                   : tabActive ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
             )}
-            title="{tab.label} view{locked ? ' · Stroke Pro' : ''}"
+            title="{tab.label} view"
           >
             <Icon class="size-3.5 shrink-0" />
             {#if tab.id === 'error'}<span class="text-ui-xs">{tab.label}</span>{/if}

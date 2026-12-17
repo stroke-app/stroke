@@ -1,36 +1,18 @@
-/// Licensing primitives shared by the account code (`account.rs`).
+/// Account primitives shared by `account.rs`: the key that verifies signed
+/// account replies, the clock guard and the device fingerprint.
 ///
-/// Stroke 3 has no license keys and no device trial: Pro comes from the
-/// signed-in account's signed entitlement. What is left here is the status the
-/// UI reads, the key that verifies entitlements, the clock guard and the device
-/// fingerprint.
+/// Stroke is free and open source: there are no license keys, trials or paid
+/// tiers. Signing in only enables the services that keep data on stroke.click
+/// (sync, cloud backups, shared links).
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Ed25519 public key that signs account entitlements on stroke.click.
+/// Ed25519 public key that signs account replies on stroke.click.
 pub const PUBLIC_KEY_HEX: &str =
     "b5f14fed4694302a767e32c4e6a50ba0074c4e50f5198ad781de00d0e8ba8771";
-
-#[derive(serde::Serialize, Debug, Clone)]
-#[serde(tag = "status")]
-pub enum LicenseStatus {
-    /// Paid Pro on the account
-    Valid {
-        email: String,
-        plan: String,
-        issued_at: u64,
-        expires_at: Option<u64>,
-    },
-    /// The account's free trial is running
-    Trial { days_remaining: i64 },
-    /// No Pro: trial over, free plan, or signed out
-    TrialExpired,
-    /// App data dir inaccessible (should not normally happen)
-    Error { message: String },
-}
 
 // ── Paths ─────────────────────────────────────────────────────────────────────
 

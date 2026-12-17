@@ -2348,21 +2348,6 @@ pub fn connections_store_write(app: tauri::AppHandle, json: String) -> Result<()
     crate::connection_store::write(&dir, &json)
 }
 
-// ── License ───────────────────────────────────────────────────────────────────
-
-// `async` so the first call (device fingerprint, cache read) runs off the main
-// thread instead of blocking the UI during startup. Pro comes from the
-// signed-in account only (see account::license_status).
-#[tauri::command(async)]
-pub fn check_license_status(app: tauri::AppHandle) -> crate::license::LicenseStatus {
-    match app.path().app_data_dir() {
-        Ok(dir) => crate::account::license_status(&dir),
-        Err(e) => crate::license::LicenseStatus::Error {
-            message: e.to_string(),
-        },
-    }
-}
-
 // ── Sample database ────────────────────────────────────────────────────────────
 
 /// Ensures the bundled sample SQLite database exists in the app data directory.

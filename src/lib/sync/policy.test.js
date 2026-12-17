@@ -6,11 +6,11 @@ describe('synced settings subset', () => {
     const picked = pickSyncedSettings({
       theme: 'dark', font: 'geist', sqlEditor: { wrap: true }, vimMode: true,
       zoom: 1.2, nativeScroll: true, showMenuBar: false, launchAtLogin: true, autoUpdate: false,
-      mcpAutoStart: true, telemetry: false, agentWebAccess: true, connectTimeoutMs: 5,
+      mcpAutoStart: true, agentWebAccess: true, connectTimeoutMs: 5,
       apiKey: 'sk-secret',
     })
     expect(picked).toEqual({ theme: 'dark', font: 'geist', sqlEditor: { wrap: true }, vimMode: true })
-    for (const k of ['zoom', 'nativeScroll', 'launchAtLogin', 'autoUpdate', 'mcpAutoStart', 'telemetry', 'agentWebAccess']) {
+    for (const k of ['zoom', 'nativeScroll', 'launchAtLogin', 'autoUpdate', 'mcpAutoStart', 'agentWebAccess']) {
       expect(SYNCED_SETTINGS).not.toContain(k)
     }
   })

@@ -6,7 +6,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { writable, get } from 'svelte/store'
 import { account } from '$lib/stores/account.js'
-import { hasPaidPro, licenseStatus } from '$lib/stores/license.js'
 import { workspaces, replaceWorkspaces, DEFAULT_WORKSPACE_ID } from '$lib/stores/workspaces.js'
 import { loadSavedConnections, upsertConnection, removeConnection, newConnectionId } from '$lib/stores/connections.js'
 import { loadSettings, updateSettings } from '$lib/stores/settings.js'
@@ -149,7 +148,7 @@ const engine = createSyncEngine({
 // ── Status ────────────────────────────────────────────────────────────────────
 
 /**
- * @typedef {'signed-out' | 'checking' | 'pro' | 'setup' | 'locked' | 'ready' | 'syncing' | 'offline' | 'error'} SyncPhase
+ * @typedef {'signed-out' | 'checking' | 'unavailable' | 'setup' | 'locked' | 'ready' | 'syncing' | 'offline' | 'error'} SyncPhase
  * @typedef {{ phase: SyncPhase, lastSyncedAt: number, items: number, error: string | null,
  *   keyChanged: boolean, undecryptable: number }} SyncStatus
  */
@@ -185,12 +184,7 @@ export async function refreshSyncState() {
     setStatus({ phase: 'signed-out', error: null })
     return get(syncStatus)
   }
-  // Sync is part of paid Pro, not the trial: no server call to find that out.
-  if (!get(hasPaidPro)) {
-    setStatus({ phase: 'pro', error: null })
-    return get(syncStatus)
-  }
-  if (get(syncStatus).phase === 'signed-out' || get(syncStatus).phase === 'pro') setStatus({ phase: 'checking' })
+  if (get(syncStatus).phase === 'signed-out' || get(syncStatus).phase === 'unavailable') setStatus({ phase: 'checking' })
   try {
     /** @type {{ signed_in: boolean, unlocked: boolean, server_has_key: boolean | null, key_changed: boolean, pro_required?: boolean, offline: boolean, error: string | null }} */
     const st = await invoke('sync_state')
@@ -198,7 +192,7 @@ export async function refreshSyncState() {
     /** @type {SyncPhase} */
     let phase
     if (!st.signed_in) phase = 'signed-out'
-    else if (st.pro_required) phase = 'pro'
+    else if (st.pro_required) phase = 'unavailable'
     else if (st.unlocked) phase = st.offline ? 'offline' : 'ready'
     else if (st.server_has_key === false) phase = 'setup'
     else if (st.server_has_key === true) phase = 'locked'
@@ -297,7 +291,7 @@ async function runOnce() {
       return
     }
     if (msg === 'pro_required') {
-      setStatus({ phase: 'pro', error: null })
+      setStatus({ phase: 'unavailable', error: null })
       return
     }
     if (msg === 'rate_limited') {
@@ -375,16 +369,6 @@ export function startSync() {
       if (get(account)?.signed_in) void syncNow()
     })
   } catch { /* no window */ }
-
-  // Buying Pro (or losing it) changes what sync can do: ask again.
-  let wasPaid = /** @type {boolean | null} */ (null)
-  licenseStatus.subscribe(() => {
-    const paid = get(hasPaidPro)
-    if (paid === wasPaid) return
-    const first = wasPaid === null
-    wasPaid = paid
-    if (!first && get(account)?.signed_in) void refreshSyncState().then((st) => { if (st.phase === 'ready') void syncNow() })
-  })
 
   // Launch, sign-in, sign-out and a switch to another account all arrive
   // through the account store. Who is signed in matters, not only whether:

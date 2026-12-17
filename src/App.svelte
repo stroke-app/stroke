@@ -11,7 +11,6 @@
   const dashboardView = params.get('view') === 'dashboard' ? { dash: params.get('dash') ?? '', conn: params.get('conn') ?? '' } : null
   // The Local servers window (open_local_servers_window).
   const localServersFrom = params.get('view') === 'local-servers' ? params.get('from') || 'main' : null
-  import LicenseGate from './lib/components/LicenseGate.svelte'
   import AppLockGate from './lib/components/AppLockGate.svelte'
   import AppErrorBoundary from './lib/components/AppErrorBoundary.svelte'
   import CrashNow from './lib/components/CrashNow.svelte'
@@ -26,6 +25,17 @@
   import { installTitleBarDoubleClick } from '$lib/titlebar-double-click.js'
   import { installShiftWheel } from '$lib/shift-wheel.js'
   import { installSlashFocus } from '$lib/slash-focus.js'
+
+  async function startAccountServices() {
+    try {
+      const { startAccountSync } = await import('$lib/stores/account.js')
+      await startAccountSync()
+    } catch (e) {
+      console.error('[account] start failed:', e)
+    }
+    void import('$lib/stores/scheduled-backups.js').then((m) => m.startBackupScheduler()).catch((e) => console.error('[backups] scheduler failed:', e))
+    void import('$lib/sync/runtime.js').then((m) => m.startSync()).catch((e) => console.error('[sync] start failed:', e))
+  }
 
   onMount(() => {
     installPlatformClass()
@@ -49,11 +59,11 @@
     if (import.meta.env.DEV) {
       void (async () => {
         const { invoke } = await import('@tauri-apps/api/core')
-        const { refreshLicenseStatus } = await import('$lib/stores/license.js')
+        const { refreshAccount } = await import('$lib/stores/account.js')
         // @ts-expect-error - dev-only debug surface
         window.__stroke = {
-          status: () => invoke('check_license_status'),
-          refresh: () => refreshLicenseStatus(),
+          status: () => invoke('account_status', { refresh: false }),
+          refresh: () => refreshAccount(),
         }
         console.info('[stroke] dev helpers → window.__stroke.status() / .refresh()')
       })()
@@ -92,6 +102,11 @@
       if ((e.ctrlKey || e.metaKey) && e.key === 'p') { e.preventDefault(); e.stopPropagation() }
     }, { capture: true })
 
+    // The app needs no account. Load the cached one (no network when signed
+    // out), then start the account services; both scheduled backups and sync
+    // stay idle unless someone is signed in.
+    void startAccountServices()
+
     // No fade-in here: AppLockGate has not rendered anything yet. The first
     // complete screen reveals the page - see $lib/app-reveal.js.
     return () => unwatchWindow()
@@ -112,10 +127,8 @@
        than a child of it so the throw does not depend on anything below
        rendering successfully. -->
   {#if $crashArmed}<CrashNow />{/if}
-  <!-- The PIN sits outside the license gate: if the app is locked, nothing
-       behind it runs - not the license check, not a reconnect. -->
+  <!-- If the app is locked with a PIN, nothing behind it runs - not even a reconnect. -->
   <AppLockGate>
-    <LicenseGate>
       {#if dashboardView}
         {#await import('./lib/components/DashboardWindow.svelte') then { default: DashboardWindow }}<DashboardWindow dashboardId={dashboardView.dash} connectionId={dashboardView.conn} />{/await}
       {:else if localServersFrom}
@@ -125,7 +138,6 @@
       {:else}
         <StudioShell />
       {/if}
-    </LicenseGate>
   </AppLockGate>
 </AppErrorBoundary>
 <GlobalTooltip />

@@ -3,11 +3,10 @@ import { invoke } from '@tauri-apps/api/core'
 import { writable, get } from 'svelte/store'
 import { Cron } from 'croner'
 import { loadSavedConnections } from './connections.js'
-import { hasPaidPro } from './license.js'
 import { isSignedIn } from './account.js'
 
 /**
- * Scheduled backups (Pro). Jobs live on stroke.click; this app runs them,
+ * Scheduled backups (free, needs an account). Jobs live on stroke.click; this app runs them,
  * because only it has the database credentials. Every minute the scheduler
  * looks for a job whose schedule tick has passed (or a "Run now" from the
  * website) on a connection saved on this device, claims the tick on the
@@ -151,7 +150,7 @@ let busy = false
 let lastRefresh = 0
 
 async function tick() {
-  if (busy || !get(isSignedIn) || !get(hasPaidPro)) return
+  if (busy || !get(isSignedIn)) return
   busy = true
   try {
     if (Date.now() - lastRefresh > REFRESH_MS || !get(backupOverview)) {

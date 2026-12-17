@@ -60,8 +60,6 @@ export default {
   "settings.mcpConfig.desc": "Exponer tu base de datos a herramientas de IA externas.",
   "settings.aiModels": "Modelos de IA",
   "settings.aiModels.desc": "Configurar proveedores de IA y claves de API.",
-  "settings.license": "Licencia",
-  "settings.license.desc": "Activar o gestionar tu licencia de Stroke.",
   "settings.aboutStroke": "Acerca de Stroke",
   "settings.aboutStroke.desc": "Versión, créditos y notas de la versión.",
   "settings.website": "Sitio web",

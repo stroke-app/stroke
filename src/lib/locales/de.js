@@ -58,8 +58,6 @@ export default {
   "settings.mcpConfig.desc": "Ihre Datenbank für externe KI-Tools verfügbar machen.",
   "settings.aiModels": "KI-Modelle",
   "settings.aiModels.desc": "KI-Anbieter und API-Schlüssel konfigurieren.",
-  "settings.license": "Lizenz",
-  "settings.license.desc": "Ihre Stroke-Lizenz aktivieren oder verwalten.",
   "settings.aboutStroke": "Über Stroke",
   "settings.aboutStroke.desc": "Version, Danksagungen und Versionshinweise.",
   "settings.website": "Website",
