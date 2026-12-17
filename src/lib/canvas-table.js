@@ -492,3 +492,27 @@ export function rowAtContentY(tops, rowCount, rowHeight, y) {
   const idx = rowIndexAtY(tops, rowCount, y);
   return { idx, inRowBody: y < rowTopOf(tops, idx, rowHeight) + rowHeight };
 }
+
+/**
+ * True when a backing-store length is a whole number of device pixels, within
+ * float error (0.8 * 1.25 is 1.0000000000000002). The grid's blit can only
+ * copy whole device pixels without resampling.
+ * @param {number} v
+ */
+export function isWholeDevPx(v) {
+  return Math.abs(v - Math.round(v)) < 1e-6
+}
+
+/**
+ * A scroll offset snapped to the device-pixel grid. At DPR 1 or 2 every whole
+ * CSS px already is one, so this is the identity. At a fractional DPR (1.25,
+ * 1.5 with display scaling) only some CSS px are, and the blit needs the move
+ * between frames to be whole device px: unsnapped, nearly every frame failed
+ * that test and repainted in full. Snapped, every frame can blit, and text
+ * still lands on whole device px, so it stays crisp.
+ * @param {number} v offset in CSS px
+ * @param {number} dpr backing-store px per CSS px
+ */
+export function snapToDevicePx(v, dpr) {
+  return dpr > 0 && !Number.isInteger(dpr) ? Math.round(v * dpr) / dpr : v
+}

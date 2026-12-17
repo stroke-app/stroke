@@ -175,6 +175,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     totalRowsHeight,
     rowAtContentY,
     rowIndexAtY,
+    isWholeDevPx,
+    snapToDevicePx,
   } from "$lib/canvas-table.js";
 
   // Local derived so all $derived layout constants track it reactively.
@@ -4487,11 +4489,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    *  otherwise re-render every scroll frame (resize handles reposition per frame
    *  via keyed style writes; nobody can grab one mid-scroll anyway). */
   let _isScrolling = $state(false)
-  const _EMPTY_HANDLES = /** @type {{ name: string, x: number }[]} */ ([])
+  /** scrollLeft the handles are placed at: frozen while scrolling, so a scroll
+   *  neither repositions them every frame nor tears the handle nodes down and
+   *  rebuilds them (the overlay is just hidden). One update when it settles. */
+  const _handleScrollLeft = $derived(_isScrolling ? untrack(() => _scrollLeft) : _scrollLeft)
 
   /** Viewport-visible column resize handles (DOM overlay - not on the canvas). */
   const resizeHandles = $derived.by(() => {
-    if (_isScrolling) return _EMPTY_HANDLES
+    const scrollLeft = _handleScrollLeft
     /** @type {{ name: string, x: number }[]} */
     const out = []
     // Handles hidden behind the frozen pinned region are dropped - except the
@@ -4506,19 +4511,19 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const maxX = _viewportWidth - 7
     const place = (/** @type {number} */ x) => Math.min(x, maxX)
     for (const col of geom.cols) {
-      const x = colDrawnX(col, geom, _scrollLeft) + col.w
+      const x = colDrawnX(col, geom, scrollLeft) + col.w
       if ((!col.pinned && x < occludeLeft - 6) || x > _viewportWidth + 6) continue
       out.push({ name: col.name, x: place(x) })
     }
     // Virtual expr column resize handles
     for (const vc of _vexprLayout) {
-      const x = vc.x + vc.w - _scrollLeft
+      const x = vc.x + vc.w - scrollLeft
       if (x < occludeLeft - 6 || x > _viewportWidth + 6) continue
       out.push({ name: `__vcol__${vc.id}`, x: place(x) })
     }
     // Virtual rel column resize handles (right edge of each virtual col)
     for (const vp of _vrelLayout) {
-      const x = vp.x + vp.w - _scrollLeft
+      const x = vp.x + vp.w - scrollLeft
       if (x < occludeLeft - 6 || x > _viewportWidth + 6) continue
       out.push({ name: `__vrel__${vp.i}`, x: place(x) })
     }
@@ -5329,6 +5334,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   let _blitDy = 0
   /** The same for a frame that is a pure horizontal move (see draw()). */
   let _blitDx = 0
+  /** Scroll offset snapped to the device-pixel grid (see snapToDevicePx). */
+  const snapScroll = (/** @type {number} */ v) => snapToDevicePx(v, _surfaceDpr)
   /** A hover change that arrived mid-scroll, applied when scrolling stops. @type {[number | null, string | null] | null} */
   let _parkedHover = null
 
@@ -5365,7 +5372,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // and gridlines on sub-pixel x - WebKit then re-antialiases them every frame,
       // which reads as horizontal "vibration". Integer offsets render stably.
       const st = Math.round(el.scrollTop)
-      const sl = Math.round(el.scrollLeft)
+      const sl = snapScroll(Math.round(el.scrollLeft))
       if (st !== _loopLastTop || sl !== _loopLastLeft || _loopNeedsDraw) {
         // The offset the canvas was last PAINTED at (draw() records it), not
         // `_scrollTop`: the scroll event has already moved `_scrollTop` to the new
@@ -5373,7 +5380,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         // scroll frame repainted in full instead of blitting.
         const prevVirt = _paintedVirt
         _physScrollTop = st
-        _scrollTop = physToVirt(st)
+        _scrollTop = snapScroll(physToVirt(st))
         // Offer draw() a blit only when this frame is a pure vertical move of the
         // last one: same horizontal offset, a previous frame to copy from, and no
         // repaint pending (scheduleDraw sets _loopNeedsDraw for every content,
@@ -6550,11 +6557,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const blitScale = _surfaceDpr
     const canBlit =
       dy !== 0 &&
-      Number.isInteger(dy) &&
       Math.abs(dy) < blitBodyH &&
       blitScale > 0 &&
-      Number.isInteger(dy * blitScale) &&
-      Number.isInteger(HEADER_H * blitScale) &&
+      isWholeDevPx(dy * blitScale) &&
+      isWholeDevPx(HEADER_H * blitScale) &&
       !_sawSkeleton &&
       !_sawFade &&
       !newRowDrafts &&
@@ -6580,10 +6586,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       !canBlit &&
       dy === 0 &&
       dxs !== 0 &&
-      Number.isInteger(dxs) &&
       Math.abs(dxs) < _viewportWidth - 1 &&
       blitScale > 0 &&
-      Number.isInteger(dxs * blitScale) &&
+      isWholeDevPx(dxs * blitScale) &&
       geom.frozenWidth === 0 &&
       !_sawSkeleton &&
       !_sawFade &&
@@ -6671,8 +6676,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // cleared. Floored so a fractional height is repainted by the strip
       // rather than resampled by the copy.
       const devH = Math.floor(H * blitScale)
-      const headDev = HEADER_H * blitScale
-      const kDev = dy * blitScale // integer: canBlit required it
+      const headDev = Math.round(HEADER_H * blitScale)
+      const kDev = Math.round(dy * blitScale) // whole: canBlit required it
       // dy > 0 means the content moved up: keep the lower band, expose the bottom.
       const srcTop = headDev + (kDev > 0 ? kDev : 0)
       const dstTop = headDev + (kDev > 0 ? 0 : -kDev)
@@ -6725,7 +6730,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // scratch surface, of the whole viewport height (the header slides too).
       const devH = Math.floor(H * blitScale)
       const devW = ctx.canvas.width
-      const kDev = dxs * blitScale
+      const kDev = Math.round(dxs * blitScale)
       const keepDev = devW - Math.abs(kDev)
       const srcX = kDev > 0 ? kDev : 0
       const dstX = kDev > 0 ? 0 : -kDev
@@ -9539,7 +9544,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
                  when the table is scrolled horizontally, without left:0 the
                  wrapper drifts with the content and every handle shifts by scrollLeft. -->
             <div
-              style="position:sticky;top:0;left:0;width:0;height:0;z-index:2;overflow:visible;pointer-events:none"
+              style="position:sticky;top:0;left:0;width:0;height:0;z-index:2;overflow:visible;pointer-events:none;visibility:{_isScrolling ? 'hidden' : 'visible'}"
               aria-hidden="true"
             >
               {#each resizeHandles as h (h.name)}
