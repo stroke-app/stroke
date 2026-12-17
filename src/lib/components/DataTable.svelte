@@ -16,6 +16,8 @@
   import { increaseZoom, decreaseZoom, resetZoom, appPreviewDml, appTableStyle, TABLE_STYLES, normalizeTableStyle, appVimMode, appTableAlign, appNativeScroll, appRowSpacing, appZebraRows, rowSpacingHeight, appNumberGrouping, appHighlightActiveRow, appGridFontSize, appImagePreview, appOpenUrlsOnClick, appRowNumbers, appDisplayTimezone } from '$lib/stores/settings.js'
   import { instantIn, resolveZone } from '$lib/timezone.js'
   import { createSmoothScroll, trackpadGesture, wheelPixels } from '$lib/smooth-scroll.js'
+  import { createWarpController, lookupLandmark, pickLandmarkColumn, sampleResidentLandmarks } from '$lib/warp-scroll.js'
+  import { buildScrubberBuckets, drawScrubberOverlay, SCRUBBER_BUCKETS, SCRUBBER_WIDTH, scrubberYToRow } from '$lib/semantic-scrubber.js'
   import { isJsonColumnType } from '$lib/cell-expand.js'
   import { readClipboardText } from '$lib/clipboard.js'
   import { setVimSubMode } from '$lib/vim/vim.js'
@@ -265,6 +267,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     rowSort = /** @type {{ column: string, direction: 'asc' | 'desc' } | null} */ (null),
     /** Secondary sort keys (multi-column sort); primary is rowSort. @type {{ column: string, direction: 'asc' | 'desc' }[]} */
     rowSortMore = [],
+    /** Background quantile landmarks for Warp Scroll's live Key-Preview HUD. @type {Array<{ fraction: number, value: string }>} */
+    landmarks = [],
     /** Called on header sort. Emits the full ordered key list ([] clears). */
     onsortchange = /** @type {(sorts: { column: string, direction: 'asc' | 'desc' }[]) => void} */ (() => {}),
     /** Number of staged (unsaved) cell edits. Bindable so the StatusBar can show Apply/Reset. */
@@ -798,6 +802,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   onDestroy(() => {
     if (_fkFollowTimer) clearTimeout(_fkFollowTimer)
+    if (_hudFadeRaf) cancelAnimationFrame(_hudFadeRaf)
   })
 
   // ── Related-rows dock (bottom panel) ────────────────────────────────────────
@@ -1091,6 +1096,34 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   )
   /** @type {HTMLCanvasElement | null} */
   let canvasEl = $state(null)
+  /** Dedicated transparent overlay canvas for the Semantic Scrubber + Warp HUD.
+   *  Kept separate from `canvasEl` so 1:1 backing-store blits never smear the
+   *  floating HUD or scrubber ticks while scrolling at 120fps.
+   *  @type {HTMLCanvasElement | null} */
+  let hudCanvasEl = $state(null)
+  /** @type {CanvasRenderingContext2D | null} */
+  let _hudCtx = null
+  /** Velocity-gated Warp Scroll controller (suppresses intermediate fetches at >900 rows/s). */
+  const _warp = createWarpController()
+  /** Last visible range suppressed while warping; flushed immediately on settle. @type {[number, number] | null} */
+  let _deferredVisRange = null
+  /** Pre-baked 256-byte telemetry bitmask for the Semantic Scrubber track. */
+  const _scrubberBuckets = new Uint8Array(SCRUBBER_BUCKETS)
+  let _scrubberHasMarks = false
+  let _scrubberHovered = false
+  let _scrubberDragging = false
+  let _scrubberHoverY = 0
+  let _hudAlpha = 0
+  let _hudFadeRaf = 0
+  let _hudFadeLast = 0
+  /** Resident fallback landmarks when remote histogram landmarks aren't supplied. @type {Array<{ fraction: number, value: string }>} */
+  let _residentLandmarks = []
+  let _hudColors = {
+    panel: '#121316', border: '#2a2c32', fg: '#e5e7eb', muted: '#9ca3af',
+    primary: '#3b82f6', amber: 'rgb(245, 158, 11)', blue: 'rgba(96, 165, 250, 0.8)',
+  }
+  /** Reused scratch context for draw() so 120Hz scroll frames allocate zero row-context objects. */
+  const _bodyC = /** @type {any} */ ({})
   /** @type {HTMLSpanElement | null} */
   let colorProbe = $state(null)
   let _scrollLeft = $state(0)
@@ -1570,12 +1603,207 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _emittedFirst = -1;
     _emittedLast = -1;
   });
+  function flushDeferredVisibleRange() {
+    if (!_deferredVisRange || !windowed) return
+    const [first, last] = _deferredVisRange
+    _deferredVisRange = null
+    if (first === _emittedFirst && last === _emittedLast) return
+    _emittedFirst = first
+    _emittedLast = last
+    onvisiblerange(first, last)
+  }
+
   function emitVisibleRange(first, last) {
     if (!windowed) return;
+    if (_warp.isWarping()) {
+      _deferredVisRange = [first, last];
+      return;
+    }
+    _deferredVisRange = null;
     if (first === _emittedFirst && last === _emittedLast) return;
     _emittedFirst = first;
     _emittedLast = last;
     onvisiblerange(first, last);
+  }
+
+  // Active landmark column & merged landmark list (remote histogram > resident sample).
+  const _landmarkCol = $derived(pickLandmarkColumn({
+    sortColumn: rowSort?.column,
+    primaryKey,
+    columns,
+  }))
+
+  $effect(() => {
+    void rows; void dataVersion; void _landmarkCol; void landmarks
+    if (landmarks && landmarks.length >= 2) {
+      _residentLandmarks = []
+      return
+    }
+    _residentLandmarks = sampleResidentLandmarks(rows, _landmarkCol.colIdx, 64)
+  })
+
+  // Rebuild the 256-bucket Semantic Scrubber telemetry off the scroll hot path.
+  $effect(() => {
+    void rows; void dataVersion; void _editedRowSet; void selected
+    void _searchMatcher; void landmarks; void windowed; void _landmarkCol
+    const activeLandmarks = landmarks?.length >= 2 ? landmarks : _residentLandmarks
+    const res = buildScrubberBuckets({
+      totalRows: rows.length,
+      editedRowSet: _editedRowSet,
+      selectedRows: selected,
+      rows,
+      searchMatcher: _searchMatcher,
+      landmarks: activeLandmarks,
+      windowed,
+      out: _scrubberBuckets,
+    })
+    _scrubberHasMarks = res.hasMarks
+    drawHud()
+  })
+
+  function scrubberEnabled() {
+    return !embedded && rows.length > 0 && contentHeight > _viewportHeight + 1
+  }
+
+  function scrubberHitWidth() {
+    return Math.round((SCRUBBER_WIDTH + 4) * canvasZoom)
+  }
+
+  function isInScrubberRail(/** @type {number} */ x, /** @type {number} */ y) {
+    return scrubberEnabled() && y >= HEADER_H && x >= _viewportWidth - scrubberHitWidth() && x <= _viewportWidth
+  }
+
+  function stepHudFade(/** @type {number} */ now) {
+    _hudFadeRaf = 0
+    const want = _warp.isWarping() || _scrubberHovered || _scrubberDragging ? 1 : 0
+    const dt = _hudFadeLast ? Math.min(64, Math.max(4, now - _hudFadeLast)) : 16
+    _hudFadeLast = now
+    const rate = want > _hudAlpha ? dt / 70 : dt / 180
+    if (want > _hudAlpha) _hudAlpha = Math.min(1, _hudAlpha + rate)
+    else _hudAlpha = Math.max(0, _hudAlpha - rate)
+    drawHud()
+    if (Math.abs(_hudAlpha - want) > 0.01) {
+      _hudFadeRaf = requestAnimationFrame(stepHudFade)
+    } else {
+      _hudAlpha = want
+      _hudFadeLast = 0
+      drawHud()
+    }
+  }
+
+  function kickHudFade() {
+    if (_hudFadeRaf) return
+    _hudFadeLast = 0
+    _hudFadeRaf = requestAnimationFrame(stepHudFade)
+  }
+
+  function drawHud() {
+    const hctx = _hudCtx
+    if (!hctx || !hudCanvasEl || !_fonts) return
+    const W = _viewportWidth
+    const H = _viewportHeight
+    if (W <= 0 || H <= 0) return
+    hctx.clearRect(0, 0, W, H)
+    if (!scrubberEnabled()) return
+
+    const maxScroll = Math.max(1, contentHeight - H)
+    const scrollFraction = Math.max(0, Math.min(1, _scrollTop / maxScroll))
+    const viewportFraction = Math.max(0.02, Math.min(1, H / Math.max(H, contentHeight)))
+    const trackTop = HEADER_H + 2
+    const trackH = Math.max(1, H - trackTop - 2)
+    const warping = _warp.isWarping()
+    const wantHud = warping || _scrubberHovered || _scrubberDragging || _hudAlpha > 0.01
+
+    /** @type {{ primary: string, secondary: string } | null} */
+    let hud = null
+    let hudY = trackTop + scrollFraction * trackH
+    if (wantHud) {
+      const targetRow = _scrubberHovered && !_scrubberDragging && !warping
+        ? scrubberYToRow(_scrubberHoverY, trackTop, trackH, rows.length)
+        : Math.max(0, Math.min(rows.length - 1, Math.round(scrollFraction * Math.max(0, rows.length - 1))))
+      if (_scrubberHovered && !_scrubberDragging && !warping) hudY = _scrubberHoverY
+      const activeLandmarks = landmarks?.length >= 2 ? landmarks : _residentLandmarks
+      const info = lookupLandmark({
+        targetRow,
+        totalRows: rows.length,
+        landmarks: activeLandmarks,
+        rows,
+        colIdx: _landmarkCol.colIdx,
+        colName: _landmarkCol.colName,
+      })
+      hud = { primary: info.primary, secondary: info.secondary }
+      if ((warping || _scrubberHovered || _scrubberDragging) && _hudAlpha < 1) {
+        _hudAlpha = Math.min(1, _hudAlpha + 0.35)
+        kickHudFade()
+      }
+    }
+
+    drawScrubberOverlay(hctx, {
+      W,
+      H,
+      headerH: HEADER_H,
+      totalRows: rows.length,
+      scrollFraction,
+      viewportFraction,
+      buckets: _scrubberBuckets,
+      hasMarks: _scrubberHasMarks,
+      hovered: _scrubberHovered,
+      hoverY: _scrubberHoverY,
+      warping,
+      scrubbing: _scrubberDragging,
+      hud,
+      hudY,
+      hudAlpha: _hudAlpha,
+      zoom: canvasZoom,
+      fontCell: _fonts.cell,
+      fontMeta: _fonts.type,
+      colors: _hudColors,
+    })
+  }
+
+  function scrubToCanvasY(/** @type {number} */ y) {
+    if (!tableContainer || rows.length <= 0) return
+    const trackTop = HEADER_H + 2
+    const trackH = Math.max(1, _viewportHeight - trackTop - 2)
+    const row = scrubberYToRow(y, trackTop, trackH, rows.length)
+    const maxVirt = Math.max(0, contentHeight - _viewportHeight)
+    const targetVirt = rows.length <= 1 ? 0 : Math.min(maxVirt, Math.round((row / (rows.length - 1)) * maxVirt))
+    _scrollTop = targetVirt
+    _physScrollTop = Math.round(virtToPhys(targetVirt))
+    tableContainer.scrollTop = _physScrollTop
+    _scrubberHoverY = y
+    startScrollLoop()
+    drawHud()
+  }
+
+  function onCanvasPointerDown(/** @type {PointerEvent} */ e) {
+    if (e.button !== 0) return
+    const { x, y } = canvasXY(e)
+    if (!isInScrubberRail(x, y)) return
+    e.preventDefault()
+    e.stopPropagation()
+    _scrubberDragging = true
+    _scrubberHovered = true
+    _warp.setScrubbing(true, performance.now())
+    scrubToCanvasY(y)
+    const onMove = (/** @type {PointerEvent} */ ev) => {
+      const pt = canvasXY(ev)
+      scrubToCanvasY(pt.y)
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      _scrubberDragging = false
+      _suppressNextClick = true
+      const ws = _warp.setScrubbing(false, performance.now())
+      if (ws.justSettled) flushDeferredVisibleRange()
+      kickHudFade()
+      scheduleDraw()
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   // Repaint when extension settings or column stats change - both affect drawn
@@ -5480,6 +5708,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         _scrollLoopId = 0
         _isScrolling = false
         _loopNeedsDraw = false
+        if (_warp.stop().justSettled) flushDeferredVisibleRange()
+        kickHudFade()
         if (_parkedHover) {
           // The full repaint scheduled below paints it; no draw of its own.
           hoveredRow = _parkedHover[0]
@@ -5502,11 +5732,19 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // which reads as horizontal "vibration". Integer offsets render stably.
       const st = Math.round(el.scrollTop)
       const sl = Math.round(el.scrollLeft)
+      const now = performance.now()
+      const virtTop = physToVirt(st)
+      const topRow = Math.min(Math.max(0, rows.length - 1), Math.floor(virtTop / Math.max(1, ROW_HEIGHT)))
+      const warpState = _warp.sample(topRow, now, rows.length)
+      if (warpState.justSettled) {
+        flushDeferredVisibleRange()
+        kickHudFade()
+      }
       if (st !== _loopLastTop || sl !== _loopLastLeft || _loopNeedsDraw) {
         // onContainerScroll already updated the hit-test offset. The canvas
         // still contains the previous frame, even after several scroll events.
         _physScrollTop = st
-        _scrollTop = physToVirt(st)
+        _scrollTop = virtTop
         // Offer draw() a blit only when this frame is a pure vertical move of the
         // last one: same horizontal offset, a previous frame to copy from, and no
         // repaint pending (scheduleDraw sets _loopNeedsDraw for every content,
@@ -6966,37 +7204,43 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       if (gex > 0 && gex < W) vSeps.push(gex)
     }
 
-    const bodyC = {
-      cFg, cText, cMuted, cGrid, cBorder, cMutedBg, cRing, cAccent, cPanel, usedW, navName,
-      // Capped cells only draw their Load control when there is somewhere to
-      // load from, and the spinner's angle is shared by every cell in the frame.
-      oversizeCells: !!onfetchcellvalue,
-      loadingCells: _loadingCells,
-      skeletonCols: null,
-      spinAngle: (performance.now() / 1000) * Math.PI * 1.6,
-      AMBER, BLUE_FG, RED, cPrimary, frozenW, tableStyle, dotSize, vSeps, firstColIdx, firstExpr, firstRel,
-      rangeColNames, rangeFirstCol, rangeLastCol, rangeR0, rangeR1,
-      // Checked rows, so the cell cursor can drop its side strokes on a row that
-      // is already tinted end to end.
-      selectedRows: selected,
-      // Frame-constant snapshots of the reactive values the per-cell loops read.
-      // Every entry below was previously read straight off the reactive graph
-      // inside drawCell, i.e. once per cell per frame. A $derived read is not a
-      // property access - it re-checks the derived against each of its
-      // dependencies' write versions - and there were ~20 of them per cell, so a
-      // 150-cell viewport paid ~3000 graph reads a frame for values that cannot
-      // change mid-frame. Read once here, then drawCell only touches this object.
-      cols, pinnedCols: pinnedCols.length ? pinnedCols : null, scrollLeft: _scrollLeft, viewportWidth: W,
-      stripX0, stripX1,
-      padX: CELL_PAD_X, iconHit: ICON_HIT, zoom: canvasZoom, fonts: _fonts,
-      highlightActiveRow: $appHighlightActiveRow,
-      nameToActualIdx: _nameToActualIdx, colCache: _colCache,
-      editingCell, focusedRow, hoveredRow, hoveredColName, focusColName, selectedCols,
-      hasPendingEdits, pendingEdits, editedRowSet: _editedRowSet,
-      colStats: _colStats, extActive: _extActive, colTransformFns: _colTransformFns,
-      searchMatcher: _searchMatcher, nullishOn: _nullishOn, rows,
-      alignAll: $appTableAlign === 'right',
-    }
+    // Mutate the module-lifetime `_bodyC` scratch object in place (zero per-frame
+    // object allocation during 120Hz scrolling).
+    const bodyC = _bodyC
+    bodyC.cFg = cFg; bodyC.cText = cText; bodyC.cMuted = cMuted; bodyC.cGrid = cGrid
+    bodyC.cBorder = cBorder; bodyC.cMutedBg = cMutedBg; bodyC.cRing = cRing
+    bodyC.cAccent = cAccent; bodyC.cPanel = cPanel; bodyC.usedW = usedW; bodyC.navName = navName
+    bodyC.oversizeCells = !!onfetchcellvalue
+    bodyC.loadingCells = _loadingCells
+    bodyC.skeletonCols = null
+    bodyC.spinAngle = (performance.now() / 1000) * Math.PI * 1.6
+    bodyC.AMBER = AMBER; bodyC.BLUE_FG = BLUE_FG; bodyC.RED = RED; bodyC.cPrimary = cPrimary
+    bodyC.frozenW = frozenW; bodyC.tableStyle = tableStyle; bodyC.dotSize = dotSize
+    bodyC.vSeps = vSeps; bodyC.firstColIdx = firstColIdx; bodyC.firstExpr = firstExpr; bodyC.firstRel = firstRel
+    bodyC.rangeColNames = rangeColNames; bodyC.rangeFirstCol = rangeFirstCol
+    bodyC.rangeLastCol = rangeLastCol; bodyC.rangeR0 = rangeR0; bodyC.rangeR1 = rangeR1
+    bodyC.selectedRows = selected
+    bodyC.cols = cols; bodyC.pinnedCols = pinnedCols.length ? pinnedCols : null
+    bodyC.scrollLeft = _scrollLeft; bodyC.viewportWidth = W
+    bodyC.stripX0 = stripX0; bodyC.stripX1 = stripX1
+    bodyC.padX = CELL_PAD_X; bodyC.iconHit = ICON_HIT; bodyC.zoom = canvasZoom; bodyC.fonts = _fonts
+    bodyC.highlightActiveRow = $appHighlightActiveRow
+    bodyC.nameToActualIdx = _nameToActualIdx; bodyC.colCache = _colCache
+    bodyC.editingCell = editingCell; bodyC.focusedRow = focusedRow
+    bodyC.hoveredRow = hoveredRow; bodyC.hoveredColName = hoveredColName
+    bodyC.focusColName = focusColName; bodyC.selectedCols = selectedCols
+    bodyC.hasPendingEdits = hasPendingEdits; bodyC.pendingEdits = pendingEdits; bodyC.editedRowSet = _editedRowSet
+    bodyC.colStats = _colStats; bodyC.extActive = _extActive; bodyC.colTransformFns = _colTransformFns
+    bodyC.searchMatcher = _searchMatcher; bodyC.nullishOn = _nullishOn; bodyC.rows = rows
+    bodyC.alignAll = $appTableAlign === 'right'
+
+    _hudColors.panel = cPanel
+    _hudColors.border = cBorder
+    _hudColors.fg = cFg
+    _hudColors.muted = cMuted
+    _hudColors.primary = cPrimary
+    _hudColors.amber = AMBER
+    _hudColors.blue = BLUE_FG
 
     const bodyTopY = Math.max(0, _scrollTop - HEADER_H - insertRowOffset)
     if (visibleColumns.length > 0) {
@@ -7098,6 +7342,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       }
     }
     publishLoadingSpan()
+    drawHud()
   }
 
   // ── "What is it loading?" ─────────────────────────────────────────────────
@@ -8372,6 +8617,20 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
     // canvas.width/height assignment resets the transform, so always (re)apply it.
     if (_ctx) _ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    // Keep the transparent Semantic Scrubber + Warp HUD overlay canvas in exact
+    // pixel lockstep with the grid viewport (never taller than _viewportHeight).
+    if (hudCanvasEl) {
+      _hudCtx = hudCanvasEl.getContext('2d')
+      const hudCssH = Math.max(1, Math.round(_viewportHeight))
+      const hudBh = Math.max(1, Math.round(hudCssH * dpr))
+      hudCanvasEl.style.width = cssW + 'px'
+      hudCanvasEl.style.height = hudCssH + 'px'
+      if (hudCanvasEl.width !== bw || hudCanvasEl.height !== hudBh) {
+        hudCanvasEl.width = bw
+        hudCanvasEl.height = hudBh
+      }
+      if (_hudCtx) _hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
     return { ok: !!_ctx, resized }
   }
 
@@ -9080,6 +9339,19 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   function onCanvasPointerMove(/** @type {PointerEvent} */ e) {
     const { x, y } = canvasXY(e)
+    if (isInScrubberRail(x, y)) {
+      _scrubberHovered = true
+      _scrubberHoverY = y
+      if (canvasEl && canvasEl.style.cursor !== 'pointer') canvasEl.style.cursor = 'pointer'
+      kickHudFade()
+      drawHud()
+      return
+    }
+    if (_scrubberHovered && !_scrubberDragging) {
+      _scrubberHovered = false
+      if (canvasEl && canvasEl.style.cursor === 'pointer') canvasEl.style.cursor = 'default'
+      kickHudFade()
+    }
     publishPointer(x, y)
     if (resizingColName) return
     if (y < HEADER_H) {
@@ -9155,6 +9427,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     onpresence?.({ pointer: null })
     setHover(null, null)
     if (canvasEl && canvasEl.title) canvasEl.title = ''
+    if (_scrubberHovered && !_scrubberDragging) {
+      _scrubberHovered = false
+      if (canvasEl && canvasEl.style.cursor === 'pointer') canvasEl.style.cursor = 'default'
+      kickHudFade()
+    }
     _resizeHoverCol = null
   }
 
@@ -9365,11 +9642,17 @@ import FilterX from "@lucide/svelte/icons/filter-x";
               bind:this={canvasEl}
               class="block"
               style="cursor:default;will-change:transform"
+              onpointerdown={guarded(onCanvasPointerDown)}
               onclick={guarded(onCanvasClick)}
               ondblclick={guarded(onCanvasDblClick)}
               onauxclick={guarded(onCanvasAuxClick)}
               onpointermove={guarded(onCanvasPointerMove)}
               onpointerleave={guarded(onCanvasPointerLeave)}
+            ></canvas>
+            <canvas
+              bind:this={hudCanvasEl}
+              aria-hidden="true"
+              style="position:absolute;top:0;left:0;pointer-events:none;z-index:2"
             ></canvas>
             <!-- Inline insert-row form, inside the canvas's own sticky
                  anchor. The staged rows have to land on the columns the canvas

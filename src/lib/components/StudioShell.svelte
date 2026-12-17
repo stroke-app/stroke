@@ -145,6 +145,7 @@
     listTables,
     getTableRowCounts,
     getTableRows,
+    getTableLandmarks,
     startTableMirror,
     resultWindow,
     resultDrop,
@@ -8078,6 +8079,34 @@ let rowSearch = $state('')
   }
 
   let _visRangeTimer = /** @type {ReturnType<typeof setTimeout> | null} */ (null)
+  /** Background quantile landmarks for DataTable's Warp Scroll HUD (<1ms PG histogram / index MIN-MAX). */
+  let tableLandmarks = $state(/** @type {Array<{ fraction: number, value: string }>} */ ([]))
+  let _landmarksSeq = 0
+  let _landmarksKey = ''
+  $effect(() => {
+    const schema = activeSchema
+    const table = activeTable
+    const sortCol = rowSort?.column ?? primaryKey[0] ?? ''
+    const desc = rowSort?.direction === 'desc'
+    const filtered = gridData.filtered
+    const rowCount = total
+    if (!table || !sortCol || filtered || rowCount < 1500) {
+      if (_landmarksKey !== '') {
+        _landmarksKey = ''
+        _landmarksSeq++
+        tableLandmarks = []
+      }
+      return
+    }
+    const key = `${persistConnectionId}|${schema}|${table}|${sortCol}|${desc ? 'd' : 'a'}`
+    if (key === _landmarksKey) return
+    _landmarksKey = key
+    const seq = ++_landmarksSeq
+    tableLandmarks = []
+    void getTableLandmarks(schema, table, sortCol, { desc, filtered: false }).then((lm) => {
+      if (seq === _landmarksSeq && _landmarksKey === key) tableLandmarks = lm
+    })
+  })
   /**
    * DataTable reports its visible row range → load nearby windows, evict far ones.
    *
@@ -13135,6 +13164,7 @@ let rowSearch = $state('')
                 bind:vcolPanelOpen
                 rowSort={gridData.rowSort}
                 rowSortMore={gridData.rowSortMore}
+                landmarks={tableLandmarks}
                 searchQuery={gridData.searchQuery}
                 {searchOptions}
                 onsortchange={(s) => void handleRowSortChange(s)}

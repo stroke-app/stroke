@@ -35,8 +35,10 @@ pub mod mongo;
 pub mod docdb;
 #[cfg(test)]
 mod dialect_matrix;
+pub mod landmarks;
 mod query;
 pub mod result_store;
+pub mod row_wire;
 mod schema;
 pub mod sql_util;
 pub mod wide_columns;

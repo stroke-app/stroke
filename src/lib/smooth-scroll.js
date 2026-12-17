@@ -22,9 +22,9 @@ const EASE = 0.22
 const EASE_REF_MS = 1000 / 60
 /** Cap on a single frame's step, so a stalled tab doesn't teleport on resume. */
 const MAX_FRAME_MS = 64
-/** Floor on a frame's step. A clock too coarse to resolve the gap between two
- *  frames would otherwise report 0ms, and an ease of zero never converges. */
-const MIN_FRAME_MS = 4
+/** Floor on a single frame's step. Tuned below 144Hz (6.9ms) / 120Hz (8.3ms)
+ *  while guarding against coarse 0ms timer deltas that would stall easing. */
+const MIN_FRAME_MS = 3
 /** Below this many pixels the animation stops and snaps. */
 const EPSILON = 0.5
 /** A "line" of wheel delta, for deltaMode 1 (Firefox / some Linux mice). */

@@ -7,6 +7,7 @@ import { getLastConnection } from '$lib/stores/connections.js'
 import { isWriteSql, isConvexCall } from '$lib/sql-write.js'
 import { odbcConfigOf } from '$lib/odbc-presets.js'
 import { setOdbcDialect, setSpannerDialect } from '$lib/sql-ident.js'
+import { decodeTableRowsBinary, isBinaryRowWire } from '$lib/row-wire.js'
 
 /** @typedef {{ name: string, host: string, port: number, database: string, user: string, password: string, ssl: boolean }} PgConnectionConfig */
 /** @typedef {{ name: string, filePath: string }} SqliteConnectionConfig */
@@ -1682,9 +1683,11 @@ export async function cloneDatabase(source, target) {
  * (pagination, sort, filter, live refresh) to skip those catalog round-trips -
  * the caller keeps the metadata it already has.
  */
+let _binaryTableRowsUnavailable = false
+
 export async function getTableRows(schema, table, limit, offset, query = {}) {
   const _t0 = performance.now()
-  const r = await inv('pg_get_table_rows', {
+  const args = {
     schema,
     table,
     limit,
@@ -1693,10 +1696,57 @@ export async function getTableRows(schema, table, limit, offset, query = {}) {
     // The grid view this is for ({ group: tab id, generation: its load number});
     // a newer load of the same tab cancels it on the server.
     fetchTag: query.fetchTag ?? null,
-  })
+  }
+  let r
+  if (!_binaryTableRowsUnavailable) {
+    try {
+      const raw = await inv('pg_get_table_rows_bin', args)
+      if (isBinaryRowWire(raw)) {
+        r = decodeTableRowsBinary(raw)
+      } else if (raw && typeof raw === 'object' && Array.isArray(raw.rows)) {
+        r = raw
+      } else {
+        r = await inv('pg_get_table_rows', args)
+      }
+    } catch (e) {
+      if (/unknown command|command .* not found|not allowed|not implemented/i.test(String(e ?? ''))) {
+        _binaryTableRowsUnavailable = true
+        r = await inv('pg_get_table_rows', args)
+      } else {
+        throw e
+      }
+    }
+  } else {
+    r = await inv('pg_get_table_rows', args)
+  }
   recordQuery({ sql: r?.sql, durationMs: r?.queryMs ?? Math.round(performance.now() - _t0), schema, table, source: 'browse', success: true })
   traceRows('pg_get_table_rows', r, performance.now() - _t0)
   return r
+}
+
+/**
+ * Lightweight background landmarks for Warp Scroll's live Key-Preview HUD.
+ * Returns `[]` on unsupported engines or filtered views; never throws to callers.
+ * @param {string} schema
+ * @param {string} table
+ * @param {string} column
+ * @param {{ desc?: boolean, filtered?: boolean }} [opts]
+ * @returns {Promise<Array<{ fraction: number, value: string }>>}
+ */
+export async function getTableLandmarks(schema, table, column, opts = {}) {
+  if (!table || !column) return []
+  try {
+    const res = await inv('pg_table_landmarks', {
+      schema,
+      table,
+      column,
+      desc: opts.desc ?? false,
+      filtered: opts.filtered ?? false,
+    })
+    return Array.isArray(res) ? res : []
+  } catch {
+    return []
+  }
 }
 
 /**
