@@ -128,16 +128,10 @@ For PRs:
 Your first PR requires signing the project CLA
 ([.github/cla/cla.md](.github/cla/cla.md)) — a bot will prompt you on the PR
 with instructions. In short: you keep your copyright, and you grant the
-project the right to distribute (and re-license) your contribution. This is
-what allows the project to ship official builds under the
-[Stroke License](LICENSE) and sell Stroke Pro license keys side by side.
+project the right to distribute (and re-license) your contribution.
 
 ## License
 
-Stroke is source-available under the [Stroke License](LICENSE). You can do
-anything you like with the source code. Published derived works must say they come from Stroke. Published
-compiled apps must contain no malware, must not use the Stroke name or a
-look-alike name or icon, and must leave the trial, license-key and payment
-systems intact and paying the original author, unless the app is a substantial
-improvement in its own right. All of the source, Pro features included, is in
-this repository and open to contribution.
+Stroke is open source under the [Apache License 2.0](LICENSE). By contributing
+you agree that your contribution is licensed under it too. The Stroke name,
+logo and icon are not covered by the license; see [TRADEMARK.md](TRADEMARK.md).
