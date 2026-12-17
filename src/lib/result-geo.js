@@ -49,9 +49,13 @@ function looksSpatial(v) {
  * Indices of the columns that hold shapes.
  * @param {{ name: string, data_type?: string, dataType?: string, type?: string }[]} columns
  * @param {unknown[][]} rows
+ * @param {boolean} [windowed]
  * @returns {number[]}
  */
-export function spatialColumns(columns, rows) {
+export function spatialColumns(columns, rows, windowed = false) {
+  // Ordinary text is usually ruled out by the first value. Only enumerate
+  // sparse keys if the first screen is inconclusive, once for all columns.
+  let tail = /** @type {number[] | undefined} */ (undefined)
   const out = []
   for (let c = 0; c < columns.length; c++) {
     const col = columns[c]
@@ -64,8 +68,14 @@ export function spatialColumns(columns, rows) {
     if (/^(int|float|double|numeric|decimal|real|bool|date|time|serial|big|small|uuid|money|interval)/i.test(String(type))) continue
     let seen = 0
     let spatial = true
-    for (const r of rows) {
-      const v = r?.[c]
+    for (let i = 0; i < rows.length; i++) {
+      let index = i
+      if (windowed && i >= SAMPLE) {
+        tail ??= Object.keys(rows).map(Number).filter(key => key >= SAMPLE)
+        if (i - SAMPLE >= tail.length) break
+        index = tail[i - SAMPLE]
+      }
+      const v = rows[index]?.[c]
       if (v == null || v === '') continue
       if (!looksSpatial(v)) { spatial = false; break }
       if (++seen >= SAMPLE) break
@@ -297,9 +307,10 @@ function reprojected(g) {
 /**
  * Every row's shape in one column.
  * @param {unknown[][]} rows @param {number} col
+ * @param {number[] | null} [indices] Loaded row indices in display order.
  * @returns {ResultLayer}
  */
-export function resultLayer(rows, col) {
+export function resultLayer(rows, col, indices = null) {
   /** @type {ResultFeature[]} */
   const features = []
   let empty = 0
@@ -308,7 +319,9 @@ export function resultLayer(rows, col) {
   /** @type {Set<number>} */
   const srids = new Set()
   let minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity
-  for (let i = 0; i < rows.length; i++) {
+  const count = indices?.length ?? rows.length
+  for (let pos = 0; pos < count; pos++) {
+    const i = indices ? indices[pos] : pos
     const g = parseSpatial(rows[i]?.[col])
     if (!g || g.empty) { empty++; continue }
     let shape = geoShapeOf(g)

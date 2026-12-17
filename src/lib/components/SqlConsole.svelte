@@ -633,7 +633,11 @@
   let mapStartWidth = 0
   /** @type {any} */
   let resultTableRef = $state(null)
-  const spatialCols = $derived(currentDisplay.columns.length && foundRows.length ? spatialColumns(currentDisplay.columns, foundRows) : [])
+  const spatialCols = $derived.by(() => {
+    if (windowed) void dataVersion
+    return currentDisplay.columns.length && foundRows.length
+      ? spatialColumns(currentDisplay.columns, foundRows, windowed) : []
+  })
   const showMap = $derived(mapOpen && spatialCols.length > 0 && outputView === 'table')
   // A windowed result holds only the rows near the viewport, so its map showed
   // 200 of a 500-row result. Up to MAP_ALL_ROWS the map reads every row from
@@ -643,13 +647,25 @@
   /** @type {{ of: any[], rows: any[][] } | null} */
   let mapAll = $state.raw(null)
   $effect(() => {
+    // Release the previous full result even if the next query has no map.
+    if (mapAll && mapAll.of !== currentDisplay.rows) mapAll = null
+  })
+  const mapRows = $derived(windowed && mapAll?.of === currentDisplay.rows ? mapAll.rows : foundRows)
+  const mapIndices = $derived.by(() => {
+    if (!windowed || mapRows !== foundRows) return null
+    void dataVersion
+    return Object.keys(mapRows).map(Number)
+  })
+  const partialMap = $derived(mapIndices !== null && mapIndices.length < mapRows.length)
+  $effect(() => {
     const of = currentDisplay.rows
-    if (!showMap || !windowed || of.length > MAP_ALL_ROWS || mapAll?.of === of) return
+    // During a stream, paint loaded shapes. Reading every growing prefix
+    // repeatedly can transfer the same records dozens of times.
+    if (!showMap || !windowed || loading || sorting || of.length > MAP_ALL_ROWS || !partialMap) return
     let live = true
     onloadallrows().then((rows) => { if (live) mapAll = { of, rows } }, () => {})
     return () => { live = false }
   })
-  const mapRows = $derived(windowed && mapAll?.of === currentDisplay.rows ? mapAll.rows : foundRows)
   /** @param {boolean} open */
   function setMapOpen(open) {
     mapOpen = open
@@ -1942,7 +1958,8 @@
                     {selected}
                     onselect={selectFromMap}
                     onclose={() => setMapOpen(false)}
-                    partial={windowed && mapRows.filter(Boolean).length < mapRows.length}
+                    indices={mapIndices}
+                    partial={partialMap}
                   />
                 </div>
               {/if}

@@ -179,3 +179,19 @@ Run `node --expose-gc scripts/bench-grid-windows.mjs` to compare the prior loops
 - [x] Limit resize and virtual-column work to the viewport and pinned columns.
 - [ ] Profile two simultaneous streams in the desktop app. Measure sparse indexing and allocation on each WebView engine, including time to first frame.
 - [ ] Measure long scrolling sessions with failed preview reads, staged edits and active collaborators. Verify trackpad momentum and Shift pan on hardware.
+
+## Stored SQL results and map follow-up
+
+- [x] Read consecutive file ranges together in either sort direction. Read a shuffled window in one operation when it covers a contiguous block of at most 1 MiB. Leave gaps unread. Write forward runs directly into the JSON response.
+- [x] Sample sparse results by loaded row index after the first 20 slots. Preserve the original grid row for each map feature. Wait for streaming and sorting to finish before requesting a complete map, and skip that request when all rows are already present.
+- [ ] Measure sorts where the requested records are scattered across a much larger file. They can still require a positioned read per row. Measure lock contention and end-to-end p95 latency in a native build.
+
+An isolated Linux release harness ran the result store against the version at `25cd801d`. Median of 31 warm reads of 10,000 rows, each containing an integer and a short UTF-8 string. Sorting itself and IPC were outside the measurement.
+
+| File order relative to display | Before | After |
+| --- | ---: | ---: |
+| Ascending consecutive | 5.14 ms | 0.087 ms |
+| Descending consecutive | 5.17 ms | 0.198 ms |
+| Shuffled within one block | 5.26 ms | 0.124 ms |
+
+In Node 22, detecting a spatial column across two loaded rows in a five-million-slot result took 299 ms before and 0.005 ms after (median of seven runs). This extreme sparse case measures detection only. The regression test limits property reads and checks that a shape in the last slot still points at the correct grid record.

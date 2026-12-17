@@ -22,6 +22,7 @@
     columns = [],
     /** @type {unknown[][]} */
     rows = [],
+    indices = /** @type {number[] | null} */ (null),
     /** Column indices that hold shapes (see spatialColumns). */
     spatial = /** @type {number[]} */ ([]),
     /** Selected row indices, shared with the grid. */
@@ -40,7 +41,7 @@
   /** Chosen spatial column; the first one until picked. */
   let colPick = $state(/** @type {number | null} */ (null))
   const col = $derived(colPick != null && spatial.includes(colPick) ? colPick : (spatial[0] ?? -1))
-  const layer = $derived(col >= 0 ? resultLayer(rows, col) : null)
+  const layer = $derived(col >= 0 ? resultLayer(rows, col, indices) : null)
   const hint = $derived(layer && col >= 0 ? unplacedHint(layer, columns[col]?.name ?? 'geom') : '')
 
   /** @type {HTMLDivElement | null} */
@@ -126,13 +127,27 @@
     }
   })
 
-  // A new result or another column: frame what's there and close the card.
+  // Frame the first shapes even when a sort starts with an empty window.
+  // Later arrivals repaint without resetting the user's pan or zoom.
+  let awaitingShapes = false
   $effect(() => {
-    void layer
-    untrack(() => { card = null; frameAll() })
+    void rows
+    void col
+    untrack(() => {
+      card = null
+      awaitingShapes = !layer?.extent
+      frameAll()
+    })
   })
-  // Selection and hover only repaint.
   $effect(() => {
+    const current = layer
+    untrack(() => {
+      if (awaitingShapes && current?.extent) {
+        awaitingShapes = false
+        frameAll()
+      }
+      if (card && !rows[card.row]) card = null
+    })
     void selected
     void hoverRow
     requestDraw()
