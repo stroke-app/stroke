@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.0] - 2026-12-17
+
+### Changes
+- Open source Stroke: Apache-2.0, free, no telemetry, account optional (#497)
+
+
 ## [3.9.4] - 2026-12-04
 
 ### New Features
