@@ -1500,10 +1500,13 @@ use super::pg_ddl::{self, PgTable};
 const PG_FK_SQL: &str = r#"
     SELECT n.nspname::text, t.relname::text,
            format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s',
-                  n.nspname, t.relname, c.conname, pg_get_constraintdef(c.oid))
+                  n.nspname, t.relname, c.conname, pg_get_constraintdef(c.oid)),
+           rn.nspname::text, r.relname::text, c.conname::text
     FROM pg_catalog.pg_constraint c
     JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+    JOIN pg_catalog.pg_class r ON r.oid = c.confrelid
+    JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
     WHERE c.contype = 'f' AND n.nspname = ANY($1) AND c.conparentid = 0
     ORDER BY n.nspname, t.relname, c.conname
 "#;
@@ -1601,18 +1604,29 @@ async fn export_postgres(
     }
     // ── Sequences ── (created before the tables whose defaults call them)
     let mut setvals: Vec<String> = Vec::new();
+    let mut owned_by: Vec<String> = Vec::new();
     if opts.include_sequences {
         let res = sqlx::query(
             r#"
             SELECT s.schemaname::text, s.sequencename::text, s.data_type::text,
                    s.start_value, s.min_value, s.max_value, s.increment_by, s.cycle, s.last_value,
-                   dn.nspname::text AS ident_schema, dt.relname::text AS ident_table, da.attname::text AS ident_col
+                   dn.nspname::text AS ident_schema, dt.relname::text AS ident_table, da.attname::text AS ident_col,
+                   d.deptype::text, s.cache_size,
+                   ARRAY(SELECT un.nspname::text FROM pg_catalog.pg_depend ud
+                         JOIN pg_catalog.pg_attrdef ad ON ud.classid = 'pg_catalog.pg_attrdef'::regclass AND ad.oid = ud.objid
+                         JOIN pg_catalog.pg_class ut ON ut.oid = ad.adrelid
+                         JOIN pg_catalog.pg_namespace un ON un.oid = ut.relnamespace
+                         WHERE ud.refclassid = 'pg_catalog.pg_class'::regclass AND ud.refobjid = sc.oid ORDER BY ut.oid),
+                   ARRAY(SELECT ut.relname::text FROM pg_catalog.pg_depend ud
+                         JOIN pg_catalog.pg_attrdef ad ON ud.classid = 'pg_catalog.pg_attrdef'::regclass AND ad.oid = ud.objid
+                         JOIN pg_catalog.pg_class ut ON ut.oid = ad.adrelid
+                         WHERE ud.refclassid = 'pg_catalog.pg_class'::regclass AND ud.refobjid = sc.oid ORDER BY ut.oid)
             FROM pg_catalog.pg_sequences s
             JOIN pg_catalog.pg_namespace sn ON sn.nspname = s.schemaname
             JOIN pg_catalog.pg_class sc ON sc.relnamespace = sn.oid AND sc.relname = s.sequencename
             LEFT JOIN pg_catalog.pg_depend d
                    ON d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = sc.oid
-                  AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype = 'i'
+                  AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype IN ('i', 'a') AND d.refobjsubid > 0
             LEFT JOIN pg_catalog.pg_class dt ON dt.oid = d.refobjid
             LEFT JOIN pg_catalog.pg_namespace dn ON dn.oid = dt.relnamespace
             LEFT JOIN pg_catalog.pg_attribute da ON da.attrelid = d.refobjid AND da.attnum = d.refobjsubid
@@ -1629,7 +1643,9 @@ async fn export_postgres(
             let schema: String = r.try_get(0).unwrap_or_default();
             let name: String = r.try_get(1).unwrap_or_default();
             let last: Option<i64> = r.try_get(8).ok().flatten();
-            let ident_table: Option<String> = r.try_get(10).ok().flatten();
+            let owner_table: Option<String> = r.try_get(10).ok().flatten();
+            let deptype: Option<String> = r.try_get(12).ok().flatten();
+            let ident_table = owner_table.clone().filter(|_| deptype.as_deref() == Some("i"));
             if let Some(it) = ident_table {
                 // An identity column's sequence comes with its table (under a
                 // name the target picks), so it is only fast-forwarded.
@@ -1645,6 +1661,25 @@ async fn export_postgres(
                 }
                 continue;
             }
+            // A serial column's sequence (OWNED BY the column) goes with its
+            // table; a standalone one with any exported table whose default
+            // uses it. Without a table filter, every sequence goes.
+            if table_filter.is_some() {
+                let wanted = match &owner_table {
+                    Some(t) => exported.contains(&(r.try_get::<String, _>(9).unwrap_or_default(), t.clone())),
+                    None => {
+                        let us: Vec<String> = r.try_get(14).unwrap_or_default();
+                        let ut: Vec<String> = r.try_get(15).unwrap_or_default();
+                        us.into_iter().zip(ut).any(|k| exported.contains(&k))
+                    }
+                };
+                if !wanted { continue; }
+            }
+            if let Some(t) = &owner_table {
+                let os: String = r.try_get(9).unwrap_or_default();
+                let col: String = r.try_get(11).unwrap_or_default();
+                owned_by.push(format!("ALTER SEQUENCE {} OWNED BY {}.{};\n", qn(&schema, &name), qn(&os, t), qi(&col)));
+            }
             if !created { out.push_str("-- Sequences\n"); created = true; }
             let dtype: String = r.try_get(2).unwrap_or_else(|_| "bigint".into());
             let start: i64 = r.try_get(3).unwrap_or(1);
@@ -1653,8 +1688,9 @@ async fn export_postgres(
             let inc: i64 = r.try_get(6).unwrap_or(1);
             let cycle: bool = r.try_get(7).unwrap_or(false);
             let cycle_str = if cycle { "CYCLE" } else { "NO CYCLE" };
+            let cache: i64 = r.try_get(13).unwrap_or(1);
             out.push_str(&format!(
-                "CREATE SEQUENCE IF NOT EXISTS {}\n    AS {dtype}\n    START WITH {start}\n    INCREMENT BY {inc}\n    MINVALUE {min}\n    MAXVALUE {max}\n    {cycle_str};\n",
+                "CREATE SEQUENCE IF NOT EXISTS {}\n    AS {dtype}\n    START WITH {start}\n    INCREMENT BY {inc}\n    MINVALUE {min}\n    MAXVALUE {max}\n    CACHE {cache}\n    {cycle_str};\n",
                 qn(&schema, &name)
             ));
             if let Some(v) = last {
@@ -1701,6 +1737,12 @@ async fn export_postgres(
             out.push_str(&pg_ddl::comments_sql(t));
         }
         out.push('\n');
+        // A serial column's sequence belongs to it again: dropping the table
+        // drops it, and pg_get_serial_sequence finds it.
+        if !owned_by.is_empty() {
+            for o in &owned_by { out.push_str(o); }
+            out.push('\n');
+        }
     }
     write_funcs(out, 1);
     // Aggregates after every function they may be built from, before the
@@ -1788,12 +1830,20 @@ async fn export_postgres(
         if !first { out.push('\n'); }
 
         // ── Foreign keys ── (last, once every table and row is in place)
-        let res = sqlx::query_as::<_, (String, String, String)>(PG_FK_SQL)
+        let res = sqlx::query_as::<_, (String, String, String, String, String, String)>(PG_FK_SQL)
             .bind(&schemas).fetch_all(&mut *cat).await;
         let fks = catalog_or_warn(res, rep, out, "foreign keys");
         let mut first = true;
-        for (schema, table, def) in &fks {
+        for (schema, table, def, ref_schema, ref_table, name) in &fks {
             if !exported.contains(&(schema.clone(), table.clone())) { continue; }
+            if !exported.contains(&(ref_schema.clone(), ref_table.clone())) {
+                // The table it points at isn't in this backup, so the
+                // constraint couldn't be created on restore.
+                let msg = format!("{schema}.{table}: foreign key {name} references {ref_schema}.{ref_table}, which isn't in this backup, so it was left out");
+                rep.log("warn", msg.clone());
+                out.push_str(&format!("-- {msg}\n"));
+                continue;
+            }
             if first { out.push_str("-- Foreign keys\n"); first = false; }
             out.push_str(def);
             out.push_str(";\n");
@@ -4463,6 +4513,45 @@ mod tests {
         assert_eq!(pols, 1);
         dst2.close().await;
         sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rlsdef_dst2 WITH (FORCE)").execute(&admin).await.ok();
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Backing up one table leaves out foreign keys to tables not in the file
+    /// (with a warning) and the sequences of other tables, and serial
+    /// sequences stay OWNED BY their column.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_table_filter_and_serial_sequences() {
+        let setup = r#"
+            CREATE SEQUENCE shared_seq START 500;
+            CREATE SEQUENCE unused_seq;
+            CREATE TABLE customers (id serial PRIMARY KEY, name text);
+            CREATE TABLE invoices (id serial PRIMARY KEY, customer_id int REFERENCES customers(id), n int DEFAULT nextval('shared_seq'));
+            INSERT INTO customers (name) VALUES ('a'), ('b');
+            INSERT INTO invoices (customer_id) VALUES (1), (2), (2);
+        "#;
+        let only: Vec<String> = vec!["invoices".into()];
+        let Some((src, dst, dump, errors)) = pg_round_trip("filter", setup, ExportOptions::default(), Some(&only)).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        assert!(dump.contains("foreign key invoices_customer_id_fkey references public.customers, which isn't in this backup"), "{dump}");
+        assert!(!dump.contains("customers_id_seq") && !dump.contains("unused_seq"), "other tables' sequences were written:\n{dump}");
+        let q = "SELECT * FROM invoices ORDER BY id";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await);
+        let seq: Option<String> = sqlx::query_scalar("SELECT pg_get_serial_sequence('invoices', 'id')").fetch_one(&dst).await.unwrap();
+        assert_eq!(seq.as_deref(), Some("public.invoices_id_seq"));
+        let next: i32 = sqlx::query_scalar("INSERT INTO invoices DEFAULT VALUES RETURNING id").fetch_one(&dst).await.unwrap();
+        assert_eq!(next, 4);
+        sqlx::query("DROP TABLE invoices").execute(&dst).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class WHERE relname = 'invoices_id_seq'").fetch_one(&dst).await.unwrap();
+        assert_eq!(left, 0, "the serial sequence outlived its table");
+
+        // Whole database: every sequence, still owned.
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_postgres(&rep, &src, None, None, &ExportOptions::default(), &mut out).await.unwrap();
+        let full = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(full.contains("unused_seq") && full.contains("ALTER SEQUENCE \"public\".\"customers_id_seq\" OWNED BY \"public\".\"customers\".\"id\""), "{full}");
         src.close().await;
         dst.close().await;
     }
