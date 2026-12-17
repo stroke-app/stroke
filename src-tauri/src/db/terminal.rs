@@ -838,8 +838,8 @@ pub async fn terminal_open(
         AnyConnectionConfig::Libsql(_) => crate::providers::turso_cli_token(&app).await,
         _ => None,
     };
-    let turso_config = match (&config, &turso_token) {
-        (AnyConnectionConfig::Libsql(_), Some(_)) => {
+    let turso_config = match &config {
+        AnyConnectionConfig::Libsql(_) => {
             use tauri::Manager;
             app.path().app_config_dir().ok().and_then(|dir| quiet_turso_config(&dir.join("turso-cli")))
         }
@@ -1024,14 +1024,19 @@ async fn launch_for(
             let url_has_token = shell_url.contains("authToken=") || shell_url.contains("auth_token=") || shell_url.contains("jwt=");
             args.extend(["db".into(), "shell".into(), shell_url]);
             let mut env = Vec::new();
-            if let Some(token) = turso_token.filter(|_| !url_has_token) {
-                env.push(("TURSO_API_TOKEN", token));
-                // A config folder of Stroke's own with autoupdate off: the CLI
-                // otherwise updates itself through Homebrew when the shell exits.
-                // The token above signs it in, so the user's own login isn't needed.
+            let api_token = turso_token.filter(|_| !url_has_token);
+            // A config folder of Stroke's own with autoupdate off: the CLI
+            // otherwise updates itself through Homebrew when the shell exits.
+            // Only when the shell doesn't need the user's own login - the
+            // database token in the URL or Stroke's Turso token stands in for
+            // it - since that login lives in the folder this replaces.
+            if url_has_token || api_token.is_some() {
                 if let (false, Some(dir)) = (via_wsl, &turso_config) {
                     env.push(("TURSO_CONFIG_FOLDER", dir.to_string_lossy().into_owned()));
                 }
+            }
+            if let Some(token) = api_token {
+                env.push(("TURSO_API_TOKEN", token));
                 // WSL only forwards the Windows variables WSLENV names.
                 if via_wsl {
                     env.push(("WSLENV", "TURSO_API_TOKEN/u".to_string()));
@@ -1587,6 +1592,42 @@ mod tests {
             );
             assert!(*latencies.last().unwrap() < Duration::from_millis(100));
         });
+    }
+}
+
+#[cfg(test)]
+mod turso_launch_tests {
+    use super::{launch_for, AnyConnectionConfig};
+    use crate::db::connection::LibSqlConfig;
+    use std::path::{Path, PathBuf};
+
+    fn cfg(token: Option<&str>) -> AnyConnectionConfig {
+        AnyConnectionConfig::Libsql(LibSqlConfig {
+            name: "movie".into(),
+            url: "libsql://movie-x.aws-us-east-1.turso.io".into(),
+            auth_token: token.map(Into::into),
+        })
+    }
+
+    fn env_keys(l: &super::Launch) -> Vec<&'static str> {
+        l.env.iter().map(|(k, _)| *k).collect()
+    }
+
+    #[tokio::test]
+    async fn a_database_token_signs_the_shell_in_and_keeps_autoupdate_off() {
+        let dir = Some(PathBuf::from("/tmp/stroke-turso-cli"));
+        let l = launch_for(cfg(Some("eyJ0.eyJ1.sig")), Path::new("turso"), Some("platform".into()), dir).await.unwrap();
+        assert!(l.args.last().unwrap().ends_with("?authToken=eyJ0.eyJ1.sig"));
+        // The CLI must not update itself through Homebrew on exit, and the
+        // platform token isn't needed (an expired one stops the CLI cold).
+        assert_eq!(env_keys(&l), vec!["TURSO_CONFIG_FOLDER"]);
+    }
+
+    #[tokio::test]
+    async fn without_any_token_the_users_own_login_is_left_alone() {
+        let dir = Some(PathBuf::from("/tmp/stroke-turso-cli"));
+        let l = launch_for(cfg(None), Path::new("turso"), None, dir).await.unwrap();
+        assert!(env_keys(&l).is_empty());
     }
 }
 
