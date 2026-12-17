@@ -17,7 +17,7 @@
   import { instantIn, resolveZone } from '$lib/timezone.js'
   import { createSmoothScroll, trackpadGesture, wheelPixels } from '$lib/smooth-scroll.js'
   import { createWarpController, lookupLandmark, pickLandmarkColumn, sampleResidentLandmarks } from '$lib/warp-scroll.js'
-  import { buildScrubberBuckets, drawScrubberOverlay, SCRUBBER_BUCKETS, SCRUBBER_WIDTH, scrubberYToRow } from '$lib/semantic-scrubber.js'
+  import { buildScrubberBuckets, drawScrubberOverlay, SCRUBBER_BUCKETS } from '$lib/semantic-scrubber.js'
   import { isJsonColumnType } from '$lib/cell-expand.js'
   import { readClipboardText } from '$lib/clipboard.js'
   import { setVimSubMode } from '$lib/vim/vim.js'
@@ -1110,9 +1110,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   /** Pre-baked 256-byte telemetry bitmask for the Semantic Scrubber track. */
   const _scrubberBuckets = new Uint8Array(SCRUBBER_BUCKETS)
   let _scrubberHasMarks = false
-  let _scrubberHovered = false
-  let _scrubberDragging = false
-  let _scrubberHoverY = 0
   let _hudAlpha = 0
   let _hudFadeRaf = 0
   let _hudFadeLast = 0
@@ -1665,17 +1662,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     return !embedded && rows.length > 0 && contentHeight > _viewportHeight + 1
   }
 
-  function scrubberHitWidth() {
-    return Math.round((SCRUBBER_WIDTH + 4) * canvasZoom)
-  }
-
-  function isInScrubberRail(/** @type {number} */ x, /** @type {number} */ y) {
-    return scrubberEnabled() && y >= HEADER_H && x >= _viewportWidth - scrubberHitWidth() && x <= _viewportWidth
-  }
-
   function stepHudFade(/** @type {number} */ now) {
     _hudFadeRaf = 0
-    const want = _warp.isWarping() || _scrubberHovered || _scrubberDragging ? 1 : 0
+    const want = _warp.isWarping() ? 1 : 0
     const dt = _hudFadeLast ? Math.min(64, Math.max(4, now - _hudFadeLast)) : 16
     _hudFadeLast = now
     const rate = want > _hudAlpha ? dt / 70 : dt / 180
@@ -1708,20 +1697,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     const maxScroll = Math.max(1, contentHeight - H)
     const scrollFraction = Math.max(0, Math.min(1, _scrollTop / maxScroll))
-    const viewportFraction = Math.max(0.02, Math.min(1, H / Math.max(H, contentHeight)))
     const trackTop = HEADER_H + 2
     const trackH = Math.max(1, H - trackTop - 2)
     const warping = _warp.isWarping()
-    const wantHud = warping || _scrubberHovered || _scrubberDragging || _hudAlpha > 0.01
+    const wantHud = warping || _hudAlpha > 0.01
 
     /** @type {{ primary: string, secondary: string } | null} */
     let hud = null
-    let hudY = trackTop + scrollFraction * trackH
+    const hudY = trackTop + scrollFraction * trackH
     if (wantHud) {
-      const targetRow = _scrubberHovered && !_scrubberDragging && !warping
-        ? scrubberYToRow(_scrubberHoverY, trackTop, trackH, rows.length)
-        : Math.max(0, Math.min(rows.length - 1, Math.round(scrollFraction * Math.max(0, rows.length - 1))))
-      if (_scrubberHovered && !_scrubberDragging && !warping) hudY = _scrubberHoverY
+      const targetRow = Math.max(0, Math.min(rows.length - 1, Math.round(scrollFraction * Math.max(0, rows.length - 1))))
       const activeLandmarks = landmarks?.length >= 2 ? landmarks : _residentLandmarks
       const info = lookupLandmark({
         targetRow,
@@ -1732,7 +1717,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         colName: _landmarkCol.colName,
       })
       hud = { primary: info.primary, secondary: info.secondary }
-      if ((warping || _scrubberHovered || _scrubberDragging) && _hudAlpha < 1) {
+      if (warping && _hudAlpha < 1) {
         _hudAlpha = Math.min(1, _hudAlpha + 0.35)
         kickHudFade()
       }
@@ -1743,14 +1728,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       H,
       headerH: HEADER_H,
       totalRows: rows.length,
-      scrollFraction,
-      viewportFraction,
       buckets: _scrubberBuckets,
       hasMarks: _scrubberHasMarks,
-      hovered: _scrubberHovered,
-      hoverY: _scrubberHoverY,
       warping,
-      scrubbing: _scrubberDragging,
+      scrubbing: false,
       hud,
       hudY,
       hudAlpha: _hudAlpha,
@@ -1759,51 +1740,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       fontMeta: _fonts.type,
       colors: _hudColors,
     })
-  }
-
-  function scrubToCanvasY(/** @type {number} */ y) {
-    if (!tableContainer || rows.length <= 0) return
-    const trackTop = HEADER_H + 2
-    const trackH = Math.max(1, _viewportHeight - trackTop - 2)
-    const row = scrubberYToRow(y, trackTop, trackH, rows.length)
-    const maxVirt = Math.max(0, contentHeight - _viewportHeight)
-    const targetVirt = rows.length <= 1 ? 0 : Math.min(maxVirt, Math.round((row / (rows.length - 1)) * maxVirt))
-    _scrollTop = targetVirt
-    _physScrollTop = Math.round(virtToPhys(targetVirt))
-    tableContainer.scrollTop = _physScrollTop
-    _scrubberHoverY = y
-    startScrollLoop()
-    drawHud()
-  }
-
-  function onCanvasPointerDown(/** @type {PointerEvent} */ e) {
-    if (e.button !== 0) return
-    const { x, y } = canvasXY(e)
-    if (!isInScrubberRail(x, y)) return
-    e.preventDefault()
-    e.stopPropagation()
-    _scrubberDragging = true
-    _scrubberHovered = true
-    _warp.setScrubbing(true, performance.now())
-    scrubToCanvasY(y)
-    const onMove = (/** @type {PointerEvent} */ ev) => {
-      const pt = canvasXY(ev)
-      scrubToCanvasY(pt.y)
-    }
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      _scrubberDragging = false
-      _suppressNextClick = true
-      const ws = _warp.setScrubbing(false, performance.now())
-      if (ws.justSettled) flushDeferredVisibleRange()
-      kickHudFade()
-      scheduleDraw()
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
   }
 
   // Repaint when extension settings or column stats change - both affect drawn
@@ -9339,19 +9275,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   function onCanvasPointerMove(/** @type {PointerEvent} */ e) {
     const { x, y } = canvasXY(e)
-    if (isInScrubberRail(x, y)) {
-      _scrubberHovered = true
-      _scrubberHoverY = y
-      if (canvasEl && canvasEl.style.cursor !== 'pointer') canvasEl.style.cursor = 'pointer'
-      kickHudFade()
-      drawHud()
-      return
-    }
-    if (_scrubberHovered && !_scrubberDragging) {
-      _scrubberHovered = false
-      if (canvasEl && canvasEl.style.cursor === 'pointer') canvasEl.style.cursor = 'default'
-      kickHudFade()
-    }
     publishPointer(x, y)
     if (resizingColName) return
     if (y < HEADER_H) {
@@ -9427,11 +9350,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     onpresence?.({ pointer: null })
     setHover(null, null)
     if (canvasEl && canvasEl.title) canvasEl.title = ''
-    if (_scrubberHovered && !_scrubberDragging) {
-      _scrubberHovered = false
-      if (canvasEl && canvasEl.style.cursor === 'pointer') canvasEl.style.cursor = 'default'
-      kickHudFade()
-    }
     _resizeHoverCol = null
   }
 
@@ -9643,7 +9561,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
               bind:this={canvasEl}
               class="block"
               style="cursor:default;will-change:transform"
-              onpointerdown={guarded(onCanvasPointerDown)}
               onclick={guarded(onCanvasClick)}
               ondblclick={guarded(onCanvasDblClick)}
               onauxclick={guarded(onCanvasAuxClick)}
@@ -10330,22 +10247,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
               </div>
             </div>
           {:else if columns.length > 0 && rows.length === 0 && !newRowDrafts}
-            <!-- "No rows" is a claim about the data, so it must never be shown
-                 while a fetch is still running. The full-page skeleton above
-                 only covers the first load (no columns yet); every later fetch
-                 that empties the grid - a re-query, or the second half of a
-                 windowed load - lands here, and without this it would assert
-                 the table is empty for the whole of a multi-second read. -->
+            {#if !loading}
             <div class="pointer-events-none absolute inset-0 z-[3] flex items-center justify-center" role="status" aria-live="polite">
               <div class="flex flex-col items-center gap-2 px-4 text-center">
-                {#if loading}
-                  {#if loadingVisible}
-                    <div class="flex flex-col items-center gap-2 animate-in fade-in duration-150">
-                      <Loader class="size-5 animate-spin text-muted-foreground" />
-                      <p class="text-ui-sm text-muted-foreground">Loading rows…</p>
-                    </div>
-                  {/if}
-                {:else if filtered}
+                {#if filtered}
                   <FilterX class="size-8 text-muted-foreground" />
                   <!-- A search, a filter or both: words that fit either. -->
                   <p class="text-ui-sm text-muted-foreground">No rows match</p>
@@ -10367,6 +10272,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
                 {/if}
               </div>
             </div>
+            {/if}
           {/if}
 
           <!-- Windowed mode: what the grid is waiting for.
@@ -10946,11 +10852,22 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   </ContextMenu.Root>
 
   {#if loading && columns.length === 0 && (!hasHeldFrame || loadingVisible)}
-    <!-- Pinned to the non-scrolling grid viewport (outside `tableContainer`) so
-         the spinner stays dead-center with zero vertical/horizontal shift, and
-         skips the second delay when `loadingVisible` already waited 220ms. -->
+    <!-- One loader for the whole wait, pinned to the non-scrolling viewport so
+         it never moves when the columns arrive. -->
     <div class="absolute inset-0 z-[12] flex flex-col bg-panel" role="status" aria-busy="true">
       <TableLoading {embedded} delay={!loadingVisible} onstop={embedded ? null : onstopload} />
+    </div>
+  {:else if loading && columns.length > 0 && rows.length === 0 && !newRowDrafts && loadingVisible}
+    <!-- Same loader once the columns are known, but below the header so the
+         column names stay put. The bottom padding matches the header, which
+         keeps the spinner at the viewport's centre, where the first one sat. -->
+    <div
+      class="absolute inset-x-0 bottom-0 z-[12] flex flex-col bg-panel"
+      style="top:{HEADER_H}px; padding-bottom:{HEADER_H}px"
+      role="status"
+      aria-busy="true"
+    >
+      <TableLoading {embedded} delay={false} onstop={embedded ? null : onstopload} />
     </div>
   {/if}
   </div>

@@ -88,7 +88,6 @@ export function buildScrubberBuckets({
       if (g && prevGroup && g !== prevGroup) {
         const b = Math.max(0, Math.min(SCRUBBER_BUCKETS - 1, Math.round(landmarks[i].fraction * (SCRUBBER_BUCKETS - 1))))
         buckets[b] |= MARK_BOUNDARY
-        hasMarks = true
       }
       if (g) prevGroup = g
     }
@@ -106,7 +105,6 @@ export function buildScrubberBuckets({
       const b = toBucket(i)
       if (windowed) {
         buckets[b] |= MARK_LOADED
-        hasMarks = true
       }
       if (hasSearch && (buckets[b] & MARK_SEARCH) === 0) {
         for (let c = 0; c < row.length; c++) {
@@ -151,12 +149,8 @@ export function scrubberYToRow(y, trackTop, trackH, totalRows) {
  *   H: number,
  *   headerH: number,
  *   totalRows: number,
- *   scrollFraction: number,
- *   viewportFraction: number,
  *   buckets: Uint8Array,
  *   hasMarks: boolean,
- *   hovered: boolean,
- *   hoverY: number,
  *   warping: boolean,
  *   scrubbing: boolean,
  *   hud: { primary: string, secondary: string } | null,
@@ -177,80 +171,32 @@ export function scrubberYToRow(y, trackTop, trackH, totalRows) {
  * }} o
  */
 export function drawScrubberOverlay(ctx, o) {
-  const { W, H, headerH, totalRows, buckets, hasMarks, hovered, warping, scrubbing, hud, hudAlpha, zoom, colors } = o
+  const { W, H, headerH, totalRows, buckets, hasMarks, warping, scrubbing, hud, hudAlpha, zoom, colors } = o
   const trackTop = headerH + 2
   const trackH = Math.max(0, H - trackTop - 2)
   if (totalRows <= 0 || trackH < 24 || W < 80) return
 
-  const showRail = hasMarks || hovered || warping || scrubbing
-  if (!showRail && hudAlpha <= 0.01) return
-
-  const railW = Math.round((hovered || scrubbing ? SCRUBBER_WIDTH + 2 : SCRUBBER_WIDTH) * zoom)
+  // Only the marks are drawn, as a thin strip against the native scrollbar.
+  // The rail used to carry its own viewport thumb, backing and hover line too,
+  // which put a second scrollbar right beside the real one. Position is the
+  // native scrollbar's job; this strip only says where the edits, hits and
+  // selected rows are. Loaded-window coverage and group boundaries are not
+  // drawn: on a windowed table they marked the whole track, which is noise.
+  const railW = Math.max(2, Math.round(3 * zoom))
   const railX = W - railW
 
-  if (showRail) {
-    // Subtle translucent rail backing only while hovered/scrubbing/warping so
-    // resting grids stay whisper-quiet.
-    if (hovered || scrubbing || warping) {
-      ctx.save()
-      ctx.globalAlpha = scrubbing ? 0.85 : 0.55
-      ctx.fillStyle = colors.panel
-      ctx.fillRect(railX, trackTop, railW, trackH)
-      ctx.globalAlpha = 0.5
-      ctx.fillStyle = colors.border
-      ctx.fillRect(railX, trackTop, 1, trackH)
-      ctx.restore()
-    }
-
-    // Draw semantic telemetry ticks from the pre-baked 256-bucket array.
+  if (hasMarks) {
     const stepH = trackH / SCRUBBER_BUCKETS
     const tickH = Math.max(2, Math.ceil(stepH))
     ctx.save()
     for (let i = 0; i < SCRUBBER_BUCKETS; i++) {
-      const m = buckets[i]
+      const m = buckets[i] & (MARK_SELECTED | MARK_SEARCH | MARK_DIRTY)
       if (m === 0) continue
       const y = trackTop + Math.floor(i * stepH)
-      if (m & MARK_LOADED) {
-        ctx.globalAlpha = 0.14
-        ctx.fillStyle = colors.muted
-        ctx.fillRect(railX + 1, y, 2, tickH)
-      }
-      if (m & MARK_BOUNDARY) {
-        ctx.globalAlpha = 0.28
-        ctx.fillStyle = colors.muted
-        ctx.fillRect(railX + 1, y, railW - 2, 1)
-      }
-      if (m & MARK_SELECTED) {
-        ctx.globalAlpha = 0.65
-        ctx.fillStyle = colors.primary
-        ctx.fillRect(railX + 2, y, railW - 4, tickH)
-      }
-      if (m & MARK_SEARCH) {
-        ctx.globalAlpha = 0.85
-        ctx.fillStyle = colors.blue
-        ctx.fillRect(railX + 2, y, railW - 3, Math.max(2, tickH))
-      }
-      if (m & MARK_DIRTY) {
-        ctx.globalAlpha = 0.95
-        ctx.fillStyle = colors.amber
-        ctx.fillRect(railX + 1, y, railW - 2, Math.max(2, tickH))
-      }
-    }
-
-    // Current viewport indicator pill inside the scrubber rail.
-    const thumbH = Math.max(16, Math.min(trackH, Math.round(trackH * Math.max(0.02, Math.min(1, o.viewportFraction)))))
-    const thumbY = trackTop + Math.round(Math.max(0, Math.min(1, o.scrollFraction)) * (trackH - thumbH))
-    ctx.globalAlpha = scrubbing ? 0.9 : hovered || warping ? 0.65 : 0.35
-    ctx.fillStyle = scrubbing || warping ? colors.primary : colors.muted
-    const r = Math.min(3, Math.floor((railW - 4) / 2))
-    drawRoundRect(ctx, railX + 2, thumbY, Math.max(3, railW - 4), thumbH, r)
-    ctx.fill()
-
-    // Hover cursor hairline when aiming along the semantic rail.
-    if (hovered && !scrubbing && o.hoverY >= trackTop && o.hoverY <= trackTop + trackH) {
-      ctx.globalAlpha = 0.85
-      ctx.fillStyle = colors.fg
-      ctx.fillRect(railX, Math.round(o.hoverY), railW, 1.5)
+      // Most important wins: an unsaved edit over a search hit over a selection.
+      ctx.globalAlpha = m & MARK_DIRTY ? 0.95 : m & MARK_SEARCH ? 0.85 : 0.6
+      ctx.fillStyle = m & MARK_DIRTY ? colors.amber : m & MARK_SEARCH ? colors.blue : colors.primary
+      ctx.fillRect(railX, y, railW, tickH)
     }
     ctx.restore()
   }
