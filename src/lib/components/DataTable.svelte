@@ -1101,6 +1101,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    *  floating HUD or scrubber ticks while scrolling at 120fps.
    *  @type {HTMLCanvasElement | null} */
   let hudCanvasEl = $state(null)
+  /** Clips the canvases to the viewport (see syncCanvasSurface). @type {HTMLDivElement | null} */
+  let canvasClipEl = $state(null)
   /** @type {CanvasRenderingContext2D | null} */
   let _hudCtx = null
   /** Velocity-gated Warp Scroll controller (suppresses intermediate fetches at >900 rows/s). */
@@ -1692,7 +1694,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const W = _viewportWidth
     const H = _viewportHeight
     if (W <= 0 || H <= 0) return
-    hctx.clearRect(0, 0, W, H)
+    // The whole bitmap, not just the viewport: it can be taller (see
+    // syncCanvasSurface), and a dock closing would uncover an old HUD there.
+    hctx.clearRect(0, 0, W, Math.max(H, hudCanvasEl.height / _surfaceDpr))
     if (!scrubberEnabled()) return
 
     const maxScroll = Math.max(1, contentHeight - H)
@@ -8519,22 +8523,29 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (_ctx) trackFont(_ctx)
     const cssW = Math.max(1, Math.round(_viewportWidth))
     // Height is not simply the viewport's. Resizing the backing store on WebKit
-    // swaps the new bitmap in a frame before the new box size lands, so the
-    // related-rows dock opening (it shortens the viewport) showed one frame of
-    // the grid stretched by old/new. So a shrink leaves the canvas as tall as
-    // the viewport has been, clipped by the scroll container - but never taller
-    // than the content, so it can never add scroll range the table did not
-    // already have. Short tables still follow the viewport exactly.
+    // swaps the new bitmap in a frame before the new box size lands, so a dock
+    // opening or closing (it changes the viewport's height) showed one frame of
+    // the whole grid squeezed or stretched by old/new. So the canvas keeps the
+    // tallest height the viewport has had, and `canvasClipEl` - sized to the
+    // viewport exactly - clips it. Only that box changes size when a dock
+    // toggles; the bitmap does not. The clip is also what keeps a canvas taller
+    // than a short table from adding scroll range: its overflow is hidden, so
+    // the box contributes the viewport's height and nothing more.
     if (_viewportHeight > _tallestViewportH) {
       // Growing the canvas backing store clears and reallocates it. During a
       // live panel drag (e.g. pulling the terminal dock down), step up in 256px
       // increments so the drag reallocates at most once or twice instead of
-      // every single frame. Still capped by spacerHeight below.
+      // every single frame.
       _tallestViewportH = isPanelResizing()
         ? Math.ceil(_viewportHeight / 256) * 256
         : _viewportHeight
     }
-    const cssH = Math.max(1, Math.round(Math.max(_viewportHeight, Math.min(spacerHeight, _tallestViewportH))))
+    const boxH = Math.max(1, Math.round(_viewportHeight))
+    const cssH = Math.max(boxH, Math.round(_tallestViewportH))
+    if (canvasClipEl) {
+      canvasClipEl.style.width = cssW + 'px'
+      canvasClipEl.style.height = boxH + 'px'
+    }
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     _surfaceDpr = dpr
     const bw = Math.max(1, Math.round(cssW * dpr))
@@ -8554,16 +8565,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // canvas.width/height assignment resets the transform, so always (re)apply it.
     if (_ctx) _ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     // Keep the transparent Semantic Scrubber + Warp HUD overlay canvas in exact
-    // pixel lockstep with the grid viewport (never taller than _viewportHeight).
+    // pixel lockstep with the grid canvas.
     if (hudCanvasEl) {
       _hudCtx = hudCanvasEl.getContext('2d')
-      const hudCssH = Math.max(1, Math.round(_viewportHeight))
-      const hudBh = Math.max(1, Math.round(hudCssH * dpr))
+      // Same size as the grid canvas, for the same reason: no bitmap swap
+      // when a dock toggles.
       hudCanvasEl.style.width = cssW + 'px'
-      hudCanvasEl.style.height = hudCssH + 'px'
-      if (hudCanvasEl.width !== bw || hudCanvasEl.height !== hudBh) {
+      hudCanvasEl.style.height = cssH + 'px'
+      if (hudCanvasEl.width !== bw || hudCanvasEl.height !== bh) {
         hudCanvasEl.width = bw
-        hudCanvasEl.height = hudBh
+        hudCanvasEl.height = bh
       }
       if (_hudCtx) _hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
     }
@@ -9557,6 +9568,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
                appeared to slide up and down as the related-rows dock was dragged.
                The canvas inside keeps its own will-change; that one is real. -->
           <div style="position:sticky;top:0;left:0;width:0;height:0;z-index:1;overflow:visible">
+            <!-- The visible box. The canvases inside keep the tallest size the
+                 viewport has had, and this box clips them to the viewport, so
+                 opening or closing a dock changes a box size but never the
+                 canvas bitmap. See syncCanvasSurface. -->
+            <div bind:this={canvasClipEl} style="position:relative;overflow:hidden">
             <canvas
               bind:this={canvasEl}
               class="block"
@@ -9572,6 +9588,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
               aria-hidden="true"
               style="position:absolute;top:0;left:0;pointer-events:none;z-index:2"
             ></canvas>
+            </div>
             <!-- Inline insert-row form, inside the canvas's own sticky
                  anchor. The staged rows have to land on the columns the canvas
                  draws, so they take their origin from the same pinned box the
