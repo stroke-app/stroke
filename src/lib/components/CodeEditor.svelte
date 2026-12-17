@@ -49,7 +49,9 @@
     autocompletion, acceptCompletion, closeBrackets, closeBracketsKeymap, completionStatus, closeCompletion,
     snippetKeymap, nextSnippetField, prevSnippetField, clearSnippet, completionKeymap,
   } from '@codemirror/autocomplete'
-  import { sqlCompletionSource, enterPastTypedWord } from '$lib/cm-sql-complete.js'
+  import { enterPastTypedWord } from '$lib/cm-sql-complete.js'
+  import { consoleCompletionSource } from '$lib/cm-console-complete.js'
+  import { isSqlDialect } from '$lib/sql-complete-data.js'
   import { tags as t } from '@lezer/highlight'
   import { get } from 'svelte/store'
   import { appEditorTheme } from '$lib/stores/settings.js'
@@ -133,7 +135,10 @@
   function languageFor(/** @type {string} */ text) {
     if (longestLine(text) > MAX_TOKENIZE_LINE) return []
     if (lang === 'sql') {
-      return sql({ dialect: sqlDialectFor(dialect) })
+      if (isSqlDialect(dialect)) return sql({ dialect: sqlDialectFor(dialect) })
+      // A console on an engine without SQL: mongosh is JavaScript; the rest
+      // stay plain rather than coloured as SQL.
+      return dialect === 'mongodb' || dialect === 'convex' ? languageExtension('javascript') : []
     }
     if (lang) return languageExtension(lang, dialect)
     if (/^\s*[[{]/.test(text)) return json()
@@ -774,7 +779,7 @@
   /** @param {boolean} onTyping @param {boolean} [enterAccepts] */
   const completionConfig = (onTyping, enterAccepts = true) => [
     autocompletion({
-      override: [completionSource ?? sqlCompletionSource(() => sqlHints, () => dialect)],
+      override: [completionSource ?? consoleCompletionSource(() => sqlHints, () => dialect)],
       activateOnTyping: onTyping,
       icons: false,
       addToOptions: [kindDot],

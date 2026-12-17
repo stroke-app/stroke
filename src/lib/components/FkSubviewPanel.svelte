@@ -195,7 +195,9 @@
     metrics.rowNumbers ? Math.round((String(Math.max(1, rowCount)).length * 8 + 16) * metrics.zoom) : 0,
   )
 
-  /** Fixed layout needs a total; `min-w-full` still stretches a narrow table. */
+  /** Fixed layout needs a total. Not stretched to the panel: the grid above
+   *  keeps its columns at their own widths, and a stretched copy spread three
+   *  columns across the whole dock so they no longer lined up with anything. */
   const tableW = $derived(cols.reduce((n, c) => n + c.w, 0) + numW)
 
   // ── Selection ───────────────────────────────────────────────────────────────
@@ -374,7 +376,9 @@
   {#if view?.loading}
     <!-- The row keeps its height from the first frame; only the spinner waits,
          so a lookup that lands a frame later never flashes it. -->
-    <div class="loading-reveal flex flex-1 items-center gap-2 px-3 py-4">
+    <!-- Centred like the grid's own loader, so the dock reads as the same table
+         waiting rather than a stray line in its top-left corner. -->
+    <div class="flex flex-1 items-center justify-center px-3 py-4">
       {#if loadingVisible}
         <span class="flex items-center gap-2 animate-in fade-in duration-150">
           <Loader class="size-3.5 shrink-0 animate-spin text-muted-foreground" />
@@ -413,7 +417,7 @@
               {...props}
               role="grid"
               data-studio-selectable="text"
-              class="min-w-full border-separate font-mono"
+              class="border-separate font-mono"
               style="border-spacing:0; table-layout:fixed; width:{tableW}px; font-size:{metrics.cellPx}px; line-height:1;
                      --row-h:{metrics.rowH}px; --pad-x:{metrics.padX}px; --num-pad:{Math.round(7 * metrics.zoom)}px;
                      --rs:solid; --rw:1px; --rwg:{Math.max(rule.width, 2)}px"

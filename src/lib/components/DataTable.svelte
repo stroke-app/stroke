@@ -1,4 +1,7 @@
 <script>
+  import { editKey, fillColumn, setStagedValue } from '$lib/column-fill.js'
+  import { rowPrimaryKey, findStagedRowConflict } from '$lib/staged-row-keys.js'
+  import { selectAllRows, extendSelection, toggleSelection, sortedIndices, rowsAreLoaded } from '$lib/row-selection.js'
   import Kbd from './Kbd.svelte'
   import { isReadOnly, guardWrite } from '$lib/stores/read-only.js';
   import { isPanelResizing } from '$lib/panel-motion.js';
@@ -13,6 +16,8 @@
   import { increaseZoom, decreaseZoom, resetZoom, appPreviewDml, appTableStyle, TABLE_STYLES, normalizeTableStyle, appVimMode, appTableAlign, appNativeScroll, appRowSpacing, appZebraRows, rowSpacingHeight, appNumberGrouping, appHighlightActiveRow, appGridFontSize, appImagePreview, appOpenUrlsOnClick, appRowNumbers, appDisplayTimezone } from '$lib/stores/settings.js'
   import { instantIn, resolveZone } from '$lib/timezone.js'
   import { createSmoothScroll, createWheelClassifier, wheelPixels } from '$lib/smooth-scroll.js'
+  import { createWarpController, lookupLandmark, pickLandmarkColumn, sampleResidentLandmarks } from '$lib/warp-scroll.js'
+  import { buildScrubberBuckets, drawScrubberOverlay, SCRUBBER_BUCKETS } from '$lib/semantic-scrubber.js'
   import { isJsonColumnType } from '$lib/cell-expand.js'
   import { readClipboardText } from '$lib/clipboard.js'
   import { setVimSubMode } from '$lib/vim/vim.js'
@@ -168,6 +173,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     roundRectPath,
     drawCheckbox,
     computeColumnGeometry,
+    firstColumnIndex,
+    resizeColumns,
+    skeletonColumns,
     colDrawnX,
     colAtX,
     computeRowTops,
@@ -196,7 +204,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     primaryKey = [],
     foreignKeys = [],
     saving = false,
-    selected = $bindable(new Set()),
+    selected = $bindable(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set())),
     /** @type {number | null} */
     focusedRow = $bindable(null),
     /** Visible-column index of the focused cell (null = no cell focus). Bindable
@@ -261,10 +269,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     rowSort = /** @type {{ column: string, direction: 'asc' | 'desc' } | null} */ (null),
     /** Secondary sort keys (multi-column sort); primary is rowSort. @type {{ column: string, direction: 'asc' | 'desc' }[]} */
     rowSortMore = [],
+    /** Background quantile landmarks for Warp Scroll's live Key-Preview HUD. @type {Array<{ fraction: number, value: string }>} */
+    landmarks = [],
     /** Called on header sort. Emits the full ordered key list ([] clears). */
     onsortchange = /** @type {(sorts: { column: string, direction: 'asc' | 'desc' }[]) => void} */ (() => {}),
     /** Number of staged (unsaved) cell edits. Bindable so the StatusBar can show Apply/Reset. */
     pendingEditCount = $bindable(0),
+    stagedWindows = $bindable(/** @type {(size: number) => Set<number>} */ (() => new Set())),
     /** Assigned by this component; the parent calls these to flush / discard staged edits. */
     applyEdits = $bindable(/** @type {() => void | Promise<void>} */ (() => {})),
     /** Copy the staged changes as SQL instead of running them. */
@@ -400,6 +411,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
      *  array without changing its identity - triggers a redraw WITHOUT resetting
      *  scroll (unlike reloadToken). */
     dataVersion = 0,
+    /** Windowed parents can limit canvas invalidations to visible changes. */
+    paintVersion = /** @type {number | null} */ (null),
     /** Windowed mode: `rows` is sparse (length = total, only near-viewport rows
      *  loaded). Undefined rows render as a loading skeleton and the table reports
      *  its visible range via onvisiblerange so the parent can fetch/evict. */
@@ -482,6 +495,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @type {Set<number>}
    */
   let pendingDeletes = $state(_restoredPending.deletes);
+  /** Primary key captured when each row was staged for deletion, so a refresh
+   *  that shifts positions can never delete a different record.
+   *  @type {Map<number, Record<string, unknown>>} */
+  let pendingDeleteKeys = _restoredPending.deleteKeys;
   const hasPendingDeletes = $derived(pendingDeletes.size > 0);
   /** Any unsaved change (edit or delete) - drives the tab/close guards. */
   const hasPendingChanges = $derived(pendingEdits.size > 0 || pendingDeletes.size > 0);
@@ -613,9 +630,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         await onexecutesql(dmlEditedSql.trim());
         pendingEdits = new Map();
         pendingDeletes = new Set();
+        pendingDeleteKeys = new Map();
         pastEdits = [];
         futureEdits = [];
-        savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+        savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
         cancelNewRow();
       } else {
         await dmlPreview.run();
@@ -786,7 +804,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   onDestroy(() => {
     if (_fkFollowTimer) clearTimeout(_fkFollowTimer)
-    if (_spinRaf) cancelAnimationFrame(_spinRaf)
+    if (_hudFadeRaf) cancelAnimationFrame(_hudFadeRaf)
   })
 
   // ── Related-rows dock (bottom panel) ────────────────────────────────────────
@@ -1080,6 +1098,33 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   )
   /** @type {HTMLCanvasElement | null} */
   let canvasEl = $state(null)
+  /** Dedicated transparent overlay canvas for the Semantic Scrubber + Warp HUD.
+   *  Kept separate from `canvasEl` so 1:1 backing-store blits never smear the
+   *  floating HUD or scrubber ticks while scrolling at 120fps.
+   *  @type {HTMLCanvasElement | null} */
+  let hudCanvasEl = $state(null)
+  /** Clips the canvases to the viewport (see syncCanvasSurface). @type {HTMLDivElement | null} */
+  let canvasClipEl = $state(null)
+  /** @type {CanvasRenderingContext2D | null} */
+  let _hudCtx = null
+  /** Velocity-gated Warp Scroll controller (suppresses intermediate fetches at >900 rows/s). */
+  const _warp = createWarpController()
+  /** Last visible range suppressed while warping; flushed immediately on settle. @type {[number, number] | null} */
+  let _deferredVisRange = null
+  /** Pre-baked 256-byte telemetry bitmask for the Semantic Scrubber track. */
+  const _scrubberBuckets = new Uint8Array(SCRUBBER_BUCKETS)
+  let _scrubberHasMarks = false
+  let _hudAlpha = 0
+  let _hudFadeRaf = 0
+  let _hudFadeLast = 0
+  /** Resident fallback landmarks when remote histogram landmarks aren't supplied. @type {Array<{ fraction: number, value: string }>} */
+  let _residentLandmarks = []
+  let _hudColors = {
+    panel: '#121316', border: '#2a2c32', fg: '#e5e7eb', muted: '#9ca3af',
+    primary: '#3b82f6', amber: 'rgb(245, 158, 11)', blue: 'rgba(96, 165, 250, 0.8)',
+  }
+  /** Reused scratch context for draw() so 120Hz scroll frames allocate zero row-context objects. */
+  const _bodyC = /** @type {any} */ ({})
   /** @type {HTMLSpanElement | null} */
   let colorProbe = $state(null)
   let _scrollLeft = $state(0)
@@ -1545,7 +1590,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   // (dataVersion bumps without a rows-identity change), and report the visible
   // range so the parent can fetch/evict windows. Emitting only on change keeps
   // this off the per-frame hot path.
-  $effect(() => { void dataVersion; scheduleDraw(); });
+  $effect(() => { void (paintVersion ?? dataVersion); scheduleDraw(); });
   let _emittedFirst = -1;
   let _emittedLast = -1;
   // A reload that keeps the scroll position hands over a *fresh* rows array -
@@ -1559,12 +1604,148 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _emittedFirst = -1;
     _emittedLast = -1;
   });
+  function flushDeferredVisibleRange() {
+    if (!_deferredVisRange || !windowed) return
+    const [first, last] = _deferredVisRange
+    _deferredVisRange = null
+    if (first === _emittedFirst && last === _emittedLast) return
+    _emittedFirst = first
+    _emittedLast = last
+    onvisiblerange(first, last)
+  }
+
   function emitVisibleRange(first, last) {
     if (!windowed) return;
+    if (_warp.isWarping()) {
+      _deferredVisRange = [first, last];
+      return;
+    }
+    _deferredVisRange = null;
     if (first === _emittedFirst && last === _emittedLast) return;
     _emittedFirst = first;
     _emittedLast = last;
     onvisiblerange(first, last);
+  }
+
+  // Active landmark column & merged landmark list (remote histogram > resident sample).
+  const _landmarkCol = $derived(pickLandmarkColumn({
+    sortColumn: rowSort?.column,
+    primaryKey,
+    columns,
+  }))
+
+  $effect(() => {
+    void rows; void dataVersion; void _landmarkCol; void landmarks
+    if (landmarks && landmarks.length >= 2) {
+      _residentLandmarks = []
+      return
+    }
+    _residentLandmarks = sampleResidentLandmarks(rows, _landmarkCol.colIdx, 64)
+  })
+
+  // Rebuild the 256-bucket Semantic Scrubber telemetry off the scroll hot path.
+  $effect(() => {
+    void rows; void dataVersion; void _editedRowSet; void selected
+    void _searchMatcher; void landmarks; void windowed; void _landmarkCol
+    const activeLandmarks = landmarks?.length >= 2 ? landmarks : _residentLandmarks
+    const res = buildScrubberBuckets({
+      totalRows: rows.length,
+      editedRowSet: _editedRowSet,
+      selectedRows: selected,
+      rows,
+      searchMatcher: _searchMatcher,
+      landmarks: activeLandmarks,
+      windowed,
+      out: _scrubberBuckets,
+    })
+    _scrubberHasMarks = res.hasMarks
+    drawHud()
+  })
+
+  function scrubberEnabled() {
+    return !embedded && rows.length > 0 && contentHeight > _viewportHeight + 1
+  }
+
+  function stepHudFade(/** @type {number} */ now) {
+    _hudFadeRaf = 0
+    const want = _warp.isWarping() ? 1 : 0
+    const dt = _hudFadeLast ? Math.min(64, Math.max(4, now - _hudFadeLast)) : 16
+    _hudFadeLast = now
+    const rate = want > _hudAlpha ? dt / 70 : dt / 180
+    if (want > _hudAlpha) _hudAlpha = Math.min(1, _hudAlpha + rate)
+    else _hudAlpha = Math.max(0, _hudAlpha - rate)
+    drawHud()
+    if (Math.abs(_hudAlpha - want) > 0.01) {
+      _hudFadeRaf = requestAnimationFrame(stepHudFade)
+    } else {
+      _hudAlpha = want
+      _hudFadeLast = 0
+      drawHud()
+    }
+  }
+
+  function kickHudFade() {
+    if (_hudFadeRaf) return
+    _hudFadeLast = 0
+    _hudFadeRaf = requestAnimationFrame(stepHudFade)
+  }
+
+  function drawHud() {
+    const hctx = _hudCtx
+    if (!hctx || !hudCanvasEl || !_fonts) return
+    const W = _viewportWidth
+    const H = _viewportHeight
+    if (W <= 0 || H <= 0) return
+    // The whole bitmap, not just the viewport: it can be taller (see
+    // syncCanvasSurface), and a dock closing would uncover an old HUD there.
+    hctx.clearRect(0, 0, W, Math.max(H, hudCanvasEl.height / _surfaceDpr))
+    if (!scrubberEnabled()) return
+
+    const maxScroll = Math.max(1, contentHeight - H)
+    const scrollFraction = Math.max(0, Math.min(1, _scrollTop / maxScroll))
+    const trackTop = HEADER_H + 2
+    const trackH = Math.max(1, H - trackTop - 2)
+    const warping = _warp.isWarping()
+    const wantHud = warping || _hudAlpha > 0.01
+
+    /** @type {{ primary: string, secondary: string } | null} */
+    let hud = null
+    const hudY = trackTop + scrollFraction * trackH
+    if (wantHud) {
+      const targetRow = Math.max(0, Math.min(rows.length - 1, Math.round(scrollFraction * Math.max(0, rows.length - 1))))
+      const activeLandmarks = landmarks?.length >= 2 ? landmarks : _residentLandmarks
+      const info = lookupLandmark({
+        targetRow,
+        totalRows: rows.length,
+        landmarks: activeLandmarks,
+        rows,
+        colIdx: _landmarkCol.colIdx,
+        colName: _landmarkCol.colName,
+      })
+      hud = { primary: info.primary, secondary: info.secondary }
+      if (warping && _hudAlpha < 1) {
+        _hudAlpha = Math.min(1, _hudAlpha + 0.35)
+        kickHudFade()
+      }
+    }
+
+    drawScrubberOverlay(hctx, {
+      W,
+      H,
+      headerH: HEADER_H,
+      totalRows: rows.length,
+      buckets: _scrubberBuckets,
+      hasMarks: _scrubberHasMarks,
+      warping,
+      scrubbing: false,
+      hud,
+      hudY,
+      hudAlpha: _hudAlpha,
+      zoom: canvasZoom,
+      fontCell: _fonts.cell,
+      fontMeta: _fonts.type,
+      colors: _hudColors,
+    })
   }
 
   // Repaint when extension settings or column stats change - both affect drawn
@@ -1981,10 +2162,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     tick().then(() => tableContainer?.focus({ preventScroll: true }));
   }
 
-  /** Stable map key for a staged edit. */
-  const editKey = (/** @type {number} */ rowIdx, /** @type {number} */ colIdx) => `${rowIdx}:${colIdx}`;
-
-  /** The value a cell currently shows: the staged edit if any, else the DB value. */
   /** An expanded row's JSON, staged edits included. `_version` is only there so
    *  the template re-reads it when a row is swapped in place. */
   function expandedRecord(/** @type {number} */ rowIdx, /** @type {number} */ _version) {
@@ -2007,13 +2184,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       return;
     }
     const next = new Map(pendingEdits);
-    const key = editKey(rowIdx, colIdx);
-    const dbValue = rows[rowIdx]?.[colIdx];
-    if (valuesEqual(value, dbValue)) {
-      next.delete(key);
-    } else {
-      next.set(key, { rowIdx, colIdx, value, original: dbValue });
-    }
+    const prior = next.get(editKey(rowIdx, colIdx));
+    setStagedValue(next, {
+      rowIdx,
+      colIdx,
+      value,
+      original: rows[rowIdx]?.[colIdx],
+      primaryKey: prior?.primaryKey ?? rowPrimaryKey(rows[rowIdx], columns, primaryKey),
+    });
     pendingEdits = next;
   }
 
@@ -2092,12 +2270,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // nothing typed is lost: Apply retries it, Reset drops it.
     const key = editKey(rowIdx, colIdx);
     // (A parent that stages through oncellcommit gets the write alone.)
+    const expectedPk = rowPrimaryKey(rows[rowIdx], columns, primaryKey);
     if (!oncellcommit) stageEdit(rowIdx, colIdx, parsed.value);
     editingCell = null;
     if (afterAction) navigateAfterEdit(rowIdx, colIdx, afterAction);
     else tick().then(() => tableContainer?.focus({ preventScroll: true }));
     try {
-      await onsave({ rowIdx, colIdx, value: parsed.value });
+      await onsave({ rowIdx, colIdx, value: parsed.value, primaryKey: expectedPk });
       // Persisted: the staged copy goes, unless the cell was edited again meanwhile.
       const staged = pendingEdits.get(key);
       if (staged && Object.is(staged.value, parsed.value)) {
@@ -2166,6 +2345,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * migration you want to paste into a review is not a write you want to run.
    */
   async function copyPendingChangeSql() {
+    const conflict = findStagedRowConflict(rows, columns, primaryKey, pendingEdits.values(), pendingDeletes, pendingDeleteKeys);
+    if (conflict) { toast.error("Cannot build SQL", { description: conflict }); return; }
     const { statements, editEntries, deleteIndices, insertValues } = pendingChangeSql();
     if (!statements.length) return;
     const raw = statements.join("\n");
@@ -2184,6 +2365,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   /** Open the DML review for all staged changes (edits + deletes + a pending insert). */
   function applyPendingEdits() {
     if ((!hasPendingChanges && !pendingInsertValues()) || saving) return;
+    const conflict = findStagedRowConflict(rows, columns, primaryKey, pendingEdits.values(), pendingDeletes, pendingDeleteKeys);
+    if (conflict) { toast.error("Cannot apply staged changes", { description: conflict }); return; }
     const one = singleCellEdit();
     if (one) { void applyOneCell(one); return; }
     const review = pendingChangesReview();
@@ -2223,7 +2406,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     offerUndo(`Saved ${name}`, tableName || "", async () => {
       const idx = rows.findIndex((r) => pkIdx.every((i, k) => String(r?.[i]) === String(pkVals[k])));
       if (idx < 0 || pendingEdits.size || pendingDeletes.size || newRowDrafts) return false;
-      pendingEdits = new Map([[editKey(idx, col), { rowIdx: idx, colIdx: col, value: before, original: rows[idx]?.[col] }]]);
+      pendingEdits = new Map([[editKey(idx, col), {
+        rowIdx: idx,
+        colIdx: col,
+        value: before,
+        original: rows[idx]?.[col],
+        primaryKey: rowPrimaryKey(rows[idx], columns, primaryKey),
+      }]]);
       _quietApply = true;
       try { await executePendingChanges(); } finally { _quietApply = false; }
       if (!pendingEdits.size) toast.message(`Put back ${name}`);
@@ -2235,6 +2424,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @returns {DmlReview | null}
    */
   function pendingChangesReview() {
+    if (findStagedRowConflict(rows, columns, primaryKey, pendingEdits.values(), pendingDeletes, pendingDeleteKeys)) return null;
     const { insertValues, editEntries, deleteIndices, statements } = pendingChangeSql();
     if (!statements.length) return null;
     const parts = [];
@@ -2264,11 +2454,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!onapplychanges) return false;
     const edits = [...pendingEdits.values()]
       .filter((e) => !pendingDeletes.has(e.rowIdx))
-      .map(({ rowIdx, colIdx, value }) => ({ rowIdx, colIdx, value }));
+      .map(({ rowIdx, colIdx, value, primaryKey: pk }) => ({ rowIdx, colIdx, value, primaryKey: pk ?? null }));
     const deleteRowIndices = [...pendingDeletes].sort((a, b) => a - b);
+    const deletePrimaryKeys = new Map();
+    for (const ri of deleteRowIndices) {
+      const pk = pendingDeleteKeys.get(ri);
+      if (pk) deletePrimaryKeys.set(ri, pk);
+    }
     const editedRows = new Set(edits.map((e) => e.rowIdx)).size;
     try {
-      if (!(await onapplychanges({ edits, deleteRowIndices, insertValues }))) {
+      if (!(await onapplychanges({ edits, deleteRowIndices, deletePrimaryKeys, insertValues }))) {
         toast.message("Writing changes one at a time", {
           description: "This table's storage engine can't roll back, so they can't be applied as one transaction.",
         });
@@ -2282,10 +2477,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
     pendingEdits = new Map();
     pendingDeletes = new Set();
+    pendingDeleteKeys = new Map();
     pastEdits = [];
     futureEdits = [];
     if (insertValues) cancelNewRow();
-    savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+    savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
     const parts = [];
     if (editedRows) parts.push(`${editedRows} row${editedRows === 1 ? "" : "s"} updated`);
     if (deleteRowIndices.length) parts.push(`${deleteRowIndices.length} row${deleteRowIndices.length === 1 ? "" : "s"} deleted`);
@@ -2308,7 +2504,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     let okCount = 0;
     for (const edit of entries) {
       try {
-        await onsave({ rowIdx: edit.rowIdx, colIdx: edit.colIdx, value: edit.value });
+        await onsave({ rowIdx: edit.rowIdx, colIdx: edit.colIdx, value: edit.value, primaryKey: edit.primaryKey ?? null });
         okCount++;
       } catch (err) {
         failed.push(edit);
@@ -2319,10 +2515,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     let deletedCount = 0;
     const deleteIndices = [...pendingDeletes].sort((a, b) => a - b);
     if (deleteIndices.length) {
+      const deletePrimaryKeys = new Map();
+      for (const ri of deleteIndices) {
+        const pk = pendingDeleteKeys.get(ri);
+        if (pk) deletePrimaryKeys.set(ri, pk);
+      }
       try {
-        await ondelete({ rowIndices: deleteIndices });
+        await ondelete({ rowIndices: deleteIndices, deletePrimaryKeys });
         deletedCount = deleteIndices.length;
         pendingDeletes = new Set();
+        pendingDeleteKeys = new Map();
       } catch {
         // error toast already shown by ondelete
       }
@@ -2350,7 +2552,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     pastEdits = [];
     futureEdits = [];
     // Sync the cross-unmount cache to the post-apply state (clears it when empty).
-    savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+    savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
     // One toast for every failed edit, not one per edit, and it says where the
     // edits went. A few distinct reasons are enough to act on.
     if (failed.length > 0) {
@@ -2373,6 +2575,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!hasPendingChanges) return;
     pendingEdits = new Map();
     pendingDeletes = new Set();
+    pendingDeleteKeys = new Map();
     pastEdits = [];
     futureEdits = [];
     clearPendingChanges(_persistKey);
@@ -2412,18 +2615,74 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     return String(v);
   }
 
+  /** Soft ceiling for clipboard copies so Select All + Cmd+C on huge tables
+   *  refuses cleanly instead of freezing the WebView building a giant string. */
+  const CLIPBOARD_MAX_BYTES = 16 * 1024 * 1024;
+
+  /**
+   * Estimate the byte size of copying `indices` across `colIdxs` (or all
+   * columns when omitted) by sampling up to 5 rows.
+   * @param {number[]} indices @param {number[] | null} [colIdxs]
+   */
+  function estimateClipboardBytes(indices, colIdxs = null) {
+    const n = indices.length;
+    if (n === 0) return 0;
+    const samples = Math.min(5, n);
+    const step = Math.max(1, Math.floor(n / samples));
+    let sum = 0;
+    let counted = 0;
+    for (let i = 0; i < n && counted < samples; i += step) {
+      const r = indices[i];
+      const row = rows[r];
+      if (!row) continue;
+      let bytes = 1;
+      if (colIdxs) {
+        for (const ai of colIdxs) {
+          const v = effectiveCellValue(r, ai);
+          bytes += (v === null || v === undefined ? 0 : typeof v === 'object' ? cellJsonString(v).length : String(v).length) + 2;
+        }
+      } else {
+        for (let j = 0; j < row.length; j++) {
+          const v = effectiveCellValue(r, j);
+          bytes += (v === null || v === undefined ? 0 : typeof v === 'object' ? cellJsonString(v).length : String(v).length) + 2;
+        }
+      }
+      sum += bytes;
+      counted++;
+    }
+    return counted ? Math.round((sum / counted) * n) : 0;
+  }
+
   /** Copy the current rectangular range to the clipboard as TSV (paste-ready for Sheets/Excel). */
   async function copyCellRange() {
     const range = computeCellRange();
     if (!range) return false;
     const cols = navigableColumns.slice(range.c0, range.c1 + 1);
     const actualIdxs = cols.map((col) => _nameToActualIdx.get(col.name) ?? -1);
+    const rowCount = range.r1 - range.r0 + 1;
+    /** @type {number[]} */
+    const sampleIdx = [];
+    for (let r = range.r0; r <= range.r1; r++) {
+      if (!rows[r]) {
+        toast.error("Cannot copy unloaded rows", { description: "Select loaded rows or use Export for the full result." });
+        return false;
+      }
+      if (sampleIdx.length < 5 || r === range.r1) sampleIdx.push(r);
+    }
+    const estPerRow = sampleIdx.length ? estimateClipboardBytes(sampleIdx, actualIdxs) / sampleIdx.length : 0;
+    const estTotal = Math.round(estPerRow * rowCount);
+    if (estTotal > CLIPBOARD_MAX_BYTES) {
+      toast.error("Selection too large for clipboard", {
+        description: `Estimated ~${formatByteSize(estTotal)} (${rowCount.toLocaleString()} rows). Use Export to write large selections directly to a file.`,
+      });
+      return false;
+    }
     /** @type {string[]} */
     const lines = [];
     for (let r = range.r0; r <= range.r1; r++) {
       lines.push(actualIdxs.map((ai) => cellCopyText(r, ai).replace(/\t/g, ' ').replace(/\r?\n/g, ' ')).join('\t'));
     }
-    const nCells = (range.r1 - range.r0 + 1) * (range.c1 - range.c0 + 1);
+    const nCells = rowCount * (range.c1 - range.c0 + 1);
     if (await writeClipboard(lines.join('\n'))) {
       toast.success(`Copied ${nCells} cell${nCells === 1 ? '' : 's'}`);
       return true;
@@ -2453,6 +2712,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // edits point at row positions, so after a refetch they cannot.
       const edits = new Map(pendingEdits);
       const deletes = new Set(pendingDeletes);
+      const deleteKeys = new Map(pendingDeleteKeys);
       const n = edits.size + deletes.size;
       const rowsAt = rows;
       resetPendingEdits();
@@ -2461,7 +2721,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
           if (rows !== rowsAt || pendingEdits.size || pendingDeletes.size) return false;
           pendingEdits = edits;
           pendingDeletes = deletes;
-          savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+          pendingDeleteKeys = deleteKeys;
+          savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
           scheduleDraw();
         });
       }
@@ -2474,6 +2735,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   $effect(() => {
     pendingEditCount = pendingEdits.size + pendingDeletes.size + draftCount;
   });
+
+  // Resolve only when the parent evicts rows. Apply still needs their keys.
+  $effect(() => {
+    stagedWindows = (size) => {
+      const keep = new Set()
+      for (const row of _editedRowSet) keep.add(Math.floor(row / size))
+      for (const row of pendingDeletes) keep.add(Math.floor(row / size))
+      return keep
+    }
+  })
 
   // Surface scroll-to-top / scroll-to-bottom to the parent (→ StatusBar buttons).
   $effect(() => {
@@ -2644,16 +2915,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // The chord is printed on a context menu item that reads "Delete row" and
       // acts on the row you opened it over, so requiring a checkbox first made
       // the shortcut do nothing on exactly the row it was offered for.
-      const targets = selected.size > 0 ? [...selected] : focusedRow !== null ? [focusedRow] : [];
-      if (targets.length === 0) return;
-      if (!primaryKey.length) {
-        toast.error("Cannot delete", { description: "This table has no primary key." });
-        return;
-      }
-      const next = new Set(pendingDeletes);
-      for (const ri of targets) next.add(ri);
-      pendingDeletes = next;
-      scheduleDraw();
+      if (selected.size) stageRowDeletes(selected);
+      else if (focusedRow !== null) stageRowDeletes([focusedRow]);
     }
   })
 
@@ -2926,28 +3189,26 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     else toast.error("Could not copy to clipboard");
   }
 
-  async function copyRowJson(rowIdx) {
-    const record = rowToRecord(columns, rows[rowIdx] ?? [], hiddenColumns);
-    try {
-      await navigator.clipboard.writeText(formatJsonValue(record));
-      toast.success("Copied row as JSON");
-    } catch {
-      toast.error("Could not copy to clipboard");
-    }
-  }
-
   // ── Copy row as … ──────────────────────────────────────────────────────────
 
-  /** Indices to copy: all selected rows if contextRow is in selection, else just contextRow. */
-  function copyTargetIndices(rowIdx) {
-    return selected.size > 1 && selected.has(rowIdx)
-      ? [...selected].sort((a, b) => a - b)
-      : [rowIdx];
+  /** @param {number} [contextRow] @param {number[] | null} [colIdxs] */
+  function copyTargetIndices(contextRow, colIdxs = null) {
+    const targets = contextRow !== undefined && !selected.has(contextRow)
+      ? [contextRow] : selected.size ? selected : selectAllRows(rows.length);
+    if (!rowsAreLoaded(rows, targets)) {
+      toast.error("Cannot copy unloaded rows", { description: "Select loaded rows or use Export for the full result." });
+      return null;
+    }
+    const indices = Array.isArray(targets) ? targets : sortedIndices(targets);
+    const est = estimateClipboardBytes(indices, colIdxs);
+    if (est > CLIPBOARD_MAX_BYTES) {
+      toast.error("Selection too large for clipboard", {
+        description: `Estimated ~${formatByteSize(est)} (${indices.length.toLocaleString()} rows). Use Export to write large selections directly to a file.`,
+      });
+      return null;
+    }
+    return indices;
   }
-
-
-
-
 
   /**
    * Copy one column's values, one per line, for the rows currently loaded.
@@ -2960,7 +3221,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColumnValues(colName) {
     const ai = _nameToActualIdx.get(colName) ?? -1
     if (ai < 0) return
-    const idx = selected.size > 0 ? [...selected].sort((a, b) => a - b) : rows.map((_, i) => i)
+    const idx = copyTargetIndices(undefined, [ai])
+    if (!idx) return
     const text = idx.map((r) => cellCopyText(r, ai)).join('\n')
     if (await writeClipboard(text)) {
       toast.success(`Copied ${idx.length.toLocaleString()} ${idx.length === 1 ? 'value' : 'values'}`, {
@@ -2980,7 +3242,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColumnAsInList(colName) {
     const ai = _nameToActualIdx.get(colName) ?? -1
     if (ai < 0) return
-    const idx = selected.size > 0 ? [...selected].sort((a, b) => a - b) : rows.map((_, i) => i)
+    const idx = copyTargetIndices(undefined, [ai])
+    if (!idx) return
     const { text, count, nulls } = sqlInList(idx.map((r) => {
       const v = rows[r]?.[ai]
       return v !== null && typeof v === 'object' ? cellJsonString(v) : v
@@ -2998,9 +3261,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColSelection() {
     const activeCols = columns.filter((c) => selectedCols.has(c.name))
     if (!activeCols.length) return
-    const rowIndices = selected.size > 0
-      ? [...selected].sort((a, b) => a - b)
-      : rows.map((_, i) => i)
+    const rowIndices = copyTargetIndices()
+    if (!rowIndices) return
     const header = activeCols.map((c) => csvCell(c.name)).join('\t')
     // Resolve column indices once - indexOf inside the per-row loop is
     // O(rows × selCols × totalCols) on wide tables.
@@ -3023,6 +3285,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   async function copyAs(rowIdx, format) {
     const indices = copyTargetIndices(rowIdx);
+    if (!indices) return;
     const allRows = indices.map((i) => rows[i] ?? []);
     let text = '';
     const label = indices.length > 1 ? `${indices.length} rows` : '1 row';
@@ -3111,25 +3374,34 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       toast.error("Cannot set NULL", { description: `"${col.name}" is NOT NULL.` });
       return;
     }
-    const targets = [...selected].sort((a, b) => a - b);
-    if (!targets.length) return;
-    /** @type {typeof pastEdits} */
-    const batch = [];
-    for (const rowIdx of targets) {
-      // Skip truncated previews - staging one would write the preview back.
-      if (oversizeCellInfo(rows[rowIdx]?.[colIdx])) continue;
-      const prevValue = effectiveCellValue(rowIdx, colIdx);
-      if (valuesEqual(prevValue, value)) continue;
-      stageEdit(rowIdx, colIdx, value);
-      batch.push({ rowIdx, colIdx, oldValue: prevValue, newValue: value });
+    let batch;
+    try {
+      batch = fillColumn(
+        rows,
+        selected,
+        pendingEdits,
+        colIdx,
+        value,
+        oncellcommit,
+        cellEditBlock,
+        (ri) => rowPrimaryKey(rows[ri], columns, primaryKey),
+      );
+    } catch (err) {
+      toast.error("Cannot fill these rows", { description: err instanceof Error ? err.message : String(err) });
+      return;
     }
-    if (!batch.length) {
+    if (!batch) {
+      toast.error("Cannot fill unloaded rows", { description: "Select a smaller range of loaded rows." });
+      return;
+    }
+    if (!batch.count) {
       toast.message("No changes to stage");
       return;
     }
-    pastEdits = [...pastEdits, ...batch].slice(-50);
+    pendingEdits = batch.edits;
+    pastEdits = [...pastEdits, ...batch.undo].slice(-50);
     futureEdits = [];
-    toast.success(`Staged ${col?.name ?? "value"} on ${batch.length} row${batch.length === 1 ? "" : "s"}`, {
+    toast.success(`Staged ${col?.name ?? "value"} on ${batch.count} row${batch.count === 1 ? "" : "s"}`, {
       description: "Review in Apply, or undo per row.",
     });
   }
@@ -3224,19 +3496,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @type {Set<string>}
    */
   let _loadingCells = new Set()
-  let _spinRaf = 0
-  /** Keep repainting while anything is loading, so the spinner actually spins. */
-  function tickSpinner() {
-    if (_spinRaf) return
-    const step = () => {
-      _spinRaf = 0
-      if (_loadingCells.size === 0) return
-      scheduleDraw()
-      _spinRaf = requestAnimationFrame(step)
-    }
-    _spinRaf = requestAnimationFrame(step)
-  }
-
   /**
    * Fetch one capped cell and put the value in the row. The grid keeps its
    * preview for every other row: one cell being read is not a reason to pull the
@@ -3252,7 +3511,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (_loadingCells.has(key)) return
     _loadingCells.add(key)
     scheduleDraw()
-    tickSpinner()
     try {
       await onloadcellvalue({ rowIdx, colIdx })
       // The dock is a view of a cell, so a cell that just changed under it has
@@ -3571,7 +3829,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   /** @param {number} rowIdx */
   function rowIndicesToDelete(rowIdx) {
     if (selected.size > 0 && selected.has(rowIdx)) {
-      return [...selected].sort((a, b) => a - b);
+      return sortedIndices(selected);
     }
     return [rowIdx];
   }
@@ -3582,6 +3840,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @param {number} rowIdx
    */
   function deleteRow(rowIdx) {
+    stageRowDeletes(selected.has(rowIdx) ? selected : [rowIdx]);
+  }
+
+  /** @param {number[] | import('$lib/row-selection.js').RowSelection} targets */
+  function stageRowDeletes(targets) {
     if (readonly || oncellcommit) return;
     if (!primaryKey.length) {
       toast.error("Cannot delete", {
@@ -3589,9 +3852,18 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       });
       return;
     }
-    const rowIndices = rowIndicesToDelete(rowIdx);
+    if (!rowsAreLoaded(rows, targets)) {
+      toast.error("Cannot delete unloaded rows", { description: "Select a smaller range of loaded rows." });
+      return;
+    }
     const next = new Set(pendingDeletes);
-    for (const ri of rowIndices) next.add(ri);
+    for (const ri of targets) {
+      next.add(ri);
+      if (!pendingDeleteKeys.has(ri)) {
+        const pk = rowPrimaryKey(rows[ri], columns, primaryKey);
+        if (pk) pendingDeleteKeys.set(ri, pk);
+      }
+    }
     pendingDeletes = next;
     scheduleDraw();
   }
@@ -3601,6 +3873,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!pendingDeletes.has(rowIdx)) return;
     const next = new Set(pendingDeletes);
     next.delete(rowIdx);
+    pendingDeleteKeys.delete(rowIdx);
     pendingDeletes = next;
     scheduleDraw();
   }
@@ -3796,24 +4069,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
   }
 
-  /** Set of every row index, built without the intermediate array that
-   *  new Set(rows.map(...)) allocates - that doubled the peak spike on huge tables. */
-  function allRowIndexSet() {
-    const s = new Set();
-    for (let i = 0; i < rows.length; i++) s.add(i);
-    return s;
-  }
-
   function toggleAll(checked) {
-    selected = checked ? allRowIndexSet() : new Set();
+    selected = checked ? selectAllRows(rows.length) : new Set();
     lastSelectAnchor = null;
   }
 
   function toggleRow(idx) {
-    const next = new Set(selected);
-    if (next.has(idx)) next.delete(idx);
-    else next.add(idx);
-    selected = next;
+    selected = toggleSelection(selected, idx);
   }
 
   /** Last row index clicked without Shift - the anchor for range selection. */
@@ -3824,12 +4086,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @param {boolean} shiftKey
    */
   function handleRowSelect(idx, shiftKey) {
-    if (shiftKey && lastSelectAnchor !== null) {
+    if (shiftKey && lastSelectAnchor !== null && lastSelectAnchor < rows.length) {
       const lo = Math.min(lastSelectAnchor, idx);
       const hi = Math.max(lastSelectAnchor, idx);
-      const next = new Set(selected);
-      for (let i = lo; i <= hi; i++) next.add(i);
-      selected = next;
+      selected = extendSelection(selected, lo, hi);
     } else {
       toggleRow(idx);
       lastSelectAnchor = idx;
@@ -4071,6 +4331,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   let _imgQueue = [];
   /** Urls painted in the frame being drawn; everything else is off-screen. @type {Set<string>} */
   const _imgWanted = new Set();
+  /** Visible row index -> urls painted on that row, so blit frames can drop
+   *  off-screen thumbnails without waiting for scrolling to stop.
+   *  @type {Map<number, Set<string>>} */
+  const _imgByRow = new Map();
   const _IMG_CACHE_MAX = 300;
   const _IMG_MAX_RETRY = 3;
   const _IMG_THUMB = 128;
@@ -4138,7 +4402,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       img.onload = null; img.onerror = null;
       _imgLoading.delete(url);
       img.src = '';
-      scheduleDraw();
+      if (_imgWanted.has(url)) scheduleDraw();
       pumpCellImages();
     };
     img.onload = () => {
@@ -4177,7 +4441,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       } else {
         setCellImage(url, 'error');
       }
-      scheduleDraw();
+      if (_imgWanted.has(url)) scheduleDraw();
       pumpCellImages();
     };
     _imgLoading.set(url, img);
@@ -4197,6 +4461,32 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
   }
 
+  /** Drop thumbnail interest for rows that scrolled out of [first, last] so
+   *  blit frames never accumulate stale urls, cache protections, or decodes.
+   *  @param {number} first @param {number} last */
+  function pruneCellImages(first, last) {
+    if (_imgByRow.size === 0) return;
+    let removed = false;
+    for (const r of [..._imgByRow.keys()]) {
+      if (r < first || r > last) {
+        _imgByRow.delete(r);
+        removed = true;
+      }
+    }
+    if (!removed) return;
+    _imgWanted.clear();
+    for (const urls of _imgByRow.values()) {
+      for (const u of urls) _imgWanted.add(u);
+    }
+    // Abort off-screen in-flight decodes so visible thumbnails get the slots.
+    for (const [u, img] of [..._imgLoading.entries()]) {
+      if (!_imgWanted.has(u)) {
+        img.onload = null; img.onerror = null; img.src = '';
+        _imgLoading.delete(u);
+      }
+    }
+  }
+
   /** Drop every cached/in-flight image. Called on teardown. */
   function releaseCellImages() {
     for (const v of _imgCache.values()) {
@@ -4211,16 +4501,23 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _imgBackoff.clear();
     _imgQueue = [];
     _imgWanted.clear();
+    _imgByRow.clear();
   }
 
   /**
    * Thumbnail for a url if one is ready. Never starts a decode itself - the draw
    * path only registers interest, and pumpCellImages decides what actually runs.
    * @param {string} url
+   * @param {number} [rowIdx]
    * @returns {ImageBitmap | HTMLCanvasElement | 'error' | null}
    */
-  function getCellImage(url) {
+  function getCellImage(url, rowIdx = -1) {
     _imgWanted.add(url);
+    if (rowIdx >= 0) {
+      let set = _imgByRow.get(rowIdx);
+      if (!set) _imgByRow.set(rowIdx, (set = new Set()));
+      set.add(url);
+    }
     const hit = _imgCache.get(url);
     if (hit !== undefined) return hit;
     if (!_imgLoading.has(url) && !_imgBackoff.has(url) && !_imgQueue.includes(url)) _imgQueue.push(url);
@@ -4228,12 +4525,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   }
 
   /** Draw an image/avatar thumbnail (center-cropped) with a filename beside it. */
-  function drawCellImage(ctx, url, cellX, ry, w, rh, cy, round, c) {
+  function drawCellImage(ctx, url, cellX, ry, w, rh, cy, round, c, rowIdx = -1) {
     const size = Math.min(rh - Math.round(6 * canvasZoom), Math.round(26 * canvasZoom));
     const ix = cellX + CELL_PAD_X;
     const iy = Math.round(cy - size / 2);
     const radius = round ? size / 2 : Math.round(4 * canvasZoom);
-    const thumb = getCellImage(url);
+    const thumb = getCellImage(url, rowIdx);
     const ready = thumb !== null && thumb !== 'error';
     roundRect(ctx, ix, iy, size, size, radius);
     ctx.fillStyle = withAlpha(c.cMutedBg, 0.5); ctx.fill();
@@ -4316,7 +4613,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       const w = Math.round((_vexprWidths[vc.id] ?? VEXPR_COL_DEFAULT_W) * canvasZoom)
       // hoverKey is precomputed here so the per-row draw loop never builds the
       // `__vcol__${id}` string per cell per frame (GC churn on the scroll path).
-      const pos = { id: vc.id, name: vc.name, x, w, fnIdx: i, hoverKey: `__vcol__${vc.id}` }
+      const pos = { id: vc.id, name: vc.name, contentX: x, x, w, fnIdx: i, hoverKey: `__vcol__${vc.id}` }
       x += w
       return pos
     })
@@ -4334,7 +4631,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     let x = geom.totalWidth + vexprTotalW
     return virtualRelCols.map((vc, i) => {
       const w = Math.round((_vrelWidths[vc.label] ?? _vrelBaseW) * canvasZoom)
-      const pos = { i, label: vc.label, x, w, hoverKey: _vrelHoverKeys[i] }
+      const pos = { i, label: vc.label, contentX: x, x, w, hoverKey: _vrelHoverKeys[i] }
       x += w
       return pos
     })
@@ -4510,22 +4807,18 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // the grab zone still overlaps the edge it resizes.
     const maxX = _viewportWidth - 7
     const place = (/** @type {number} */ x) => Math.min(x, maxX)
-    for (const col of geom.cols) {
+    for (const col of resizeColumns(geom, scrollLeft, _viewportWidth)) {
       const x = colDrawnX(col, geom, scrollLeft) + col.w
-      if ((!col.pinned && x < occludeLeft - 6) || x > _viewportWidth + 6) continue
       out.push({ name: col.name, x: place(x) })
     }
-    // Virtual expr column resize handles
-    for (const vc of _vexprLayout) {
-      const x = vc.x + vc.w - scrollLeft
-      if (x < occludeLeft - 6 || x > _viewportWidth + 6) continue
-      out.push({ name: `__vcol__${vc.id}`, x: place(x) })
-    }
-    // Virtual rel column resize handles (right edge of each virtual col)
-    for (const vp of _vrelLayout) {
-      const x = vp.x + vp.w - scrollLeft
-      if (x < occludeLeft - 6 || x > _viewportWidth + 6) continue
-      out.push({ name: `__vrel__${vp.i}`, x: place(x) })
+    for (const layout of [_vexprLayout, _vrelLayout]) {
+      const first = firstColumnIndex(layout, scrollLeft + occludeLeft - 6, true)
+      for (let i = first; i < layout.length; i++) {
+        const vc = layout[i]
+        const x = vc.x + vc.w - scrollLeft
+        if (x > _viewportWidth + 6) break
+        out.push({ name: vc.hoverKey, x: place(x) })
+      }
     }
     return out
   })
@@ -4609,7 +4902,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // target the wrong rows.
       if (pendingEdits.size) pendingEdits = new Map()
       if (pendingDeletes.size) pendingDeletes = new Set()
+      pendingDeleteKeys = new Map()
       clearPendingChanges(_persistKey)
+      lastSelectAnchor = null
       // A fresh row set also invalidates the row-index-keyed cell range.
       if (selAnchor !== null) selAnchor = null
     })
@@ -4633,7 +4928,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   // Persist staged changes when the component tears down (switching to a SQL/AI
   // tab unmounts DataTable) so they survive until the user returns to the table.
   onDestroy(() => {
-    savePendingChanges(_persistKey, pendingEdits, pendingDeletes)
+    savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys)
   })
 
   const allSelected = $derived(
@@ -5184,7 +5479,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         }
         // Preserve unsaved edits/deletes for the table we're leaving so they're
         // restored when the user returns instead of being silently discarded.
-        savePendingChanges(_lastTabKey, pendingEdits, pendingDeletes)
+        savePendingChanges(_lastTabKey, pendingEdits, pendingDeletes, pendingDeleteKeys)
       }
       // Restore state for the tab we're entering (fresh Set/null if first visit)
       const saved = _tabExpandCache.get(newKey)
@@ -5198,6 +5493,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       const restored = loadPendingChanges(newKey)
       pendingEdits = restored.edits
       pendingDeletes = restored.deletes
+      pendingDeleteKeys = restored.deleteKeys
+      lastSelectAnchor = null
       // Always reset non-content states
       focusedRow = null
       focusedCol = null
@@ -5345,12 +5642,22 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _loopLastTop = -1
     _loopLastLeft = -1
     _isScrolling = true
+    // The first scroll frame repaints everything, including pending hover
+    // bands or a skeleton sweep queued before the first scroll event.
+    if (_drawRafId) {
+      cancelAnimationFrame(_drawRafId)
+      _drawRafId = 0
+      _pendingBand = null
+    }
+    if (_shimmerTimer) { clearTimeout(_shimmerTimer); _shimmerTimer = 0 }
     function loop() {
       const el = tableContainer
       if (!el || !_ctx || _fatalError || performance.now() > _scrollLoopDeadline) {
         _scrollLoopId = 0
         _isScrolling = false
         _loopNeedsDraw = false
+        if (_warp.stop().justSettled) flushDeferredVisibleRange()
+        kickHudFade()
         if (_parkedHover) {
           // The full repaint scheduled below paints it; no draw of its own.
           hoveredRow = _parkedHover[0]
@@ -5373,6 +5680,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // which reads as horizontal "vibration". Integer offsets render stably.
       const st = Math.round(el.scrollTop)
       const sl = snapScroll(Math.round(el.scrollLeft))
+      const now = performance.now()
+      const virtTop = snapScroll(physToVirt(st))
+      const topRow = Math.min(Math.max(0, rows.length - 1), Math.floor(virtTop / Math.max(1, ROW_HEIGHT)))
+      const warpState = _warp.sample(topRow, now, rows.length)
+      if (warpState.justSettled) {
+        flushDeferredVisibleRange()
+        kickHudFade()
+      }
       if (st !== _loopLastTop || sl !== _loopLastLeft || _loopNeedsDraw) {
         // The offset the canvas was last PAINTED at (draw() records it), not
         // `_scrollTop`: the scroll event has already moved `_scrollTop` to the new
@@ -5380,7 +5695,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         // scroll frame repainted in full instead of blitting.
         const prevVirt = _paintedVirt
         _physScrollTop = st
-        _scrollTop = snapScroll(physToVirt(st))
+        _scrollTop = virtTop
         // Offer draw() a blit only when this frame is a pure vertical move of the
         // last one: same horizontal offset, a previous frame to copy from, and no
         // repaint pending (scheduleDraw sets _loopNeedsDraw for every content,
@@ -5423,9 +5738,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _physScrollTop = Math.round(el.scrollTop)
     _scrollTop = physToVirt(_physScrollTop)
     _scrollLeft = Math.round(el.scrollLeft)
-    // Cancel any pending one-shot draw - the loop handles all scroll redraws at
-    // the display's native frame rate (120Hz on ProMotion).
-    if (_drawRafId) { cancelAnimationFrame(_drawRafId); _drawRafId = 0; _pendingBand = null }
     startScrollLoop()
     // Infinite scroll - trigger load when within 3 rows of the bottom
     if (infiniteScroll && !loadingMore) {
@@ -5746,7 +6058,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       _vimCount = ''
       if (p === 'g' && k === 'g') { vimGoRow(n ? n - 1 : 0); return true }
       if (p === 'd' && k === 'd') { deleteRow(focusedRow ?? 0); return true }
-      if (p === 'y' && k === 'y') { void copyAs(focusedRow ?? 0, 'plain'); toast.success('Yanked the row'); return true }
+      if (p === 'y' && k === 'y') { void copyAs(focusedRow ?? 0, 'plain'); return true }
       if (p === 'y' && (k === 'c' || k === 'w')) {
         const ci = visToActualColIdx(focusedCol ?? 0)
         if (focusedRow !== null && ci >= 0) void copyCellValue(focusedRow, ci)
@@ -5826,13 +6138,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         // that unwinds everything else on screen too - the sub-view, a range, a
         // column selection - so it is never the one you reach for when the only
         // thing you want back is an empty checkbox column.
+        toggleAll(!e.shiftKey);
         if (e.shiftKey) {
-          selected = new Set();
           selectedCols = new Set();
           _lastHeaderClickedCol = null;
           scheduleDraw();
-        } else {
-          selected = allRowIndexSet();
         }
       }
       return;
@@ -6516,8 +6826,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     //
     // The scroll loop opens the gate (pure vertical move, no repaint pending);
     // everything below is the geometric half of the precondition - the body must
-    // be a rigid translation, which it is not when skeleton rows are animating,
-    // when an insert draft adds a band above row 0, or when dy is fractional
+    // be a rigid translation. The first scroll frame paints static placeholders,
+    // so they translate too. Exclude insert drafts and fractional offsets
     // (reachable only on a table large enough for the scroll range to be
     // compressed), which would land text on half-pixels and smear it.
     // `_sawSkeleton` is still the *previous* frame's value here; it is reset a few
@@ -6555,14 +6865,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // the viewport width gave 1538 / 1537.5 on a fractional viewport, no `dy`
     // was ever an integer multiple of that, and the blit never ran.
     const blitScale = _surfaceDpr
-    const canBlit =
+    const eligibleY =
       dy !== 0 &&
       Math.abs(dy) < blitBodyH &&
       blitScale > 0 &&
       isWholeDevPx(dy * blitScale) &&
       isWholeDevPx(HEADER_H * blitScale) &&
-      !_sawSkeleton &&
-      !_sawFade &&
       !newRowDrafts &&
       visibleColumns.length > 0
 
@@ -6582,8 +6890,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // body, is a rigid horizontal translation of the last frame, so it is moved
     // by dx and only the uncovered strip of columns is drawn. Pinned columns
     // stay put while the rest slides, so a table with any keeps the full paint.
-    const canBlitX =
-      !canBlit &&
+    const eligibleX =
+      !eligibleY &&
       dy === 0 &&
       dxs !== 0 &&
       Math.abs(dxs) < _viewportWidth - 1 &&
@@ -6591,9 +6899,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       isWholeDevPx(dxs * blitScale) &&
       geom.frozenWidth === 0 &&
       !_sawSkeleton &&
-      !_sawFade &&
       !newRowDrafts &&
       visibleColumns.length > 0
+    // A failed scratch allocation must fall back to a complete frame. Painting
+    // only the exposed strip without first copying the band leaves stale rows.
+    const devH = Math.floor(_viewportHeight * blitScale)
+    const scratch = eligibleY
+      ? blitScratch(ctx.canvas.width, devH - (HEADER_H + Math.abs(dy)) * blitScale)
+      : eligibleX ? blitScratch(ctx.canvas.width - Math.abs(dxs) * blitScale, devH) : null
+    const canBlit = eligibleY && scratch !== null
+    const canBlitX = eligibleX && scratch !== null
     /** Columns outside [stripX0, stripX1) are skipped this frame (CSS px). */
     let stripX0 = 0
     let stripX1 = Infinity
@@ -6602,10 +6917,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       !canBlitX &&
       band !== null &&
       !_sawSkeleton &&
-      !_sawFade &&
       !newRowDrafts &&
       visibleColumns.length > 0
-    if (!canBlit && !canBlitX && !partial) _imgWanted.clear()
+    if (!canBlit && !canBlitX && !partial) { _imgWanted.clear(); _imgByRow.clear() }
     // Font sizes and the layout constants (ROW_HEIGHT, HEADER_H, …) are both
     // `<base px> * canvasZoom`, so text and geometry cannot land on different
     // zoom rungs however this cache is invalidated. Do NOT re-source either one
@@ -6614,21 +6928,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!_fonts) _fonts = readFonts(colorProbe)
     syncDisplayCaches()
     // Shimmer phase for skeleton rows, advanced from the clock so it moves at the
-    // same rate whatever the frame rate. _sawSkeleton is reset here and set by any
-    // skeleton row painted below; the tail uses it to decide whether to keep
-    // animating, so a fully loaded grid schedules nothing at all.
+    // same rate whatever the frame rate. Include reused rows when deciding
+    // whether to animate, so a fully loaded grid schedules nothing at all.
     _sawSkeleton = false
-    _sawFade = false
-    _frameNow = performance.now()
-    // Last frame's skeleton rows become this frame's fade candidates.
-    const _swap = _skelPrev
-    _skelPrev = _skelCur
-    _skelCur = _swap
-    _skelCur.clear()
     _skelMin = -1
     _skelMax = -1
     _shimmerFill = null
-    if (_shimmerOn) _shimmerPhase = (performance.now() % SHIMMER_PERIOD) / SHIMMER_PERIOD
+    if (_shimmerOn && !_scrollLoopId) _shimmerPhase = (performance.now() % SHIMMER_PERIOD) / SHIMMER_PERIOD
 
     const W = _viewportWidth
     const H = _viewportHeight
@@ -6675,7 +6981,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // across the live ones, and a blank band where the surface had been
       // cleared. Floored so a fractional height is repainted by the strip
       // rather than resampled by the copy.
-      const devH = Math.floor(H * blitScale)
       const headDev = Math.round(HEADER_H * blitScale)
       const kDev = Math.round(dy * blitScale) // whole: canBlit required it
       // dy > 0 means the content moved up: keep the lower band, expose the bottom.
@@ -6693,7 +6998,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       //
       // Two copies instead of one, and both are flat surface moves with no text
       // in them - still nothing beside repainting 6,000 glyphs.
-      const scratch = blitScratch(ctx.canvas.width, keepDev)
       if (scratch) {
         scratch.ctx.setTransform(1, 0, 0, 1, 0, 0)
         scratch.ctx.clearRect(0, 0, ctx.canvas.width, keepDev)
@@ -6728,13 +7032,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     } else if (canBlitX) {
       // Same exact 1:1 device-pixel copy as the vertical case, through the
       // scratch surface, of the whole viewport height (the header slides too).
-      const devH = Math.floor(H * blitScale)
       const devW = ctx.canvas.width
       const kDev = Math.round(dxs * blitScale)
       const keepDev = devW - Math.abs(kDev)
       const srcX = kDev > 0 ? kDev : 0
       const dstX = kDev > 0 ? 0 : -kDev
-      const scratch = blitScratch(keepDev, devH)
       if (scratch) {
         scratch.ctx.setTransform(1, 0, 0, 1, 0, 0)
         scratch.ctx.clearRect(0, 0, keepDev, devH)
@@ -6820,7 +7122,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // Reuse one buffer across frames so the scroll hot path allocates nothing here.
     const vSeps = _vSepsBuf
     vSeps.length = 0
-    for (const col of geom.cols) {
+    const { cols, pinnedCols } = geom
+    const firstColIdx = firstColumnIndex(cols, _scrollLeft)
+    const firstExpr = firstColumnIndex(_vexprLayout, _scrollLeft)
+    const firstRel = firstColumnIndex(_vrelLayout, _scrollLeft)
+    for (let ci = firstColIdx; ci < cols.length; ci++) {
+      const col = cols[ci]
       if (col.pinned) continue
       const dx = col.contentX - _scrollLeft
       if (dx >= W) break
@@ -6829,13 +7136,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       if (ex <= frozenW) continue
       vSeps.push(ex)
     }
-    for (const vp of _vrelLayout) {
+    for (let i = firstRel; i < _vrelLayout.length; i++) {
+      const vp = _vrelLayout[i]
+      if (vp.x - _scrollLeft >= W) break
       const ex = vp.x + vp.w - _scrollLeft - 0.5
       if (ex <= frozenW || ex >= W) continue
       vSeps.push(ex)
     }
-    for (const col of geom.cols) {
-      if (!col.pinned) continue
+    for (const col of pinnedCols) {
       const ex = colDrawnX(col, geom, _scrollLeft) + col.w - 0.5
       if (ex <= 0 || ex >= W) continue
       vSeps.push(ex)
@@ -6845,56 +7153,43 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       if (gex > 0 && gex < W) vSeps.push(gex)
     }
 
-    // First non-pinned column not entirely left of the viewport - columns are
-    // laid out sequentially (contentX ascending, adjacent), so the index depends
-    // only on scroll, not the row. Computed once per frame so drawBodyRow never
-    // re-scans the off-screen-left tail for every visible row.
-    let firstColIdx = 0
-    for (const col of geom.cols) {
-      if (!col.pinned && col.contentX + col.w - _scrollLeft > 0) break
-      firstColIdx++
-    }
+    // Mutate the module-lifetime `_bodyC` scratch object in place (zero per-frame
+    // object allocation during 120Hz scrolling).
+    const bodyC = _bodyC
+    bodyC.cFg = cFg; bodyC.cText = cText; bodyC.cMuted = cMuted; bodyC.cGrid = cGrid
+    bodyC.cBorder = cBorder; bodyC.cMutedBg = cMutedBg; bodyC.cRing = cRing
+    bodyC.cAccent = cAccent; bodyC.cPanel = cPanel; bodyC.usedW = usedW; bodyC.navName = navName
+    bodyC.oversizeCells = !!onfetchcellvalue
+    bodyC.loadingCells = _loadingCells
+    bodyC.skeletonCols = null
+    bodyC.spinAngle = (performance.now() / 1000) * Math.PI * 1.6
+    bodyC.AMBER = AMBER; bodyC.BLUE_FG = BLUE_FG; bodyC.RED = RED; bodyC.cPrimary = cPrimary
+    bodyC.frozenW = frozenW; bodyC.tableStyle = tableStyle; bodyC.dotSize = dotSize
+    bodyC.vSeps = vSeps; bodyC.firstColIdx = firstColIdx; bodyC.firstExpr = firstExpr; bodyC.firstRel = firstRel
+    bodyC.rangeColNames = rangeColNames; bodyC.rangeFirstCol = rangeFirstCol
+    bodyC.rangeLastCol = rangeLastCol; bodyC.rangeR0 = rangeR0; bodyC.rangeR1 = rangeR1
+    bodyC.selectedRows = selected
+    bodyC.cols = cols; bodyC.pinnedCols = pinnedCols.length ? pinnedCols : null
+    bodyC.scrollLeft = _scrollLeft; bodyC.viewportWidth = W
+    bodyC.stripX0 = stripX0; bodyC.stripX1 = stripX1
+    bodyC.padX = CELL_PAD_X; bodyC.iconHit = ICON_HIT; bodyC.zoom = canvasZoom; bodyC.fonts = _fonts
+    bodyC.highlightActiveRow = $appHighlightActiveRow
+    bodyC.nameToActualIdx = _nameToActualIdx; bodyC.colCache = _colCache
+    bodyC.editingCell = editingCell; bodyC.focusedRow = focusedRow
+    bodyC.hoveredRow = hoveredRow; bodyC.hoveredColName = hoveredColName
+    bodyC.focusColName = focusColName; bodyC.selectedCols = selectedCols
+    bodyC.hasPendingEdits = hasPendingEdits; bodyC.pendingEdits = pendingEdits; bodyC.editedRowSet = _editedRowSet
+    bodyC.colStats = _colStats; bodyC.extActive = _extActive; bodyC.colTransformFns = _colTransformFns
+    bodyC.searchMatcher = _searchMatcher; bodyC.nullishOn = _nullishOn; bodyC.rows = rows
+    bodyC.alignAll = $appTableAlign === 'right'
 
-    // Pinned columns, collected once per frame. Null rather than an empty array
-    // so drawBodyRow can skip the loop with a single check.
-    /** @type {typeof geom.cols | null} */
-    let pinnedCols = null
-    for (const col of geom.cols) {
-      if (!col.pinned) continue
-      if (!pinnedCols) pinnedCols = []
-      pinnedCols.push(col)
-    }
-
-    const bodyC = {
-      cFg, cText, cMuted, cGrid, cBorder, cMutedBg, cRing, cAccent, cPanel, usedW, navName,
-      // Capped cells only draw their Load control when there is somewhere to
-      // load from, and the spinner's angle is shared by every cell in the frame.
-      oversizeCells: !!onfetchcellvalue,
-      loadingCells: _loadingCells,
-      spinAngle: (performance.now() / 1000) * Math.PI * 1.6,
-      AMBER, BLUE_FG, RED, cPrimary, frozenW, tableStyle, dotSize, vSeps, firstColIdx,
-      rangeColNames, rangeFirstCol, rangeLastCol, rangeR0, rangeR1,
-      // Checked rows, so the cell cursor can drop its side strokes on a row that
-      // is already tinted end to end.
-      selectedRows: selected,
-      // Frame-constant snapshots of the reactive values the per-cell loops read.
-      // Every entry below was previously read straight off the reactive graph
-      // inside drawCell, i.e. once per cell per frame. A $derived read is not a
-      // property access - it re-checks the derived against each of its
-      // dependencies' write versions - and there were ~20 of them per cell, so a
-      // 150-cell viewport paid ~3000 graph reads a frame for values that cannot
-      // change mid-frame. Read once here, then drawCell only touches this object.
-      cols: geom.cols, pinnedCols, scrollLeft: _scrollLeft, viewportWidth: W,
-      stripX0, stripX1,
-      padX: CELL_PAD_X, iconHit: ICON_HIT, zoom: canvasZoom, fonts: _fonts,
-      highlightActiveRow: $appHighlightActiveRow,
-      nameToActualIdx: _nameToActualIdx, colCache: _colCache,
-      editingCell, focusedRow, hoveredRow, hoveredColName, focusColName, selectedCols,
-      hasPendingEdits, pendingEdits, editedRowSet: _editedRowSet,
-      colStats: _colStats, extActive: _extActive, colTransformFns: _colTransformFns,
-      searchMatcher: _searchMatcher, nullishOn: _nullishOn, rows,
-      alignAll: $appTableAlign === 'right',
-    }
+    _hudColors.panel = cPanel
+    _hudColors.border = cBorder
+    _hudColors.fg = cFg
+    _hudColors.muted = cMuted
+    _hudColors.primary = cPrimary
+    _hudColors.amber = AMBER
+    _hudColors.blue = BLUE_FG
 
     const bodyTopY = Math.max(0, _scrollTop - HEADER_H - insertRowOffset)
     if (visibleColumns.length > 0) {
@@ -6936,12 +7231,26 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         const ry = rowViewportY(i)
         if (ry >= H) break
         if (ry + ROW_HEIGHT <= HEADER_H) continue
+        // Count reused placeholders too. Their pixels can move without
+        // repainting, but the loading pill still needs the full visible span.
+        if (windowed && rows[i] === undefined) {
+          _sawSkeleton = true
+          if (_skelMin < 0) _skelMin = i
+          _skelMax = i
+        }
         if (!(canBlit || partial) || (ry < repaintBot && ry + ROW_HEIGHT > repaintTop)) {
           drawBodyRow(ctx, i, ry, bodyC)
         }
         lastVis = i
       }
-      if (n > 0) emitVisibleRange(firstVis, Math.min(lastVis, n - 1))
+      if (n > 0) {
+        const clampedLast = Math.min(lastVis, n - 1)
+        emitVisibleRange(firstVis, clampedLast)
+        pruneCellImages(firstVis, clampedLast)
+      } else {
+        _imgWanted.clear()
+        _imgByRow.clear()
+      }
     }
     ctx.restore()
 
@@ -6953,7 +7262,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (visibleColumns.length > 0 && !partial && !canBlit) {
       drawHeaderRow(ctx, {
         W, cPanel, cFg, cMuted, cGrid, cBorder, cMutedBg, cAccent, cPrimary, cRing,
-        AMBER, AMBER_FG, BLUE_FG, RED, usedW,
+        AMBER, AMBER_FG, BLUE_FG, RED, usedW, firstColIdx, firstExpr, firstRel,
         // The header's own `#` label reads `c.fonts.type`, exactly as the row
         // numbers under it do. Without this the row-number gutter threw
         // `undefined is not an object` on the first frame it was drawn - the
@@ -6972,7 +7281,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // Capped at ~30fps: it's a slow sweep across a few grey bars, so half the
     // frames look identical and the other half are free. The moment the windows
     // land, _sawSkeleton stays false and this loop ends by itself.
-    if (_shimmerOn && _sawSkeleton) {
+    if (_shimmerOn && _sawSkeleton && !_scrollLoopId) {
       const now = performance.now()
       if (now - _lastShimmerFrame > 32) {
         _lastShimmerFrame = now
@@ -6981,13 +7290,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         _shimmerTimer = setTimeout(() => { _shimmerTimer = 0; scheduleDraw() }, 32)
       }
     }
-    // Rows easing in from a skeleton: keep painting until the last one is
-    // opaque, and forget any that scrolled away mid-fade.
-    if (_fadeAt.size) {
-      for (const [k, at] of _fadeAt) if (_frameNow - at >= ROW_FADE_MS) _fadeAt.delete(k)
-      if (_sawFade) scheduleDraw()
-    }
     publishLoadingSpan()
+    drawHud()
   }
 
   // ── "What is it loading?" ─────────────────────────────────────────────────
@@ -7087,21 +7391,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   const SHIMMER_PERIOD = 1400
   /** True while any skeleton row was painted this frame - drives the shimmer loop. */
   let _sawSkeleton = false
-  // ── Landing fade ──────────────────────────────────────────────────────────
-  // A row that was a skeleton last frame and has data this frame eases its
-  // values in over ROW_FADE_MS rather than swapping bars for text in one
-  // frame. Only the values fade: the row's background, gutter and grid were
-  // already drawn by the skeleton and stay put.
-  const ROW_FADE_MS = 180
-  const ROWS_FADE_IN = false
-  /** Rows painted as skeletons in the previous / current frame. */
-  let _skelPrev = new Set()
-  let _skelCur = new Set()
-  /** Row index -> when its data first painted (performance.now()). @type {Map<number, number>} */
-  const _fadeAt = new Map()
-  /** Any row painted mid-fade this frame (blits stay off while it is). */
-  let _sawFade = false
-  let _frameNow = 0
   /** Skeleton bar opacity over the muted text colour. */
   const SKELETON_ALPHA = 0.16
   let _shimmerPhase = 0
@@ -7131,10 +7420,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       ctx.fillStyle = withAlpha(c.cMutedBg, ZEBRA_ALPHA * 0.6)
       ctx.fillRect(0, ry, c.usedW, rh)
     }
-    _sawSkeleton = true
-    if (_shimmerOn) _skelCur.add(idx)
-    if (_skelMin < 0 || idx < _skelMin) _skelMin = idx
-    if (idx > _skelMax) _skelMax = idx
     // Sit on the text's own band: cap height, centred where the glyphs will be, so
     // the bar and the value it becomes occupy the same pixels.
     const barH = Math.max(3, Math.round(rh * 0.28))
@@ -7145,14 +7430,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // expensive thing on screen in exactly the state that has to feel smooth.
     ctx.beginPath()
     let any = false
-    for (let ci = 0; ci < geom.cols.length; ci++) {
-      const col = geom.cols[ci]
-      const x = colDrawnX(col, geom, _scrollLeft)
-      if (x + col.w <= gut || x >= _viewportWidth) continue
+    // Resolve only the visible slots once, even on an all-placeholder page.
+    c.skeletonCols ??= skeletonColumns(geom, c.firstColIdx, c.scrollLeft, c.viewportWidth)
+    for (const { col, x, index } of c.skeletonCols) {
       const avail = col.w - CELL_PAD_X * 2
       if (avail <= 4) continue
       // 40-92% of the cell, stable per cell: text of varying length, not a barcode.
-      const bw = Math.max(6, Math.round(avail * (0.4 + cellNoise(idx, ci) * 0.52)))
+      const bw = Math.max(6, Math.round(avail * (0.4 + cellNoise(idx, index) * 0.52)))
       const cellLeft = Math.max(x, gut)
       const bx = _skeletonRightAligned(col)
         ? x + col.w - CELL_PAD_X - bw
@@ -7167,7 +7451,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // background, so the bars all but vanished.
     ctx.fillStyle = withAlpha(c.cMuted, SKELETON_ALPHA)
     ctx.fill()
-    if (!_shimmerOn) return
+    if (!_shimmerOn || _scrollLoopId) return
     // Same path again under the sweep. The gradient is transparent outside the
     // band, so bars away from it are untouched without testing them.
     if (!_shimmerFill) _shimmerFill = buildShimmerFill(ctx, c.cMuted)
@@ -7270,8 +7554,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       ctx.fillStyle = _rowBg
       ctx.fillRect(0, ry, c.usedW, rh)
     }
-    const fade = rowFade(idx)
-    if (fade < 1) ctx.globalAlpha = fade
 
     // Non-pinned cells. geom.cols is ordered by ascending contentX: start at the
     // frame's precomputed first visible index (c.firstColIdx) and break once a
@@ -7337,10 +7619,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // ── Virtual expression column cells ──────────────────────────────────────
     if (_vexprLayout.length > 0 && _fonts) {
-      for (let vi = 0; vi < _vexprLayout.length; vi++) {
+      for (let vi = c.firstExpr; vi < _vexprLayout.length; vi++) {
         const vc = _vexprLayout[vi]
         const cellX = vc.x - _scrollLeft
-        if (cellX + vc.w <= left || cellX >= right) continue
+        if (cellX >= right) break
+        if (cellX + vc.w <= left) continue
         fillPanel(ctx, c.cPanel, cellX, ry, vc.w, rh)
         const isVHov = hoveredRow === idx && hoveredColName === vc.hoverKey
         if (isVHov) { ctx.fillStyle = withAlpha(c.cMutedBg, 0.15); ctx.fillRect(cellX, ry, vc.w, rh) }
@@ -7363,11 +7646,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // ── Virtual relationship column cells ─────────────────────────────────────
     // Drawn BEFORE the bottom grid line so the line renders on top of cell fills.
-    for (let vi = 0; vi < virtualRelCols.length; vi++) {
+    for (let vi = c.firstRel; vi < virtualRelCols.length; vi++) {
       const vc = virtualRelCols[vi]
       const cw = _vrelLayout[vi].w
       const cellX = _vrelLayout[vi].x - _scrollLeft
-      if (cellX + cw <= left || cellX >= right) continue
+      if (cellX >= right) break
+      if (cellX + cw <= left) continue
       // Panel base, then the row's own tint on top: painting only the panel left
       // the relationship columns dark while the rest of a selected row lit up,
       // so the highlight stopped mid-row.
@@ -7412,24 +7696,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       }
     }
 
-    if (fade < 1) ctx.globalAlpha = 1
     drawRowGrid(ctx, idx, ry, rh, c)
-  }
-
-  /** Opacity for a row's values: below 1 while it eases in from a skeleton. */
-  function rowFade(idx) {
-    // Off: while any row faded, blits were off and every scroll frame
-    // redrew the whole grid, so scrolling into rows still loading stuttered.
-    // Rows land in one frame instead.
-    if (!ROWS_FADE_IN) return 1
-    if (_skelPrev.has(idx) && !_fadeAt.has(idx)) _fadeAt.set(idx, _frameNow)
-    const at = _fadeAt.get(idx)
-    if (at === undefined) return 1
-    const t = (_frameNow - at) / ROW_FADE_MS
-    if (t >= 1) { _fadeAt.delete(idx); return 1 }
-    _sawFade = true
-    // Ease out, from a quarter: the first frame already says where text is.
-    return 0.25 + 0.75 * (1 - (1 - t) * (1 - t))
   }
 
   /**
@@ -7602,7 +7869,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const colTf = (!staged && c.rows[idx]) ? c.colTransformFns[col.name] : undefined
     // Avatar / image thumbnail transform - draw the image itself, not text.
     if (colTf && _IMG_TF.has(colTf.id) && !isNull && _imagePreviewOn && isImageUrl(value)) {
-      drawCellImage(ctx, cellLinkHref(String(value)) ?? String(value), cellX, ry, w, rh, cy, colTf.id === 'avatar', c)
+      drawCellImage(ctx, cellLinkHref(String(value)) ?? String(value), cellX, ry, w, rh, cy, colTf.id === 'avatar', c, idx)
       return
     }
 
@@ -7757,6 +8024,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // per capped cell per frame is a string allocated 60 times a second to ask a
     // question whose answer is almost always "none of them".
     const loadingCell = capped && c.loadingCells.size > 0 && c.loadingCells.has(`${idx}:${actualIdx}`)
+    // Only a painted spinner requests another frame. Scroll frames keep the
+    // indicator static and the final full paint resumes visible spinners.
+    if (loadingCell && !_scrollLoopId && cellX < c.viewportWidth && cellX + w > 0) {
+      scheduleBandDraw(ry, ry + rh)
+    }
     if (isHover || loadingCell) {
       if (alignRight) {
         if (isHover) drawIcon(ctx, 'copy', cellX + 9, cy - 7, 14, c.cMuted, 1.8)
@@ -7901,7 +8173,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const hRight = Math.min(c.W, c.stripX1 ?? Infinity)
     const hLeft = Math.max(0, c.stripX0 ?? 0)
     // Non-pinned headers. Ordered by ascending contentX → break past the right edge.
-    for (const col of geom.cols) {
+    const { cols, pinnedCols } = geom
+    for (let ci = c.firstColIdx; ci < cols.length; ci++) {
+      const col = cols[ci]
       if (col.pinned) continue
       const dx = col.contentX - _scrollLeft
       if (dx >= hRight) break
@@ -7910,8 +8184,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
 
     // Pinned headers.
-    for (const col of geom.cols) {
-      if (!col.pinned) continue
+    for (const col of pinnedCols) {
       drawHeaderCell(ctx, col, colDrawnX(col, geom, _scrollLeft), c)
     }
 
@@ -7950,11 +8223,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // Virtual expression column headers
     if (_vexprLayout.length > 0 && _fonts) {
-      for (let vi = 0; vi < _vexprLayout.length; vi++) {
+      for (let vi = c.firstExpr; vi < _vexprLayout.length; vi++) {
         const vc = _vexprLayout[vi]
         const vcKey = `__vcol__${vc.id}`
         const x = vc.x - _scrollLeft
-        if (x + vc.w <= 0 || x >= c.W) continue
+        if (x >= c.W) break
         // Header bg - slightly tinted to distinguish from real cols
         ctx.fillStyle = withAlpha(c.cMutedBg, resizingColName === vcKey ? 0.25 : 0.12)
         ctx.fillRect(x, 0, vc.w, HEADER_H)
@@ -7984,12 +8257,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
 
     // Virtual relationship column headers
-    for (let vi = 0; vi < virtualRelCols.length; vi++) {
+    for (let vi = c.firstRel; vi < virtualRelCols.length; vi++) {
       const vc = virtualRelCols[vi]
       const vrelKey = `__vrel__${vi}`
       const cw = _vrelLayout[vi].w
       const x = _vrelLayout[vi].x - _scrollLeft
-      if (x + cw <= 0 || x >= c.W) continue
+      if (x >= c.W) break
       ctx.fillStyle = withAlpha(c.cMutedBg, resizingColName === vrelKey ? 0.25 : 0.1)
       ctx.fillRect(x, 0, cw, HEADER_H)
       if (vi === 0) {
@@ -8259,22 +8532,29 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (_ctx) trackFont(_ctx)
     const cssW = Math.max(1, Math.round(_viewportWidth))
     // Height is not simply the viewport's. Resizing the backing store on WebKit
-    // swaps the new bitmap in a frame before the new box size lands, so the
-    // related-rows dock opening (it shortens the viewport) showed one frame of
-    // the grid stretched by old/new. So a shrink leaves the canvas as tall as
-    // the viewport has been, clipped by the scroll container - but never taller
-    // than the content, so it can never add scroll range the table did not
-    // already have. Short tables still follow the viewport exactly.
+    // swaps the new bitmap in a frame before the new box size lands, so a dock
+    // opening or closing (it changes the viewport's height) showed one frame of
+    // the whole grid squeezed or stretched by old/new. So the canvas keeps the
+    // tallest height the viewport has had, and `canvasClipEl` - sized to the
+    // viewport exactly - clips it. Only that box changes size when a dock
+    // toggles; the bitmap does not. The clip is also what keeps a canvas taller
+    // than a short table from adding scroll range: its overflow is hidden, so
+    // the box contributes the viewport's height and nothing more.
     if (_viewportHeight > _tallestViewportH) {
       // Growing the canvas backing store clears and reallocates it. During a
       // live panel drag (e.g. pulling the terminal dock down), step up in 256px
       // increments so the drag reallocates at most once or twice instead of
-      // every single frame. Still capped by spacerHeight below.
+      // every single frame.
       _tallestViewportH = isPanelResizing()
         ? Math.ceil(_viewportHeight / 256) * 256
         : _viewportHeight
     }
-    const cssH = Math.max(1, Math.round(Math.max(_viewportHeight, Math.min(spacerHeight, _tallestViewportH))))
+    const boxH = Math.max(1, Math.round(_viewportHeight))
+    const cssH = Math.max(boxH, Math.round(_tallestViewportH))
+    if (canvasClipEl) {
+      canvasClipEl.style.width = cssW + 'px'
+      canvasClipEl.style.height = boxH + 'px'
+    }
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     _surfaceDpr = dpr
     const bw = Math.max(1, Math.round(cssW * dpr))
@@ -8293,6 +8573,20 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
     // canvas.width/height assignment resets the transform, so always (re)apply it.
     if (_ctx) _ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    // Keep the transparent Semantic Scrubber + Warp HUD overlay canvas in exact
+    // pixel lockstep with the grid canvas.
+    if (hudCanvasEl) {
+      _hudCtx = hudCanvasEl.getContext('2d')
+      // Same size as the grid canvas, for the same reason: no bitmap swap
+      // when a dock toggles.
+      hudCanvasEl.style.width = cssW + 'px'
+      hudCanvasEl.style.height = cssH + 'px'
+      if (hudCanvasEl.width !== bw || hudCanvasEl.height !== bh) {
+        hudCanvasEl.width = bw
+        hudCanvasEl.height = bh
+      }
+      if (_hudCtx) _hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
     return { ok: !!_ctx, resized }
   }
 
@@ -8466,13 +8760,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // scroll never paused that long, so pressing Shift mid-scroll kept going
     // vertical, and letting go of it kept going sideways, until the user
     // stopped scrolling for a moment.
-    /** @param {WheelEvent} e @returns {boolean} this event scrolls sideways */
-    const gestureShift = (e) => e.shiftKey
 
     // Non-passive: live for every tick under eased scrolling, otherwise only while
     // a modifier that needs preventDefault is down.
     const onWheelActive = (/** @type {WheelEvent} */ e) => {
-      const sideways = gestureShift(e)
+      const sideways = e.shiftKey
       if (e.ctrlKey) { e.preventDefault(); doZoom(e.deltaY); return }
       if (e.altKey && !e.shiftKey && !e.metaKey) {
         const { dy } = wheelPixels(e, el.clientHeight)
@@ -8546,7 +8838,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // active listener is attached so a real Ctrl+wheel isn't handled twice.
     const onWheelPassive = (/** @type {WheelEvent} */ e) => {
       if (_activeAttached) return
-      gestureShift(e)
       if (e.ctrlKey) doZoom(e.deltaY)
     }
 
@@ -8563,10 +8854,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // Under eased scrolling the listener stays attached; the modifier gating below
     // is what keeps it OFF the hot path when the OS is doing the scrolling.
     /** @param {KeyboardEvent} e */
-    let _detachTimer = 0
     const onKey = (e) => {
       if (easedScroll) return
-      clearTimeout(_detachTimer)
       if (e.ctrlKey || e.shiftKey || e.altKey) { attach(); return }
       // Modifiers up: hand plain scrolling back to the browser, which scrolls
       // vertically from the next event on.
@@ -8596,7 +8885,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     window.addEventListener('blur', onBlur)
     return () => {
       scroller?.stop()
-      clearTimeout(_detachTimer)
       detach()
       el.removeEventListener('pointerdown', onInterrupt)
       el.removeEventListener('scroll', onScrollSync)
@@ -8617,7 +8905,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!el) { _ctx = null; return }
     if (_ctx?.canvas === el) return // already bound to this element
     const { ok } = syncCanvasSurface()
-    if (ok) draw()
+    if (ok) untrack(draw)
   })
 
   // First-paint guard for the layout effect below (see there).
@@ -8654,7 +8942,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _lastLayoutVh = _viewportHeight
     if (ok) {
       if (!_firstPaintDone || resized || vhGrew) {
-        draw()
+        // Do not subscribe the layout effect to the scroll offsets read
+        // by draw. A synchronous resize also invalidates the loop's baseline.
+        if (_scrollLoopId) _loopNeedsDraw = true
+        untrack(draw)
         _firstPaintDone = true
       } else if (!(vhShrank && isPanelResizing())) {
         scheduleDraw()
@@ -9180,6 +9471,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
 <div class="flex min-h-0 flex-1 overflow-hidden">
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+  <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
   <ContextMenu.Root
     onOpenChange={(open) => {
       contextMenuOpen = open;
@@ -9273,6 +9565,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
                appeared to slide up and down as the related-rows dock was dragged.
                The canvas inside keeps its own will-change; that one is real. -->
           <div style="position:sticky;top:0;left:0;width:0;height:0;z-index:1;overflow:visible">
+            <!-- The visible box. The canvases inside keep the tallest size the
+                 viewport has had, and this box clips them to the viewport, so
+                 opening or closing a dock changes a box size but never the
+                 canvas bitmap. See syncCanvasSurface. -->
+            <div bind:this={canvasClipEl} style="position:relative;overflow:hidden">
             <canvas
               bind:this={canvasEl}
               class="block"
@@ -9283,6 +9580,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
               onpointermove={guarded(onCanvasPointerMove)}
               onpointerleave={guarded(onCanvasPointerLeave)}
             ></canvas>
+            <canvas
+              bind:this={hudCanvasEl}
+              aria-hidden="true"
+              style="position:absolute;top:0;left:0;pointer-events:none;z-index:2"
+            ></canvas>
+            </div>
             <!-- Inline insert-row form, inside the canvas's own sticky
                  anchor. The staged rows have to land on the columns the canvas
                  draws, so they take their origin from the same pinned box the
@@ -9935,22 +10238,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
             </div>
           {/if}
 
-          <!-- Empty states -->
-          {#if loading && columns.length === 0 && (!hasHeldFrame || loadingVisible)}
-            <!-- The table is loading: one look, the spinner and a line of text,
-                 centred over a solid panel. A brand-new tab shows it at once;
-                 a table switch keeps the last frame for the 220ms grace window
-                 so a quick load never flashes, then shows this - never the old
-                 table's rows under the new table's name. -->
-            <!-- Not click-through, so the Glass themes frost it like any other
-                 covering surface instead of showing the old table through it. -->
-            <div class="absolute inset-0 z-[3] flex flex-col bg-panel" role="status" aria-busy="true">
-              <TableLoading {embedded} onstop={embedded ? null : onstopload} />
-            </div>
-          {:else if loading && columns.length === 0}
-            <!-- Under the grace window: the last frame stays as it is. A quick
-                 load lands before anything changes; a slow one gets the
-                 placeholder rows above - one loading look, not three. -->
+          <!-- Empty states (initial full-table loading overlay lives on the
+               non-scrolling viewport wrapper outside `tableContainer` below so
+               it never shifts with scrollTop, scrollLeft, or scrollbar gutters). -->
+          {#if loading && columns.length === 0}
+            <!-- Handled by the pinned viewport overlay below. -->
           {:else if !loading && columns.length === 0 && finishedLoad}
             <!-- A table with no columns at all is legal in Postgres (TimescaleDB's
                  cache_inval_* tables are exactly that). It drew as a blank pane
@@ -9969,22 +10261,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
               </div>
             </div>
           {:else if columns.length > 0 && rows.length === 0 && !newRowDrafts}
-            <!-- "No rows" is a claim about the data, so it must never be shown
-                 while a fetch is still running. The full-page skeleton above
-                 only covers the first load (no columns yet); every later fetch
-                 that empties the grid - a re-query, or the second half of a
-                 windowed load - lands here, and without this it would assert
-                 the table is empty for the whole of a multi-second read. -->
+            {#if !loading}
             <div class="pointer-events-none absolute inset-0 z-[3] flex items-center justify-center" role="status" aria-live="polite">
               <div class="flex flex-col items-center gap-2 px-4 text-center">
-                {#if loading}
-                  {#if loadingVisible}
-                    <div class="flex flex-col items-center gap-2 animate-in fade-in duration-150">
-                      <Loader class="size-5 animate-spin text-muted-foreground" />
-                      <p class="text-ui-sm text-muted-foreground">Loading rows…</p>
-                    </div>
-                  {/if}
-                {:else if filtered}
+                {#if filtered}
                   <FilterX class="size-8 text-muted-foreground" />
                   <!-- A search, a filter or both: words that fit either. -->
                   <p class="text-ui-sm text-muted-foreground">No rows match</p>
@@ -10006,6 +10286,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
                 {/if}
               </div>
             </div>
+            {/if}
           {/if}
 
           <!-- Windowed mode: what the grid is waiting for.
@@ -10521,7 +10802,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
           {selected.has(contextRowIdx) ? "Deselect row" : "Select row"}
         </ContextMenu.Item>
         {#if onremoverows && !hasTableContext}
-          {@const n = rowIndicesToDelete(contextRowIdx).length}
+          {@const n = selected.has(contextRowIdx) ? selected.size : 1}
           <ContextMenu.Separator />
           <ContextMenu.Item variant="destructive" class="whitespace-nowrap" onSelect={() => runMenuAction(() => onremoverows?.(rowIndicesToDelete(contextRowIdx)))}>
             <Trash2 />
@@ -10583,6 +10864,27 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       {/if}
     </ContextMenu.Content>
   </ContextMenu.Root>
+
+  {#if loading && columns.length === 0 && (!hasHeldFrame || loadingVisible)}
+    <!-- One loader for the whole wait, pinned to the non-scrolling viewport so
+         it never moves when the columns arrive. -->
+    <div class="absolute inset-0 z-[12] flex flex-col bg-panel" role="status" aria-busy="true">
+      <TableLoading {embedded} delay={!loadingVisible} onstop={embedded ? null : onstopload} />
+    </div>
+  {:else if loading && columns.length > 0 && rows.length === 0 && !newRowDrafts && loadingVisible}
+    <!-- Same loader once the columns are known, but below the header so the
+         column names stay put. The bottom padding matches the header, which
+         keeps the spinner at the viewport's centre, where the first one sat. -->
+    <div
+      class="absolute inset-x-0 bottom-0 z-[12] flex flex-col bg-panel"
+      style="top:{HEADER_H}px; padding-bottom:{HEADER_H}px"
+      role="status"
+      aria-busy="true"
+    >
+      <TableLoading {embedded} delay={false} onstop={embedded ? null : onstopload} />
+    </div>
+  {/if}
+  </div>
 
 <!-- Related-rows dock, sits BELOW the scroll container in this flex column, so
      it never scrolls with the grid and the grid never fights its inner scroll.

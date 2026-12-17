@@ -3956,11 +3956,13 @@
 {#snippet readOnlyRow()}
   <label
     for="cn-readonly"
-    class="flex h-12 cursor-pointer select-none items-center gap-3 border-t border-border/50"
+    class="flex cursor-pointer select-none items-center gap-3 rounded-lg border border-border/60 bg-card/35 px-4 py-3 transition-colors hover:border-border/80 hover:bg-card/55"
   >
-    <Icon name="eye" class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    <span class="grid size-8 shrink-0 place-items-center rounded-lg border border-border/50 bg-muted/35" aria-hidden="true">
+      <Icon name="eye" class="size-4 shrink-0 text-muted-foreground" />
+    </span>
     <span class="flex min-w-0 flex-1 flex-col">
-      <span class="text-ui-sm font-medium leading-tight text-foreground">Read-only</span>
+      <span class="text-ui-sm font-medium leading-tight text-foreground">Read-only mode</span>
       <span id="cn-readonly-hint" class="mt-0.5 text-ui-xs leading-tight text-muted-foreground">
         Browse and query without changing any data
       </span>
@@ -4416,16 +4418,19 @@
                look as the launch reconnect. The saved list on the left stays
                visible; the footer's Stop and this Cancel both end the attempt. -->
           {#if dialing}
+            <!-- Fixed to the full window (matching StudioShell's ConnectOverlay
+                 coordinates) with zero double-delay so there is never a blank
+                 flash or position jump when the modal hands off to the studio. -->
             <div
-              class="absolute inset-0 z-20 flex items-center justify-center bg-background"
-              in:fade={{ duration: 120, delay: 150 }}
+              class="fixed inset-0 z-[60] flex items-center justify-center bg-background"
+              in:fade={{ duration: 100 }}
               out:fade={{ duration: 100 }}
             >
               <ConnectOverlay
                 icon={providerOf(dialing.conn) ?? engineId(dialing.conn)}
                 name={dialing.conn.name ?? ""}
                 detail={dialTarget(dialing.conn)}
-                delay={150}
+                delay={0}
                 oncancel={stopOp}
               />
             </div>
@@ -4440,7 +4445,10 @@
           <!-- The same top inset on both steps, so going from the list to the
                form doesn't nudge the page up (it was pt-4, then pt-2). -->
           <div
-            class="mx-auto w-full max-w-6xl shrink-0 px-6 pt-3 md:px-10"
+            class={cn(
+              "mx-auto w-full shrink-0 px-6 pt-3 md:px-10",
+              step === "form" && (isProvider || dbType === "d1") ? "max-w-2xl" : "max-w-6xl",
+            )}
           >
             {#if step === "pick"}
               <!-- pe-6 keeps the rescan button clear of the dialog's own close
@@ -6217,7 +6225,7 @@
                       </div>
                     <!-- /manual column -->
                   {:else if isProvider}
-                    <div class="mt-6 flex flex-col gap-4">
+                    <div class="mx-auto mt-4 flex w-full max-w-2xl flex-col gap-3.5">
                       <!-- Keyed on the provider so switching fully remounts the flow:
                          re-checks sign-in status and clears the previous provider's
                          database list (otherwise a stale pick hits the wrong account). -->
@@ -6251,7 +6259,7 @@
                       {@render readOnlyRow()}
                     </div>
                   {:else if dbType === "d1"}
-                    <div class="mt-6 flex flex-col gap-4">
+                    <div class="mx-auto mt-4 flex w-full max-w-2xl flex-col gap-3.5">
                       {#key dbType}
                         <CloudflareLogin
                           onselect={connectD1Selection}
@@ -6266,18 +6274,18 @@
                         />
                       {/key}
 
-                      <details class="group">
+                      <details class="group rounded-lg border border-border/50 bg-card/25 px-4 py-2.5 transition-colors open:border-border/70 open:bg-card/35">
                         <summary
-                          class="flex cursor-pointer list-none select-none items-center gap-1 text-ui-2xs text-muted-foreground transition-colors hover:text-foreground"
+                          class="flex min-h-7 cursor-pointer list-none select-none items-center gap-2 rounded-md text-ui-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <Icon
                             name="chevron-right"
-                            class="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90"
+                            class="size-3.5 shrink-0 motion-safe:transition-transform duration-150 group-open:rotate-90"
                           />
-                          Enter account &amp; token manually
+                          Enter account and token manually
                         </summary>
-                        <div class="mt-3 flex flex-col gap-2.5">
-                          <div class="grid grid-cols-2 gap-2">
+                        <div class="mt-3.5 flex flex-col gap-3 border-t border-border/40 pt-3.5 pb-1">
+                          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div>
                               <label for="cn-d1-account" class={lbl}
                                 >Account ID</label

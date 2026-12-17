@@ -838,8 +838,8 @@ pub async fn terminal_open(
         AnyConnectionConfig::Libsql(_) => crate::providers::turso_cli_token(&app).await,
         _ => None,
     };
-    let turso_config = match (&config, &turso_token) {
-        (AnyConnectionConfig::Libsql(_), Some(_)) => {
+    let turso_config = match &config {
+        AnyConnectionConfig::Libsql(_) => {
             use tauri::Manager;
             app.path().app_config_dir().ok().and_then(|dir| quiet_turso_config(&dir.join("turso-cli")))
         }
@@ -935,17 +935,36 @@ pub async fn terminal_close(state: State<'_, TerminalState>, id: String) -> Resu
 /// The address `turso db shell` gets. Its `.dump` is an HTTP GET to
 /// `<url>/dump`, so a `libsql://` (or `wss://`) address failed with
 /// "unsupported protocol scheme"; the shell itself takes https just as well.
-fn turso_shell_url(url: &str) -> String {
+///
+/// The connection's own database token rides along as `authToken`. Without
+/// it the CLI looks the hostname up among the databases of whichever account
+/// it is signed in to, and a database in another account or organization
+/// fails with "could not find a database with the hostname". With it the CLI
+/// skips that lookup and needs no sign-in at all. A token with characters
+/// that would need escaping is left out rather than mangled.
+fn turso_shell_url(url: &str, auth_token: Option<&str>) -> String {
     let u = url.trim();
-    if u.starts_with("libsql://") {
-        return super::libsql::libsql_http_url(u);
-    }
-    for (from, to) in [("wss://", "https://"), ("ws://", "http://")] {
-        if let Some(rest) = u.strip_prefix(from) {
-            return format!("{to}{rest}");
+    let base = if u.starts_with("libsql://") {
+        super::libsql::libsql_http_url(u)
+    } else {
+        [("wss://", "https://"), ("ws://", "http://")]
+            .iter()
+            .find_map(|(from, to)| u.strip_prefix(from).map(|rest| format!("{to}{rest}")))
+            .unwrap_or_else(|| u.to_string())
+    };
+    let token = auth_token.map(str::trim).filter(|t| {
+        !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    });
+    let has_token_param = base
+        .split_once('?')
+        .is_some_and(|(_, q)| q.split('&').any(|p| p.starts_with("authToken=") || p.starts_with("auth_token=") || p.starts_with("jwt=")));
+    match token {
+        Some(t) if !has_token_param => {
+            let sep = if base.contains('?') { '&' } else { '?' };
+            format!("{base}{sep}authToken={t}")
         }
+        _ => base,
     }
-    u.to_string()
 }
 
 fn quiet_turso_config(dir: &Path) -> Option<PathBuf> {
@@ -990,24 +1009,34 @@ async fn launch_for(
             unset: &[],
             tunnel: None,
         },
-        // `turso db shell <url>`: the URL picks the database and the CLI's own
-        // login authorises it (the shell refuses a token passed in the URL).
+        // `turso db shell <url>`: the URL picks the database. The connection's
+        // database token goes in it (see turso_shell_url), so the shell opens
+        // whichever account the CLI is signed in to. Only a connection without
+        // one falls back to a sign-in: Stroke's Turso token, else the CLI's own.
         AnyConnectionConfig::Libsql(c) => {
             let via_wsl = binary.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("wsl"));
             let mut args: Vec<String> = Vec::new();
             if via_wsl {
                 args.extend(["-e".into(), "turso".into()]);
             }
-            args.extend(["db".into(), "shell".into(), turso_shell_url(&c.url)]);
+            let db_token = c.auth_token.as_deref().filter(|t| !t.trim().is_empty());
+            let shell_url = turso_shell_url(&c.url, db_token);
+            let url_has_token = shell_url.contains("authToken=") || shell_url.contains("auth_token=") || shell_url.contains("jwt=");
+            args.extend(["db".into(), "shell".into(), shell_url]);
             let mut env = Vec::new();
-            if let Some(token) = turso_token {
-                env.push(("TURSO_API_TOKEN", token));
-                // A config folder of Stroke's own with autoupdate off: the CLI
-                // otherwise updates itself through Homebrew when the shell exits.
-                // The token above signs it in, so the user's own login isn't needed.
+            let api_token = turso_token.filter(|_| !url_has_token);
+            // A config folder of Stroke's own with autoupdate off: the CLI
+            // otherwise updates itself through Homebrew when the shell exits.
+            // Only when the shell doesn't need the user's own login - the
+            // database token in the URL or Stroke's Turso token stands in for
+            // it - since that login lives in the folder this replaces.
+            if url_has_token || api_token.is_some() {
                 if let (false, Some(dir)) = (via_wsl, &turso_config) {
                     env.push(("TURSO_CONFIG_FOLDER", dir.to_string_lossy().into_owned()));
                 }
+            }
+            if let Some(token) = api_token {
+                env.push(("TURSO_API_TOKEN", token));
                 // WSL only forwards the Windows variables WSLENV names.
                 if via_wsl {
                     env.push(("WSLENV", "TURSO_API_TOKEN/u".to_string()));
@@ -1567,15 +1596,63 @@ mod tests {
 }
 
 #[cfg(test)]
+mod turso_launch_tests {
+    use super::{launch_for, AnyConnectionConfig};
+    use crate::db::connection::LibSqlConfig;
+    use std::path::{Path, PathBuf};
+
+    fn cfg(token: Option<&str>) -> AnyConnectionConfig {
+        AnyConnectionConfig::Libsql(LibSqlConfig {
+            name: "movie".into(),
+            url: "libsql://movie-x.aws-us-east-1.turso.io".into(),
+            auth_token: token.map(Into::into),
+        })
+    }
+
+    fn env_keys(l: &super::Launch) -> Vec<&'static str> {
+        l.env.iter().map(|(k, _)| *k).collect()
+    }
+
+    #[tokio::test]
+    async fn a_database_token_signs_the_shell_in_and_keeps_autoupdate_off() {
+        let dir = Some(PathBuf::from("/tmp/stroke-turso-cli"));
+        let l = launch_for(cfg(Some("eyJ0.eyJ1.sig")), Path::new("turso"), Some("platform".into()), dir).await.unwrap();
+        assert!(l.args.last().unwrap().ends_with("?authToken=eyJ0.eyJ1.sig"));
+        // The CLI must not update itself through Homebrew on exit, and the
+        // platform token isn't needed (an expired one stops the CLI cold).
+        assert_eq!(env_keys(&l), vec!["TURSO_CONFIG_FOLDER"]);
+    }
+
+    #[tokio::test]
+    async fn without_any_token_the_users_own_login_is_left_alone() {
+        let dir = Some(PathBuf::from("/tmp/stroke-turso-cli"));
+        let l = launch_for(cfg(None), Path::new("turso"), None, dir).await.unwrap();
+        assert!(env_keys(&l).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod turso_url_tests {
     use super::turso_shell_url;
 
     #[test]
     fn turso_shell_gets_an_http_address() {
-        assert_eq!(turso_shell_url("libsql://movie-x.aws-us-east-1.turso.io"), "https://movie-x.aws-us-east-1.turso.io");
-        assert_eq!(turso_shell_url(" wss://db.example.io "), "https://db.example.io");
-        assert_eq!(turso_shell_url("ws://127.0.0.1:8080"), "http://127.0.0.1:8080");
-        assert_eq!(turso_shell_url("http://127.0.0.1:8080"), "http://127.0.0.1:8080");
+        assert_eq!(turso_shell_url("libsql://movie-x.aws-us-east-1.turso.io", None), "https://movie-x.aws-us-east-1.turso.io");
+        assert_eq!(turso_shell_url(" wss://db.example.io ", None), "https://db.example.io");
+        assert_eq!(turso_shell_url("ws://127.0.0.1:8080", None), "http://127.0.0.1:8080");
+        assert_eq!(turso_shell_url("http://127.0.0.1:8080", None), "http://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn the_database_token_skips_the_account_lookup() {
+        assert_eq!(
+            turso_shell_url("libsql://movie-x.aws-us-east-1.turso.io", Some("eyJ0.eyJ1.sig-_x")),
+            "https://movie-x.aws-us-east-1.turso.io?authToken=eyJ0.eyJ1.sig-_x"
+        );
+        // Blank, unsafe or already-present tokens leave the URL as it was.
+        assert_eq!(turso_shell_url("libsql://a.turso.io", Some("  ")), "https://a.turso.io");
+        assert_eq!(turso_shell_url("libsql://a.turso.io", Some("a b&c")), "https://a.turso.io");
+        assert_eq!(turso_shell_url("https://a.turso.io?authToken=x", Some("y")), "https://a.turso.io?authToken=x");
     }
 }
 

@@ -831,6 +831,8 @@ pub fn run() {
             commands::get_table_ddl,
             commands::get_table_ddl_on_connection,
             commands::pg_get_table_rows,
+            commands::pg_get_table_rows_bin,
+            commands::pg_table_landmarks,
             commands::pg_count_table_rows,
             commands::pg_cancel_row_fetches,
             commands::pg_search_index_status,

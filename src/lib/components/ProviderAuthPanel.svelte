@@ -5,7 +5,7 @@
    * for every step, the same size each time, so a sign-in never resizes the
    * pane under the cursor.
    *
-   * A quiet surface: the provider mark in a well, the copy beside it, one
+   * A quiet surface: the provider mark, the copy beside it, one
    * action on the right, and an optional footer under a hairline for the way
    * out (browser didn't open, copy the link). While it waits, a ring turns
    * around the mark and, given `timeout`, a countdown says how long is left,
@@ -56,25 +56,22 @@
 </script>
 
 <section
-  class={cn(
-    'overflow-hidden rounded-lg border bg-muted/15',
-    tone === 'error' ? 'border-destructive/30' : 'border-border/50',
-  )}
+  class="@container overflow-hidden rounded-lg border border-border/60 bg-muted/15"
   aria-busy={tone === 'busy'}
 >
-  <div class="flex items-start gap-3.5 p-4">
-    <div class="relative size-10 shrink-0">
+  <div class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 p-3 @lg:grid-cols-[auto_minmax(0,1fr)_auto]">
+    <div class="relative size-8 shrink-0" aria-hidden="true">
       <div
         class={cn(
-          'flex size-10 items-center justify-center rounded-full',
-          tone === 'error' ? 'bg-destructive/10' : 'bg-muted/60',
+          'flex size-8 items-center justify-center',
+          tone === 'error' && 'text-destructive',
         )}
       >
         {#if mark}{@render mark()}{:else}<Loader2 class="size-4 shrink-0 animate-spin text-muted-foreground" />{/if}
       </div>
       {#if progress}
         <!-- A quarter arc turning round the mark: alive, and in one place. -->
-        <svg class="ring-turn pointer-events-none absolute -inset-1 size-12" viewBox="0 0 48 48" aria-hidden="true">
+        <svg class="ring-turn pointer-events-none absolute -inset-1 size-10" viewBox="0 0 48 48" aria-hidden="true">
           <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor" stroke-width="1.5" class="text-border/60" />
           <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
             stroke-dasharray="34 104" class="text-primary" />
@@ -82,10 +79,10 @@
       {/if}
     </div>
 
-    <div class="min-w-0 flex-1 pt-0.5">
+    <div class="min-w-0 [overflow-wrap:anywhere]" role={tone === 'error' ? 'alert' : 'status'}>
       <p class="text-ui-sm font-medium leading-snug text-foreground">{title}</p>
       {#if subtitle}
-        <p class="mt-1 max-w-[68ch] text-pretty text-ui-xs leading-relaxed text-muted-foreground">{subtitle}</p>
+        <p class="mt-0.5 max-w-[68ch] text-pretty text-ui-xs leading-snug text-muted-foreground">{subtitle}</p>
       {/if}
       {#if timeout || hint}
         <p class="mt-2 flex items-center gap-2 text-ui-2xs text-muted-foreground">
@@ -101,7 +98,7 @@
     </div>
 
     {#if action}
-      <div class="shrink-0">{@render action()}</div>
+      <div class="col-start-2 min-w-0 justify-self-start @lg:col-start-3 @lg:justify-self-end">{@render action()}</div>
     {/if}
   </div>
 
@@ -116,6 +113,6 @@
   @keyframes ring-turn { to { transform: rotate(360deg); } }
   .ring-turn { animation: ring-turn 1.1s linear infinite; transform-origin: 50% 50%; }
   @media (prefers-reduced-motion: reduce) {
-    .ring-turn { animation-duration: 3s; }
+    .ring-turn { animation: none; }
   }
 </style>

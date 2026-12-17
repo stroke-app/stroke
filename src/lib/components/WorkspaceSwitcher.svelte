@@ -50,7 +50,7 @@
       // otherwise read as the first connection rather than the picker that
       // decides which connections are listed.
       compact
-        ? 'size-[calc(28px*var(--app-scale))] justify-center focus-visible:outline-offset-1'
+        ? 'size-[calc(26px*var(--app-scale))] justify-center focus-visible:outline-offset-1'
         : 'h-8 gap-2 border border-sidebar-border px-1.5 transition-colors duration-150 hover:bg-sidebar-accent/60 focus-visible:outline-offset-2 data-[state=open]:bg-sidebar-accent',
       className,
     )}

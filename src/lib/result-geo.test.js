@@ -88,3 +88,28 @@ describe('insideRings', () => {
     expect(insideRings(12, 5, rings)).toBe(false)
   })
 })
+
+it('samples sparse text once per loaded value and preserves map-to-grid indices', () => {
+  const sparse = []
+  sparse[4_999_999] = ['POINT(1 2)', null]
+  sparse[701] = [null, '']
+  let reads = 0
+  const tracked = new Proxy(sparse, {
+    get(target, key) {
+      if (++reads > 200) throw new Error('Scanned unloaded rows')
+      return target[key]
+    },
+  })
+  expect(spatialColumns([{ name: 'shape' }, { name: 'empty' }], tracked, true)).toEqual([0])
+  const layer = resultLayer(tracked, 0, [701, 4_999_999])
+  expect(layer.features.map(f => f.row)).toEqual([4_999_999])
+  expect(layer.empty).toBe(1)
+})
+
+it('samples the same first 20 non-empty rows across a gap as a dense result', () => {
+  const sparse = Array.from({ length: 19 }, () => ['POINT(1 2)'])
+  sparse[100_000] = ['ordinary text']
+  expect(spatialColumns([{ name: 'shape' }], sparse, true)).toEqual([])
+  sparse[20] = ['POINT(3 4)']
+  expect(spatialColumns([{ name: 'shape' }], sparse, true)).toEqual([0])
+})

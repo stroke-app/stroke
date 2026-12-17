@@ -176,19 +176,50 @@ describe('isTrackpadWheel', () => {
   })
 })
 
-describe('createWheelClassifier', () => {
-  /** @param {number} deltaY @param {number} timeStamp */
-  const ev = (deltaY, timeStamp) => /** @type {WheelEvent} */ ({ deltaMode: 0, deltaX: 0, deltaY, timeStamp })
+it('stops when filtering and resizing remove the wheel targets mid-gesture', () => {
+  const el = fakeEl()
+  const s = createSmoothScroll(el)
+  s.push(900, 1200)
+  frames.shift()()
+  el.scrollHeight = 520
+  el.scrollWidth = 500
+  runFrames()
+  expect([el.scrollTop, el.scrollLeft, s.animating()]).toEqual([20, 0, false])
+})
 
-  it('keeps a smoothed stream eased from its big head through its small tail', () => {
-    // A Smooly-style flick at 120Hz: big integer frames, then a tail under 40px.
-    const flick = [24, 48, 62, 56, 48, 42, 36, 30, 25, 20, 16, 12, 9, 7, 5, 4, 3, 2, 2, 1, 1, 1]
+it('reverses wheel direction on the next frame without losing the other axis', () => {
+  const el = fakeEl()
+  el.scrollTop = 1000
+  const s = createSmoothScroll(el)
+  s.push(500, 1000)
+  frames.shift()()
+  const before = el.scrollTop
+  s.push(0, -100)
+  frames.shift()()
+  expect(el.scrollTop).toBeLessThan(before)
+  runFrames()
+  expect([el.scrollLeft, el.scrollTop]).toEqual([500, before - 100])
+})
+
+describe('createWheelClassifier', () => {
+  /** @param {number} deltaY @param {number} timeStamp @param {number} [deltaMode] */
+  const ev = (deltaY, timeStamp, deltaMode = 0) => /** @type {WheelEvent} */ ({ deltaMode, deltaX: 0, deltaY, timeStamp })
+
+  it('keeps a trackpad flick native through its fast whole-pixel ticks', () => {
+    // Momentum ticks grow past the 40px notch size; easing them in JS from
+    // there doubled the OS inertia.
     const passes = createWheelClassifier()
-    const decisions = flick.map((d, i) => passes(ev(d, 1000 + i * 8)))
-    // The first frame looks like a trackpad and goes to the OS...
-    expect(decisions[0]).toBe(true)
-    // ...and once a notch-sized frame arrives, the rest of the gesture stays eased.
-    expect(decisions.slice(1).every((d) => d === false)).toBe(true)
+    expect([2.5, 100, -70, 48].map((d, i) => passes(ev(d, 1000 + i * 10))).every(Boolean)).toBe(true)
+  })
+
+  it('keeps a smoothed stream in one hand from its head through its tail', () => {
+    // A Smooly-style flick at 120Hz. Whichever way its first frame goes, the
+    // rest follows: a hand-off mid-gesture threw away the distance still queued.
+    const tail = [62, 56, 48, 42, 36, 30, 25, 20, 16, 12, 9, 7, 5, 4, 3, 2, 2, 1, 1, 1]
+    const fromSmall = createWheelClassifier()
+    expect([24, 48, ...tail].map((d, i) => fromSmall(ev(d, 1000 + i * 8))).every((d) => d === true)).toBe(true)
+    const fromNotch = createWheelClassifier()
+    expect([120, 96, ...tail].map((d, i) => fromNotch(ev(d, 1000 + i * 8))).every((d) => d === false)).toBe(true)
   })
 
   it('re-classifies after a pause', () => {
@@ -196,6 +227,12 @@ describe('createWheelClassifier', () => {
     expect(passes(ev(120, 1000))).toBe(false)
     expect(passes(ev(3, 1010))).toBe(false)
     expect(passes(ev(3, 1400))).toBe(true)
+  })
+
+  it('eases a line-mode wheel even in the middle of a native gesture', () => {
+    const passes = createWheelClassifier()
+    expect(passes(ev(4, 1000))).toBe(true)
+    expect(passes(ev(3, 1010, 1))).toBe(false)
   })
 
   it('leaves a trackpad gesture to the OS throughout', () => {

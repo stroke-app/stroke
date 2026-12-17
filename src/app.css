@@ -1401,8 +1401,16 @@ html[data-swapping] :is(*, *::before, *::after) {
     scroll-behavior: auto !important;
   }
   html:not([data-motion="full"]) .animate-spin {
-    animation-duration: 1.6s !important;
+    animation-duration: 1.2s !important;
     animation-iteration-count: infinite !important;
+  }
+  html:not([data-motion="full"]) .connect-sweep {
+    animation-duration: 2.2s !important;
+    animation-iteration-count: infinite !important;
+  }
+  html:not([data-motion="full"]) .loading-reveal {
+    animation: none !important;
+    opacity: 1 !important;
   }
 }
 
@@ -1415,12 +1423,20 @@ html[data-motion="reduced"] :is(*, *::before, *::after) {
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
 }
-/* A spinner is the only thing saying the app is still working, so killing it
-   would leave a state change with no cue at all. It keeps turning, slowly
-   enough to drop the strobe that causes vestibular symptoms. */
+/* A spinner or indeterminate bar is the only thing saying the app is still
+   working, so killing it leaves a dead frozen indicator. Keep them moving at a
+   gentle pace without strobe. */
 html[data-motion="reduced"] .animate-spin {
-  animation-duration: 1.6s !important;
+  animation-duration: 1.2s !important;
   animation-iteration-count: infinite !important;
+}
+html[data-motion="reduced"] .connect-sweep {
+  animation-duration: 2.2s !important;
+  animation-iteration-count: infinite !important;
+}
+html[data-motion="reduced"] .loading-reveal {
+  animation: none !important;
+  opacity: 1 !important;
 }
 
 /* ── Search fields ─────────────────────────────────────────────────────────

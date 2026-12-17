@@ -45,12 +45,13 @@ impl<'r> Decode<'r, Postgres> for NaiveDate {
                 // DATE is encoded as the days since epoch
                 let days: i32 = Decode::<Postgres>::decode(value)?;
 
-                let days = TimeDelta::try_days(days.into())
-                    .unwrap_or_else(|| {
-                        unreachable!("BUG: days ({days}) as `i32` multiplied into seconds should not overflow `i64`")
-                    });
-
-                postgres_epoch_date() + days
+                // `infinity` / `-infinity` arrive as i32::MAX / i32::MIN, and real
+                // Postgres dates reach 5874897 AD where chrono stops at 262143.
+                // `+` panics on overflow, and with `panic = "abort"` that closes
+                // the app; a checked add turns it into an ordinary decode error.
+                TimeDelta::try_days(days.into())
+                    .and_then(|d| postgres_epoch_date().checked_add_signed(d))
+                    .ok_or_else(|| format!("date out of range: {days} days from 2000-01-01"))?
             }
 
             PgValueFormat::Text => NaiveDate::parse_from_str(value.as_str()?, "%Y-%m-%d")?,

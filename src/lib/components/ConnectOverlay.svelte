@@ -38,10 +38,10 @@
   onDestroy(() => clearInterval(timer))
 </script>
 
-<!-- Flat: the engine's logo on a quiet tile, the name, and a thin moving line
-     under it. No ring, no shadow. -->
-<div class="flex w-full max-w-sm flex-col items-center gap-5 text-center" in:fade={{ delay, duration: 150 }}>
-  <div class="flex size-14 items-center justify-center rounded-lg bg-muted/70">
+<!-- Flat: the engine's logo on a quiet tile, the name, and a crisp gliding bar
+     under it. Consistent centered footprint across modal and full-window handoff. -->
+<div class="flex w-full max-w-sm flex-col items-center gap-4 text-center" in:fade={{ delay, duration: delay > 0 ? 150 : 100 }}>
+  <div class="flex size-14 items-center justify-center rounded-lg border border-border/60 bg-card/80">
     {#if icon}
       <DbIcon id={icon} class="size-7 shrink-0" />
     {:else}
@@ -69,11 +69,11 @@
     {/if}
   </div>
 
-  <!-- Indeterminate: a short segment sliding along a hairline track. It keeps
-       moving (slower) under reduced motion, like the app's other spinners. -->
+  <!-- Indeterminate: a crisp segment gliding along a visible track. Exempted in
+       app.css from reduced-motion freeze so it always animates smoothly. -->
   {#if !offline}
-    <div class="relative h-0.5 w-40 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-      <span class="connect-sweep absolute inset-y-0 w-1/3 rounded-full bg-foreground/50"></span>
+    <div class="relative h-1 w-44 overflow-hidden rounded-full bg-muted/90" aria-hidden="true">
+      <span class="connect-sweep absolute inset-y-0 w-2/5 rounded-full bg-foreground/75"></span>
     </div>
   {/if}
 
@@ -111,8 +111,8 @@
     animation: connect-sweep 1.1s cubic-bezier(0.65, 0, 0.35, 1) infinite;
   }
   @keyframes connect-sweep {
-    from { transform: translateX(-100%); }
-    to { transform: translateX(300%); }
+    from { transform: translateX(-110%); }
+    to { transform: translateX(260%); }
   }
   @media (prefers-reduced-motion: reduce) {
     .connect-sweep { animation-duration: 2.4s; }

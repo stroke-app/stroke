@@ -36,6 +36,7 @@
   import { formatRunInfo } from '$lib/sql-run-info.js'
   import { setVimSubMode } from '$lib/vim/vim.js'
   import { cn } from '$lib/utils.js'
+  import { isSqlDialect } from '$lib/sql-complete-data.js'
 
   /** @typedef {import('$lib/sql-complete-data.js').SqlSchemaHints} SqlSchemaHints */
   /** @typedef {import('$lib/sql-statements.js').SqlStatement} SqlStatement */
@@ -297,8 +298,7 @@
 
   // Query languages that aren't SQL: the SQL lint and formatter would mark
   // valid statements as errors (db.users.find(...)) or rewrite them.
-  const NOT_SQL = new Set(['redis', 'valkey', 'mongodb', 'couchdb', 'elasticsearch', 'opensearch', 'firestore', 'convex', 'neo4j', 'influxdb'])
-  const isSql = $derived(!NOT_SQL.has(dialect))
+  const isSql = $derived(isSqlDialect(dialect))
 
   /** @param {import('@codemirror/state').EditorState} state */
   function lintFor(state) {
@@ -557,7 +557,9 @@
       lens: onlens && !readOnly ? $appSqlEditor.codeLens : 'off',
       highlight: $appSqlEditor.highlightBlock,
       variables: $appSqlEditor.variables,
-      endHint: $appSqlEditor.endHint && !readOnly,
+      // The `;` heuristic reads SQL: on MongoDB it offered `; Tab` after a
+      // half-typed `db.cus`.
+      endHint: $appSqlEditor.endHint && !readOnly && isSqlDialect(dialect),
       // Beside the numbers only: a fold arrow with no numbers is a mark nothing explains.
       fold: $appSqlEditor.lineNumbers && $appSqlEditor.folding,
     }
@@ -652,6 +654,14 @@
     }
     /** @param {LensWidget} other */
     eq(other) { return other.vars === this.vars && other.float === this.float && other.undo === this.undo }
+    /**
+     * The floating chip hangs from a zero-height block. Without saying so,
+     * CodeMirror sizes an unmeasured block widget as one line, so each time a
+     * new one appeared (the caret moving into a statement) the gutter put the
+     * line numbers a row lower for a frame until the measure caught up: the
+     * "1" drawn on the second row (#462).
+     */
+    get estimatedHeight() { return this.float ? 0 : -1 }
     /** @param {EditorView} view */
     toDOM(view) {
       if (this.float) return this.floatDOM(view)
@@ -884,6 +894,18 @@
 
   class SemicolonHint extends WidgetType {
     eq() { return true }
+    /**
+     * The caret beside the hint is at the end of the typed text, the hint's
+     * left edge. Left to CodeMirror, the caret at this position was measured
+     * against the widget's box, and on WebKit it could land past `; Tab`,
+     * about three characters right of the text, until the hint went away
+     * (#462).
+     * @param {HTMLElement} dom
+     */
+    coordsAt(dom) {
+      const r = dom.getClientRects()[0]
+      return r ? { left: r.left, right: r.left, top: r.top, bottom: r.bottom } : null
+    }
     toDOM() {
       const el = document.createElement('span')
       el.className = 'cm-semi-hint'

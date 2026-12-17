@@ -5,6 +5,5 @@
 export const EASTER_EGGS = [
   'Sundar is a great guy.',
   'Prabesh came up with the name Stroke.',
-  'Follow @broisnees.',
   'AI will take your job 💀',
 ]

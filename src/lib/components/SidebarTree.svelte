@@ -922,7 +922,6 @@
   // most one per frame, and deferring to the next animation frame drew the
   // window (and the pinned rows) a frame behind the content: the lag you could
   // feel against a trackpad.
-  let scrollFrame = 0
   let lastScrollAt = 0
   function onScroll() {
     lastScrollAt = performance.now()
@@ -942,7 +941,6 @@
     if (scroller) ro.observe(scroller)
     return () => {
       ro.disconnect()
-      if (scrollFrame) cancelAnimationFrame(scrollFrame)
       if (warmTimer) clearTimeout(warmTimer)
       if (saveTimer) clearTimeout(saveTimer)
     }

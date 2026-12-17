@@ -200,6 +200,12 @@
   let optIncludeFunctions = $state(true)
   let optIncludeTriggers = $state(true)
   let optIncludeViews = $state(true)
+  let optDropExisting = $state(true)
+  // null follows the default: on for a whole-server backup, off for one
+  // database (so its file can be pointed elsewhere by editing the USE line).
+  let optCreateDatabase = $state(/** @type {boolean | null} */ (null))
+  const createDatabase = $derived(optCreateDatabase ?? !(supportsSchemaFilter && exportSchema))
+  let optKeepDefiners = $state(false)
 
   /** @type {{ id: string, label: string, get: () => boolean, set: (v: boolean) => void, show: boolean }[]} */
   const includeOptions = $derived([
@@ -209,7 +215,10 @@
     { id: 'functions', label: 'Functions and procedures', get: () => optIncludeFunctions, set: (v) => (optIncludeFunctions = v), show: !isSqliteFamily },
     { id: 'triggers', label: 'Triggers', get: () => optIncludeTriggers, set: (v) => (optIncludeTriggers = v), show: true },
     { id: 'sequences', label: 'Sequences', get: () => optIncludeSequences, set: (v) => (optIncludeSequences = v), show: isPostgres },
-    { id: 'enums', label: 'Enum types', get: () => optIncludeEnums, set: (v) => (optIncludeEnums = v), show: isPostgres },
+    { id: 'enums', label: 'Types (enums, composites, domains, ranges)', get: () => optIncludeEnums, set: (v) => (optIncludeEnums = v), show: isPostgres },
+    { id: 'drop', label: 'Drop existing tables first', get: () => optDropExisting, set: (v) => (optDropExisting = v), show: dbType === 'mysql' || isSqliteFamily },
+    { id: 'createdb', label: 'Create the database if missing', get: () => createDatabase, set: (v) => (optCreateDatabase = v), show: dbType === 'mysql' },
+    { id: 'definers', label: 'Keep DEFINER accounts', get: () => optKeepDefiners, set: (v) => (optKeepDefiners = v), show: dbType === 'mysql' },
   ].filter((o) => o.show))
 
   // Table selection. Reset to "all selected" only when the table list itself
@@ -389,6 +398,9 @@
           includeFunctions: optIncludeFunctions,
           includeTriggers: optIncludeTriggers,
           includeViews: optIncludeViews,
+          dropExisting: optDropExisting,
+          createDatabase,
+          keepDefiners: optKeepDefiners,
         },
         path,
       )
@@ -987,7 +999,7 @@
               <label class="flex cursor-pointer items-start gap-2.5 text-ui-sm leading-snug text-foreground">
                 <Checkbox class="mt-px" checked={importConfirmed} onCheckedChange={(v) => (importConfirmed = v === true)} />
                 <span>
-                  Run this file against <span class="font-medium">{dbLabel}</span>. Rows that already exist with the same keys are {isSqliteFamily ? 'replaced' : 'kept'}{isPostgres ? '; the restore is one transaction, so stopping it undoes everything' : ''}.
+                  Run this file against <span class="font-medium">{dbLabel}</span>. {isPostgres ? 'Rows that already exist with the same keys are kept; the restore is one transaction, so stopping it undoes everything' : 'A table the file drops is replaced with its contents; rows that clash with existing ones are reported as errors'}.
                 </span>
               </label>
             </section>
