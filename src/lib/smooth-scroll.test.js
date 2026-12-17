@@ -175,3 +175,28 @@ describe('isTrackpadWheel', () => {
     expect(isTrackpadWheel(wheel({ deltaMode: 0, deltaY: -120 }))).toBe(false)
   })
 })
+
+it('stops when filtering and resizing remove the wheel targets mid-gesture', () => {
+  const el = fakeEl()
+  const s = createSmoothScroll(el)
+  s.push(900, 1200)
+  frames.shift()()
+  el.scrollHeight = 520
+  el.scrollWidth = 500
+  runFrames()
+  expect([el.scrollTop, el.scrollLeft, s.animating()]).toEqual([20, 0, false])
+})
+
+it('reverses wheel direction on the next frame without losing the other axis', () => {
+  const el = fakeEl()
+  el.scrollTop = 1000
+  const s = createSmoothScroll(el)
+  s.push(500, 1000)
+  frames.shift()()
+  const before = el.scrollTop
+  s.push(0, -100)
+  frames.shift()()
+  expect(el.scrollTop).toBeLessThan(before)
+  runFrames()
+  expect([el.scrollLeft, el.scrollTop]).toEqual([500, before - 100])
+})

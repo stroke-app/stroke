@@ -171,6 +171,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     drawCheckbox,
     computeColumnGeometry,
     firstColumnIndex,
+    skeletonColumns,
     colDrawnX,
     colAtX,
     computeRowTops,
@@ -789,7 +790,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   onDestroy(() => {
     if (_fkFollowTimer) clearTimeout(_fkFollowTimer)
-    if (_spinRaf) cancelAnimationFrame(_spinRaf)
   })
 
   // ── Related-rows dock (bottom panel) ────────────────────────────────────────
@@ -3201,19 +3201,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @type {Set<string>}
    */
   let _loadingCells = new Set()
-  let _spinRaf = 0
-  /** Keep repainting while anything is loading, so the spinner actually spins. */
-  function tickSpinner() {
-    if (_spinRaf) return
-    const step = () => {
-      _spinRaf = 0
-      if (_loadingCells.size === 0) return
-      scheduleDraw()
-      _spinRaf = requestAnimationFrame(step)
-    }
-    _spinRaf = requestAnimationFrame(step)
-  }
-
   /**
    * Fetch one capped cell and put the value in the row. The grid keeps its
    * preview for every other row: one cell being read is not a reason to pull the
@@ -3229,7 +3216,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (_loadingCells.has(key)) return
     _loadingCells.add(key)
     scheduleDraw()
-    tickSpinner()
     try {
       await onloadcellvalue({ rowIdx, colIdx })
       // The dock is a view of a cell, so a cell that just changed under it has
@@ -5397,9 +5383,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _physScrollTop = Math.round(el.scrollTop)
     _scrollTop = physToVirt(_physScrollTop)
     _scrollLeft = Math.round(el.scrollLeft)
-    // Cancel any pending one-shot draw - the loop handles all scroll redraws at
-    // the display's native frame rate (120Hz on ProMotion).
-    if (_drawRafId) { cancelAnimationFrame(_drawRafId); _drawRafId = 0; _pendingBand = null }
     startScrollLoop()
     // Infinite scroll - trigger load when within 3 rows of the bottom
     if (infiniteScroll && !loadingMore) {
@@ -6487,8 +6470,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     //
     // The scroll loop opens the gate (pure vertical move, no repaint pending);
     // everything below is the geometric half of the precondition - the body must
-    // be a rigid translation, which it is not when skeleton rows are animating,
-    // when an insert draft adds a band above row 0, or when dy is fractional
+    // be a rigid translation. The first scroll frame paints static placeholders,
+    // so they translate too. Exclude insert drafts and fractional offsets
     // (reachable only on a table large enough for the scroll range to be
     // compressed), which would land text on half-pixels and smear it.
     // `_sawSkeleton` is still the *previous* frame's value here; it is reset a few
@@ -6533,7 +6516,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       blitScale > 0 &&
       Number.isInteger(dy * blitScale) &&
       Number.isInteger(HEADER_H * blitScale) &&
-      !_sawSkeleton &&
       !newRowDrafts &&
       visibleColumns.length > 0
 
@@ -6592,9 +6574,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!_fonts) _fonts = readFonts(colorProbe)
     syncDisplayCaches()
     // Shimmer phase for skeleton rows, advanced from the clock so it moves at the
-    // same rate whatever the frame rate. _sawSkeleton is reset here and set by any
-    // skeleton row painted below; the tail uses it to decide whether to keep
-    // animating, so a fully loaded grid schedules nothing at all.
+    // same rate whatever the frame rate. Include reused rows when deciding
+    // whether to animate, so a fully loaded grid schedules nothing at all.
     _sawSkeleton = false
     _skelMin = -1
     _skelMax = -1
@@ -6820,6 +6801,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // load from, and the spinner's angle is shared by every cell in the frame.
       oversizeCells: !!onfetchcellvalue,
       loadingCells: _loadingCells,
+      skeletonCols: null,
       spinAngle: (performance.now() / 1000) * Math.PI * 1.6,
       AMBER, BLUE_FG, RED, cPrimary, frozenW, tableStyle, dotSize, vSeps, firstColIdx,
       rangeColNames, rangeFirstCol, rangeLastCol, rangeR0, rangeR1,
@@ -6885,6 +6867,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         const ry = rowViewportY(i)
         if (ry >= H) break
         if (ry + ROW_HEIGHT <= HEADER_H) continue
+        // Count reused placeholders too. Their pixels can move without
+        // repainting, but the loading pill still needs the full visible span.
+        if (windowed && rows[i] === undefined) {
+          _sawSkeleton = true
+          if (_skelMin < 0) _skelMin = i
+          _skelMax = i
+        }
         if (!(canBlit || partial) || (ry < repaintBot && ry + ROW_HEIGHT > repaintTop)) {
           drawBodyRow(ctx, i, ry, bodyC)
         }
@@ -7059,9 +7048,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       ctx.fillStyle = withAlpha(c.cMutedBg, ZEBRA_ALPHA * 0.6)
       ctx.fillRect(0, ry, c.usedW, rh)
     }
-    _sawSkeleton = true
-    if (_skelMin < 0 || idx < _skelMin) _skelMin = idx
-    if (idx > _skelMax) _skelMax = idx
     // Sit on the text's own band: cap height, centred where the glyphs will be, so
     // the bar and the value it becomes occupy the same pixels.
     const barH = Math.max(3, Math.round(rh * 0.28))
@@ -7072,14 +7058,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // expensive thing on screen in exactly the state that has to feel smooth.
     ctx.beginPath()
     let any = false
-    for (let ci = 0; ci < geom.cols.length; ci++) {
-      const col = geom.cols[ci]
-      const x = colDrawnX(col, geom, _scrollLeft)
-      if (x + col.w <= gut || x >= _viewportWidth) continue
+    // Resolve only the visible slots once, even on an all-placeholder page.
+    c.skeletonCols ??= skeletonColumns(geom, c.firstColIdx, c.scrollLeft, c.viewportWidth)
+    for (const { col, x, index } of c.skeletonCols) {
       const avail = col.w - CELL_PAD_X * 2
       if (avail <= 4) continue
       // 40-92% of the cell, stable per cell: text of varying length, not a barcode.
-      const bw = Math.max(6, Math.round(avail * (0.4 + cellNoise(idx, ci) * 0.52)))
+      const bw = Math.max(6, Math.round(avail * (0.4 + cellNoise(idx, index) * 0.52)))
       const cellLeft = Math.max(x, gut)
       const bx = _skeletonRightAligned(col)
         ? x + col.w - CELL_PAD_X - bw
@@ -7665,6 +7650,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // per capped cell per frame is a string allocated 60 times a second to ask a
     // question whose answer is almost always "none of them".
     const loadingCell = capped && c.loadingCells.size > 0 && c.loadingCells.has(`${idx}:${actualIdx}`)
+    // Only a painted spinner requests another frame. Scroll frames keep the
+    // indicator static and the final full paint resumes visible spinners.
+    if (loadingCell && !_scrollLoopId && cellX < c.viewportWidth && cellX + w > 0) {
+      scheduleBandDraw(ry, ry + rh)
+    }
     if (isHover || loadingCell) {
       if (alignRight) {
         if (isHover) drawIcon(ctx, 'copy', cellX + 9, cy - 7, 14, c.cMuted, 1.8)
@@ -8376,13 +8366,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // scroll never paused that long, so pressing Shift mid-scroll kept going
     // vertical, and letting go of it kept going sideways, until the user
     // stopped scrolling for a moment.
-    /** @param {WheelEvent} e @returns {boolean} this event scrolls sideways */
-    const gestureShift = (e) => e.shiftKey
 
     // Non-passive: live for every tick under eased scrolling, otherwise only while
     // a modifier that needs preventDefault is down.
     const onWheelActive = (/** @type {WheelEvent} */ e) => {
-      const sideways = gestureShift(e)
+      const sideways = e.shiftKey
       if (e.ctrlKey) { e.preventDefault(); doZoom(e.deltaY); return }
       if (e.altKey && !e.shiftKey && !e.metaKey) {
         const { dy } = wheelPixels(e, el.clientHeight)
@@ -8470,7 +8458,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // active listener is attached so a real Ctrl+wheel isn't handled twice.
     const onWheelPassive = (/** @type {WheelEvent} */ e) => {
       if (_activeAttached) return
-      gestureShift(e)
       if (e.ctrlKey) doZoom(e.deltaY)
     }
 
@@ -8487,10 +8474,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // Under eased scrolling the listener stays attached; the modifier gating below
     // is what keeps it OFF the hot path when the OS is doing the scrolling.
     /** @param {KeyboardEvent} e */
-    let _detachTimer = 0
     const onKey = (e) => {
       if (easedScroll || freeAxes) return
-      clearTimeout(_detachTimer)
       if (e.ctrlKey || e.shiftKey || e.altKey) { attach(); return }
       // Modifiers up: hand plain scrolling back to the browser, which scrolls
       // vertically from the next event on.
@@ -8521,7 +8506,6 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     window.addEventListener('blur', onBlur)
     return () => {
       scroller?.stop()
-      clearTimeout(_detachTimer)
       detach()
       el.removeEventListener('pointerdown', onInterrupt)
       el.removeEventListener('scroll', onScrollSync)

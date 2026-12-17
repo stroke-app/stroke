@@ -137,6 +137,14 @@ export function createSmoothScroll(el) {
         : Math.min(MAX_FRAME_MS, Math.max(MIN_FRAME_MS, now - _lastFrame))
     _lastFrame = now
     const ease = 1 - Math.pow(1 - EASE, dt / EASE_REF_MS)
+    // A filter, resize or collapsed tree can remove the original target.
+    // Clamping just the position leaves a permanent gap and an endless rAF.
+    const bottom = maxTop()
+    const right = maxLeft()
+    targetTop = clamp(targetTop, bottom)
+    targetLeft = clamp(targetLeft, right)
+    curTop = clamp(curTop, bottom)
+    curLeft = clamp(curLeft, right)
     const dTop = targetTop - curTop
     const dLeft = targetLeft - curLeft
     if (Math.abs(dTop) < EPSILON && Math.abs(dLeft) < EPSILON) {
@@ -150,9 +158,8 @@ export function createSmoothScroll(el) {
       _lastFrame = 0
       return
     }
-    // Re-clamp as we go: content can shrink under us (a filter, a smaller page).
-    curTop = clamp(curTop + dTop * ease, maxTop())
-    curLeft = clamp(curLeft + dLeft * ease, maxLeft())
+    curTop += dTop * ease
+    curLeft += dLeft * ease
     // Written FRACTIONAL on purpose, and rounded only at the landing below.
     //
     // Rounding here instead looks like the obvious fix for the canvas drawing text
@@ -172,6 +179,10 @@ export function createSmoothScroll(el) {
     // Anything that moved the element without going through us (keyboard,
     // scrollbar drag, scrollIntoView) has to be adopted before adding to it.
     if (!raf) sync()
+    // On reversal discard queued travel on that axis. Otherwise a backward
+    // notch can still move several screens forward before reaching its target.
+    if (dy * (targetTop - curTop) < 0) targetTop = curTop
+    if (dx * (targetLeft - curLeft) < 0) targetLeft = curLeft
     const capY = Math.max(1, el.clientHeight) * MAX_PENDING_SCREENS
     const capX = Math.max(1, el.clientWidth) * MAX_PENDING_SCREENS
     if (dy) targetTop = clamp(Math.min(curTop + capY, Math.max(curTop - capY, targetTop + dy)), maxTop())

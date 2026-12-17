@@ -344,12 +344,12 @@ export function drawTriangle(ctx, cx, cy, r, dir, color) {
  * @param {number} o.gutterWidth Total px of the left gutters (expand + select).
  */
 export function computeColumnGeometry({ columns, widthOf, isPinned, gutterWidth }) {
-  /** @type {{ name: string, dataType: string, contentX: number, w: number, pinned: boolean }[]} */
+  /** @type {{ name: string, dataType: string, contentX: number, w: number, pinned: boolean, index: number }[]} */
   const cols = [];
   let contentX = gutterWidth;
   for (const c of columns) {
     const w = widthOf(c.name);
-    cols.push({ name: c.name, dataType: c.dataType, contentX, w, pinned: isPinned(c.name) });
+    cols.push({ index: cols.length, name: c.name, dataType: c.dataType, contentX, w, pinned: isPinned(c.name) });
     contentX += w;
   }
   const totalWidth = contentX;
@@ -381,6 +381,24 @@ export function firstColumnIndex(cols, x, inclusive = false) {
     else hi = mid;
   }
   return lo;
+}
+
+/** The same visible slots are used by every placeholder row in a frame.
+ * Keep the original column index so bar widths stay stable across pans. */
+export function skeletonColumns(geom, first, scrollLeft, width) {
+  const slots = [];
+  for (let i = first; i < geom.cols.length; i++) {
+    const col = geom.cols[i];
+    const x = col.contentX - scrollLeft;
+    if (x >= width) break;
+    if (!col.pinned && x + col.w > geom.gutterWidth) slots.push({ col, x, index: i });
+  }
+  for (const col of geom.pinnedCols) {
+    const x = colDrawnX(col, geom, scrollLeft);
+    if (x >= width) break;
+    if (x + col.w > geom.gutterWidth) slots.push({ col, x, index: col.index });
+  }
+  return slots;
 }
 
 /** Viewport x where a column is actually painted, given horizontal scroll. */

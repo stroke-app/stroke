@@ -41,8 +41,12 @@ export class StoredResultView {
     this.rows = []
     this.count = 0
     this.windowRows = 1000
-    /** Windows fully resident. @type {Set<number>} */
-    this.loaded = new Set()
+    /** Resident row count per window, including the current tail. @type {Map<number, number>} */
+    this.loaded = new Map()
+    /** @type {Set<number>} */
+    this.failures = new Set()
+    /** Failed speculative reads wait for real demand. @type {Set<number>} */
+    this.failedPrefetch = new Set()
     /** @type {Set<number>} */
     this.fetching = new Set()
     /** @type {number[]} */
@@ -63,6 +67,9 @@ export class StoredResultView {
     // Also a restart: a retried query streams into the same stored result again.
     this.seq++
     this.loaded.clear()
+    this.failures.clear()
+    this.failedPrefetch.clear()
+    this.publishFailure(false)
     this.fetching.clear()
     this.queue = []
     let bytes = 0
@@ -75,8 +82,9 @@ export class StoredResultView {
     this.count = count
     this.rows = new Array(count)
     for (let i = 0; i < firstRows.length && i < count; i++) this.rows[i] = firstRows[i]
-    // Usually a partial window: it shows now and is fetched whole right after.
-    if (firstRows.length >= this.windowRows) this.loaded.add(0)
+    for (let start = 0; start < Math.min(count, firstRows.length); start += this.windowRows) {
+      this.loaded.set(start / this.windowRows, Math.min(this.windowRows, firstRows.length - start, count - start))
+    }
     this.onrows(this.rows)
   }
 
@@ -88,13 +96,24 @@ export class StoredResultView {
     // In-flight fetches write into whatever `this.rows` is when they land, so
     // only what is resident needs carrying: whole windows, and the old tail.
     const next = new Array(count)
-    for (const w of this.loaded) this.copyWindow(this.rows, next, w)
-    if (this.count > 0) this.copyWindow(this.rows, next, Math.floor((this.count - 1) / this.windowRows))
+    for (const w of this.loaded.keys()) this.copyWindow(this.rows, next, w)
     this.rows = next
     this.count = count
     this.onrows(this.rows)
     // The rows on screen may have been past the old end.
     this.visible(this.lastRange[0], this.lastRange[1])
+  }
+
+  /** @param {number} w */
+  complete(w) {
+    return (this.loaded.get(w) ?? 0) >= Math.min(this.windowRows, this.count - w * this.windowRows)
+  }
+
+  /** @param {boolean} failed */
+  publishFailure(failed) {
+    if (this.failed === failed) return
+    this.failed = failed
+    this.onstatus({ slow: false, failed })
   }
 
   /** @param {any[]} from @param {any[]} to @param {number} w */
@@ -121,7 +140,19 @@ export class StoredResultView {
     const want = []
     for (let w = firstW; w <= lastW; w++) want.push(w)
     for (let i = 1; i <= PREFETCH; i++) want.push(this.dir >= 0 ? lastW + i : firstW - i)
-    this.queue = want.filter((w) => w >= 0 && w * n < this.count && !this.loaded.has(w) && !this.fetching.has(w))
+    // Ignore failed prefetches until they come on screen. Leaving the
+    // viewport allows a fresh attempt on return without retrying every tick.
+    for (const w of this.failures) {
+      if (w >= firstW && w <= lastW) continue
+      this.failures.delete(w)
+      this.failedPrefetch.add(w)
+    }
+    for (const w of this.failedPrefetch) {
+      if ((w >= firstW && w <= lastW) || !want.includes(w)) this.failedPrefetch.delete(w)
+    }
+    this.publishFailure(this.failures.size > 0)
+    this.queue = want.filter(w => w >= 0 && w * n < this.count && !this.complete(w)
+      && !this.fetching.has(w) && !this.failures.has(w) && !this.failedPrefetch.has(w))
     this.pump()
     this.evict(firstW, lastW)
   }
@@ -129,7 +160,7 @@ export class StoredResultView {
   pump() {
     while (!this.disposed && this.fetching.size < MAX_INFLIGHT && this.queue.length) {
       const w = /** @type {number} */ (this.queue.shift())
-      if (!this.loaded.has(w) && !this.fetching.has(w)) void this.fetch(w)
+      if (!this.complete(w) && !this.fetching.has(w)) void this.fetch(w)
     }
   }
 
@@ -143,41 +174,46 @@ export class StoredResultView {
     try {
       const rows = await resultWindow(this.id, start, count)
       if (this.disposed || seq !== this.seq) return
-      for (let i = 0; i < rows.length; i++) this.rows[start + i] = rows[i]
-      // Only a whole window is done. The tail of a result still streaming is
-      // fetched again once more rows land (grow calls visible).
-      if (count === this.windowRows && rows.length === count) this.loaded.add(w)
-      if (this.failed) { this.failed = false; this.onstatus({ slow: false, failed: false }) }
-      this.onchange()
+      if (rows.length !== count) throw new Error('Incomplete result window')
+      for (let i = 0; i < count; i++) this.rows[start + i] = rows[i]
+      this.loaded.set(w, count)
+      const [first, last] = this.lastRange
+      // Include the previous row used by relative cell formatters.
+      if (start <= last && start + count > first - 1) this.onchange()
     } catch {
       if (this.disposed || seq !== this.seq) return
-      this.failed = true
-      this.onstatus({ slow: false, failed: true })
+      const [first, last] = this.lastRange
+      if (start <= last && start + count > first) {
+        this.failures.add(w)
+        this.publishFailure(true)
+      } else this.failedPrefetch.add(w)
     } finally {
-      this.fetching.delete(w)
-      if (!this.disposed && seq === this.seq) this.pump()
+      if (!this.disposed && seq === this.seq) {
+        this.fetching.delete(w)
+        // grow() skipped this busy tail. Re-evaluate demand once for the
+        // newest extent, even if the user hasn't scrolled since.
+        if (count < this.windowRows && start + count < this.count) this.visible(this.lastRange[0], this.lastRange[1])
+        else this.pump()
+      }
     }
   }
 
   /** @param {number} firstW @param {number} lastW */
   evict(firstW, lastW) {
     const keep = Math.max(2, Math.ceil(KEEP_ROWS / this.windowRows))
-    let evicted = false
-    for (const w of this.loaded) {
+    for (const w of this.loaded.keys()) {
       if (w >= firstW - keep && w <= lastW + keep) continue
       const start = w * this.windowRows
       const end = Math.min(start + this.windowRows, this.rows.length)
       for (let i = start; i < end; i++) this.rows[i] = undefined
       this.loaded.delete(w)
-      evicted = true
     }
-    if (evicted) this.onchange()
   }
 
   /** "Retry" in the grid's loading pill. */
   retry() {
-    this.failed = false
-    this.onstatus({ slow: false, failed: false })
+    this.failures.clear()
+    this.publishFailure(false)
     this.visible(this.lastRange[0], this.lastRange[1])
   }
 
@@ -188,6 +224,9 @@ export class StoredResultView {
   reorder() {
     this.seq++
     this.loaded.clear()
+    this.failures.clear()
+    this.failedPrefetch.clear()
+    this.publishFailure(false)
     this.fetching.clear()
     this.queue = []
     this.rows = new Array(this.count)
@@ -215,6 +254,8 @@ export class StoredResultView {
     this.seq++
     this.rows = []
     this.loaded.clear()
+    this.failures.clear()
+    this.failedPrefetch.clear()
     this.queue = []
     resultDrop(this.id)
   }

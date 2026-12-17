@@ -13,7 +13,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderGrid(scratchAvailable = true) {
+function renderGrid(scratchAvailable = true, props = {}) {
   const frames = new Map()
   let id = 0
   vi.stubGlobal('requestAnimationFrame', cb => { frames.set(++id, cb); return id })
@@ -42,7 +42,7 @@ function renderGrid(scratchAvailable = true) {
   grid = mount(DataTable, {
     target: document.body,
     props: {
-      columns, rows,
+      columns, rows, ...props,
       get dataVersion() { return versions.get('data') },
       get paintVersion() { return versions.get('paint') },
     },
@@ -107,4 +107,52 @@ it('skips an offscreen notification and repaints on a visible change during scro
   versions.set('paint', 2)
   expect(scroll(24)).toBeGreaterThanOrEqual(full / 2)
   expect(copy).not.toHaveBeenCalled()
+})
+
+it('reuses loaded rows alongside static placeholders until the missing rows arrive', () => {
+  const rows = Array.from({ length: 1000 }, (_, i) => i === 7 ? undefined : [i, 'item ' + i])
+  const { scroll, copy, versions, text } = renderGrid(true, { windowed: true, rows })
+  const full = scroll(12)
+  const strip = scroll(24)
+  expect(copy).toHaveBeenCalledTimes(2)
+  expect(strip).toBeLessThan(full / 2)
+  rows[7] = [7, 'arrived']
+  versions.set('paint', 1)
+  scroll(36)
+  expect(copy).not.toHaveBeenCalled()
+  expect(text.mock.calls.some(([value]) => value === 'arrived')).toBe(true)
+})
+
+it('only animates a visible loading cell and releases the scroll loop when it leaves', async () => {
+  const rows = Array.from({ length: 1000 }, (_, i) => [i, 'item ' + i])
+  rows[0][1] = { __strokeOversize: true, bytes: 100000, dataType: 'text' }
+  const gate = Promise.withResolvers()
+  const load = vi.fn(() => gate.promise)
+  const { el, frame, text, scroll, copy } = renderGrid(true, { rows, onfetchcellvalue: load, onloadcellvalue: load })
+  const edge = parseFloat(el.querySelector('[aria-label="Resize column name"]').style.left)
+  el.querySelector('canvas').dispatchEvent(new MouseEvent('click', {
+    bubbles: true, clientX: edge - 40, clientY: 42,
+  }))
+  expect(load).toHaveBeenCalledWith({ rowIdx: 0, colIdx: 1 })
+  frame()
+  text.mockClear()
+  frame()
+  expect(text.mock.calls.length).toBeGreaterThan(0)
+  expect(text.mock.calls.length).toBeLessThan(10)
+  scroll(300)
+  scroll(312)
+  expect(copy).toHaveBeenCalledTimes(2)
+  text.mockClear()
+  frame()
+  expect(text).not.toHaveBeenCalled()
+  // Let the scroll loop expire and its final full paint run. No further
+  // frames should redraw the hidden spinner while the read is unresolved.
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 300)
+  frame()
+  frame()
+  text.mockClear()
+  frame()
+  expect(text).not.toHaveBeenCalled()
+  gate.resolve()
+  await gate.promise
 })

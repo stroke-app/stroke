@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { colAtX, colDrawnX, computeColumnGeometry, firstColumnIndex, resizeColAtX } from './canvas-table.js'
+import { colAtX, colDrawnX, computeColumnGeometry, firstColumnIndex, skeletonColumns, resizeColAtX } from './canvas-table.js'
 
 it('matches paint order and resize priority across pinned, narrow and scrolled columns', () => {
   const geom = computeColumnGeometry({
@@ -37,4 +37,25 @@ it('locates a deep viewport without scanning the hidden columns', () => {
   expect(reads).toBeLessThanOrEqual(14)
   expect(firstColumnIndex(cols, 990000, true)).toBe(9899)
   expect(firstColumnIndex(cols, 1000000)).toBe(cols.length)
+})
+
+it('limits loading bars to visible slots and preserves pinned positions on a deep pan', () => {
+  const geom = computeColumnGeometry({
+    columns: Array.from({ length: 10000 }, (_, i) => ({ name: String(i), dataType: 'int' })),
+    widthOf: () => 100,
+    isPinned: name => name === '0' || name === '9902',
+    gutterWidth: 48,
+  })
+  const left = 990000
+  const first = firstColumnIndex(geom.cols, left)
+  let reads = 0
+  geom.cols = new Proxy(geom.cols, { get(target, key) {
+    if (key !== 'length') reads++
+    return target[key]
+  } })
+  const slots = skeletonColumns(geom, first, left, 400)
+  expect(reads).toBeLessThanOrEqual(6)
+  expect(slots.map(({ index, x }) => [index, x])).toEqual([
+    [9900, 48], [9901, 148], [9903, 348], [0, 0], [9902, 248],
+  ])
 })
