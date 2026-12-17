@@ -101,6 +101,9 @@ mod oid {
     pub const INT2VECTOR: u32 = 22;
     pub const INT4: u32 = 23;
     pub const REGPROC: u32 = 24;
+    // The other reg* aliases of oid. Their names need a catalog lookup, so
+    // over the binary protocol they show as the oid number.
+    pub const REG_OTHERS: [u32; 10] = [2202, 2203, 2204, 2205, 2206, 3734, 3769, 4089, 4096, 4191];
     pub const TEXT: u32 = 25;
     pub const OID: u32 = 26;
     pub const TID: u32 = 27;
@@ -366,7 +369,8 @@ fn offset_text(east_secs: i32) -> String {
 /// Months and days are kept apart; they're not fixed lengths of time.
 pub(crate) fn interval_text(months: i32, days: i32, micros: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
-    let plural = |n: i64| if n.abs() == 1 { "" } else { "s" };
+    // Postgres drops the "s" for exactly 1 only: `1 day`, but `-1 days`.
+    let plural = |n: i64| if n == 1 { "" } else { "s" };
     let (years, mons) = (months / 12, months % 12);
     if years != 0 {
         parts.push(format!("{years} year{}", plural(years.into())));
@@ -954,6 +958,7 @@ pub(crate) fn text_of(ty: Ty, b: &[u8], depth: usize) -> Option<String> {
             INT4 => i32::from_be_bytes(exact(b)?).to_string(),
             INT8 => i64::from_be_bytes(exact(b)?).to_string(),
             OID | XID | CID | REGPROC => u32::from_be_bytes(exact(b)?).to_string(),
+            _ if REG_OTHERS.contains(&o) => u32::from_be_bytes(exact(b)?).to_string(),
             XID8 => u64::from_be_bytes(exact(b)?).to_string(),
             FLOAT4 => f32_text(f32::from_be_bytes(exact(b)?)),
             FLOAT8 => f64_text(f64::from_be_bytes(exact(b)?)),

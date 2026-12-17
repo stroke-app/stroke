@@ -19,7 +19,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
 use super::connection::{require_conn, ActiveConnection};
-use super::query::{bind_typed_value, is_bytea_type, pg_insert_meta, validate_typed_value};
+use super::query::{bind_cell_value, is_bytea_type, pg_insert_meta, validate_typed_value};
 use super::schema::validate_ident;
 
 /// Cooperative cancel flag for the in-flight import, set by `import_cancel`.
@@ -360,7 +360,7 @@ async fn import_postgres(
         for row in batch {
             for (value, col) in row.iter().zip(columns) {
                 let m = &meta[col];
-                q = bind_typed_value(q, &m.data_type, value)?;
+                q = bind_cell_value(q, &m.data_type, value)?;
             }
         }
 
@@ -398,7 +398,7 @@ async fn import_postgres(
                     for (value, col) in row.iter().zip(columns) {
                         let m = &meta[col];
                         match validate_typed_value(&m.data_type, value)
-                            .and_then(|_| bind_typed_value(rq, &m.data_type, value))
+                            .and_then(|_| bind_cell_value(rq, &m.data_type, value))
                         {
                             Ok(next) => rq = next,
                             Err(e) => { bind_err = Some(e); rq = sqlx::query(&one); break; }

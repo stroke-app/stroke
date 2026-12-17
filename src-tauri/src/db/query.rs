@@ -630,8 +630,8 @@ fn pg_cast_type_ref(udt_schema: &str, udt_name: &str) -> Result<String, String> 
     Ok(format!(r#""{udt_schema}"."{udt_name}""#))
 }
 
-/// Returns the PostgreSQL cast keyword for datetime/date/time types so that
-/// string bindings are explicitly cast rather than rejected as `text`.
+/// Returns the PostgreSQL cast keyword for datetime/date/time (and number)
+/// types so that string bindings are explicitly cast rather than rejected as `text`.
 fn pg_datetime_cast(data_type: &str) -> Option<&'static str> {
     match normalize_pg_type(data_type).as_str() {
         "timestamp with time zone" | "timestamptz" => Some("timestamptz"),
@@ -639,6 +639,19 @@ fn pg_datetime_cast(data_type: &str) -> Option<&'static str> {
         "time with time zone" | "timetz" => Some("timetz"),
         "time without time zone" | "time" => Some("time"),
         "date" => Some("date"),
+        _ => pg_number_cast(data_type),
+    }
+}
+
+/// The cast for float and numeric columns, so a value the grid sends as text
+/// (`NaN`, `Infinity`, a numeric too long for f64) is parsed by Postgres
+/// instead of rejected as `text`. Numbers bound as f64/i64 cast exactly as
+/// the implicit assignment would.
+fn pg_number_cast(data_type: &str) -> Option<&'static str> {
+    match normalize_pg_type(data_type).as_str() {
+        "real" | "float4" => Some("real"),
+        "double precision" | "float8" => Some("double precision"),
+        "numeric" | "decimal" => Some("numeric"),
         _ => None,
     }
 }
@@ -2928,7 +2941,7 @@ pub async fn update_table_cell(
     );
 
     let mut q = sqlx::query(&sql);
-    q = bind_typed_value(q, &col_meta.data_type, &value)?;
+    q = bind_cell_value(q, &col_meta.data_type, &value)?;
     for pk_col in &pk_columns {
         let pk_val = primary_key
             .get(pk_col)
@@ -3145,7 +3158,7 @@ pub async fn insert_table_row(
         let value = values
             .get(col_name)
             .ok_or_else(|| format!("Missing value for column: {col_name}"))?;
-        q = bind_typed_value(q, &meta.data_type, value)?;
+        q = bind_cell_value(q, &meta.data_type, value)?;
     }
 
     let inserted = q
@@ -3496,7 +3509,7 @@ pub(crate) async fn pg_apply_table_changes(
         );
         let mut q = sqlx::query(&sql);
         for col in &cols {
-            q = bind_typed_value(q, &column_meta(col)?.data_type, &row.values[*col])?;
+            q = bind_cell_value(q, &column_meta(col)?.data_type, &row.values[*col])?;
         }
         for c in &pk_columns {
             q = bind_typed_value(q, &column_meta(c)?.data_type, &row.primary_key[c])?;
@@ -3561,7 +3574,7 @@ pub(crate) async fn pg_apply_table_changes(
         );
         let mut q = sqlx::query(&sql);
         for col in &cols {
-            q = bind_typed_value(q, &column_meta(col)?.data_type, &values[*col])?;
+            q = bind_cell_value(q, &column_meta(col)?.data_type, &values[*col])?;
         }
         let row = q.fetch_one(&mut *tx).await.map_err(|e| format!("Insert failed: {e}"))?;
         let mut out = Vec::with_capacity(column_order.len());
@@ -3578,6 +3591,23 @@ pub(crate) async fn pg_apply_table_changes(
 
     tx.commit().await.map_err(|e| format!("Could not commit: {e}"))?;
     Ok(ApplyChangesResult { updated, deleted, inserted })
+}
+
+/// Bind a value for a placeholder from `set_assignment_sql` or
+/// `insert_value_sql`. Float and numeric columns get `$n::type` there and
+/// always take text: sqlx caches a prepared statement by its SQL alone, so a
+/// cell edited once with `NaN` (text) and then with `0.1` (f64) would reuse
+/// the text statement and send the f64's bytes as text. A JSON number's text
+/// is its shortest exact spelling, so nothing is lost.
+pub(crate) fn bind_cell_value<'a>(
+    q: sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    data_type: &str,
+    value: &Value,
+) -> Result<sqlx::query::Query<'a, sqlx::Postgres, sqlx::postgres::PgArguments>, String> {
+    match value {
+        Value::Number(n) if pg_number_cast(data_type).is_some() => Ok(q.bind(n.to_string())),
+        _ => bind_typed_value(q, data_type, value),
+    }
 }
 
 pub(crate) fn bind_typed_value<'a>(
@@ -6870,5 +6900,117 @@ mod on_conn_tunnel_tests {
         assert_eq!(r.rows[0][0], serde_json::json!(7));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(logins(), before + 1, "the query went through one SSH login");
+    }
+}
+
+#[cfg(test)]
+mod pg_live_cell_tests {
+    use serde_json::{json, Value};
+    use sqlx::Row;
+
+    /// Against Postgres (STROKE_TEST_PG_URL): every value read over the binary
+    /// protocol shows as Postgres's own text for it (#458, #464, #465, #466).
+    #[tokio::test]
+    #[ignore]
+    async fn live_postgres_cells_match_their_text() {
+        let Ok(base) = std::env::var("STROKE_TEST_PG_URL") else { return };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE EXTENSION IF NOT EXISTS hstore; CREATE EXTENSION IF NOT EXISTS ltree;
+             DROP TABLE IF EXISTS stroke_cells; DROP TYPE IF EXISTS stroke_addr; DROP TYPE IF EXISTS stroke_name; DROP TYPE IF EXISTS stroke_mood;
+             CREATE TYPE stroke_name AS (first_name varchar, last_name varchar);
+             CREATE TYPE stroke_addr AS (who stroke_name, city text, n int);
+             CREATE TYPE stroke_mood AS ENUM ('sad', 'happy');
+             SET lc_monetary = 'C'; SET TIME ZONE 'Asia/Kolkata';",
+        ).execute(&pool).await.unwrap();
+        let exprs = [
+            "ROW('Prabesh','Dangi')::stroke_name",
+            "ROW(ROW('A, B','x\"y')::stroke_name, NULL, 3)::stroke_addr",
+            "ARRAY[ROW('A','B')::stroke_name]",
+            "'10.0.0.1/8'::inet", "'10.0.0.0/8'::cidr", "'::1'::inet", "'08:00:2b:01:02:03'::macaddr", "'08:00:2b:01:02:03:04:05'::macaddr8",
+            "'[1,10)'::int4range", "'[2026-01-01,2026-02-01)'::daterange", "'{[1,3),[5,8)}'::int4multirange", "'empty'::int4range",
+            "'(,5]'::int8range", "'[1.5,2.5]'::numrange",
+            "'[2026-01-01 00:00,)'::tsrange",
+            "'fat cat'::tsvector", "to_tsvector('english', 'the fat cats sat')", "'fat & !cat | (rat <-> mat)'::tsquery",
+            "'<(0,0),5>'::circle", "'a=>1, b=>NULL'::hstore", "'a.b.c'::ltree", "'$.\"a\"[*] ? (@ > 1)'::jsonpath",
+            "'(0,1)'::tid", "'10:20:10,14'::pg_snapshot", "'1 2'::int2vector", "'1 2'::oidvector",
+            "'12:30:00+05:30'::timetz", "'12.50'::money", "'-1234567.89'::money",
+            "'(1,2)'::point", "'(1,1),(0,0)'::box", "'{1,2,3}'::line", "'[(0,0),(1,1)]'::lseg", "'((0,0),(1,1),(2,0))'::path",
+            "'[(0,0),(1,1)]'::path", "'((0,0),(1,1),(1,0))'::polygon",
+            "'0044-03-15 BC'::date", "'0044-03-15 12:00 BC'::timestamp",
+            "'infinity'::date", "'-infinity'::timestamp", "'infinity'::timestamptz", "'294276-12-31'::date",
+            "'NaN'::float8", "'-Infinity'::float4", "'Infinity'::float8", "'NaN'::numeric", "'Infinity'::numeric", "'-Infinity'::numeric",
+            "0.1::float4", "1.0000001::float4", "123.456::numeric(10,4)", "-0.0001::numeric", "1e30::numeric",
+            "9007199254740993::int8", "'-9223372036854775808'::int8", "4294967295::oid",
+            "'1 year 2 mons 3 days 04:05:06.789'::interval", "'-1 day -00:00:01'::interval",
+            "'2026-06-01 12:00:00.123456'::timestamp", "'12:34:56.789'::time",
+            "'happy'::stroke_mood", "B'10101'::bit(5)", "B'101'::varbit", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid",
+            "'<a>x</a>'::xml", "'{\"a\": [1, 2]}'::jsonb", "ARRAY[1,NULL,3]", "ARRAY[['a','b'],['c','d']]", "'{}'::int[]",
+            "ARRAY['10.0.0.1'::inet]", "ARRAY['[1,2)'::int4range]",
+            "'5'::xid8", "'0/16B3748'::pg_lsn", "'-1 year -1 mon -1 day'::interval",
+        ];
+        // Where the grid deliberately differs from psql: timestamptz in UTC
+        // with chrono's spelling, bytea as text or a byte count, and reg*
+        // types as their oid (a name needs a catalog lookup).
+        let cell_style = [
+            ("'0044-03-15 12:00+00 BC'::timestamptz", "0044-03-15 12:00:00 UTC BC"),
+            ("'2026-06-01 12:00:00.123456+00'::timestamptz", "2026-06-01 12:00:00.123456 UTC"),
+            ("'2026-06-01 12:00:00.5'::timestamp", "2026-06-01 12:00:00.500"),
+            ("'[2026-01-01 00:00,2026-02-01 00:00)'::tstzrange", "[\"2025-12-31 18:30:00+00\",\"2026-01-31 18:30:00+00\")"),
+            ("'abc'::bytea", "abc"), ("'\\x00ff'::bytea", "[2 bytes]"),
+            ("'pg_class'::regclass", "1259"), ("'int4'::regtype", "23"),
+        ];
+        let mut bad = Vec::new();
+        for (e, want) in cell_style {
+            let row = sqlx::query(&format!("SELECT {e}")).fetch_one(&pool).await.unwrap();
+            let got = super::cell_to_json(&row, 0);
+            if got != json!(want) { bad.push(format!("{e}: got {got}, want {}", json!(want))); }
+        }
+        for e in exprs {
+            // format('%s') is the type's output function, as psql shows it
+            // (::text on inet adds the mask).
+            let q = format!("SELECT {e} AS v, format('%s', {e}) AS t");
+            let row = match sqlx::query(&q).fetch_one(&pool).await {
+                Ok(r) => r,
+                Err(err) => { bad.push(format!("{e}: query failed: {err}")); continue }
+            };
+            let got = super::cell_to_json(&row, 0);
+            let text: String = row.get(1);
+            let ok = match &got {
+                Value::String(s) => *s == text,
+                Value::Number(n) => n.to_string() == text || n.as_f64().zip(text.parse::<f64>().ok()).is_some_and(|(a, b)| a == b),
+                Value::Bool(b) => text == if *b { "true" } else { "false" },
+                Value::Null => false,
+                // Arrays and JSON come back as JSON; check them by eye below.
+                _ => { eprintln!("{e:60} -> {got}   (text {text})"); true }
+            };
+            if !ok { bad.push(format!("{e}: got {got}, Postgres says {}", json!(text))); }
+        }
+        assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+        sqlx::raw_sql("DROP TYPE stroke_addr; DROP TYPE stroke_name; DROP TYPE stroke_mood;").execute(&pool).await.unwrap();
+    }
+
+    /// A NaN or infinite cell shows as its name; editing it writes that name
+    /// back, not an error or NULL (#466).
+    #[tokio::test]
+    #[ignore]
+    async fn live_postgres_non_finite_edits_round_trip() {
+        let Ok(base) = std::env::var("STROKE_TEST_PG_URL") else { return };
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS stroke_nan; CREATE TABLE stroke_nan (id int PRIMARY KEY, f float8, r real, n numeric);
+                       INSERT INTO stroke_nan VALUES (1, 0, 0, 0);").execute(&pool).await.unwrap();
+        // The column types as update_table_cell reads them (pg_type.typname).
+        for (col, ty, v) in [("f", "float8", json!("NaN")), ("r", "float4", json!("-Infinity")), ("n", "numeric", json!("Infinity")),
+                             ("n", "numeric", json!("12345678901234567890.123456789")), ("f", "float8", json!(0.1))] {
+            let value = v;
+            super::validate_typed_value(ty, &value).unwrap();
+            let meta = super::PgColumnMeta { data_type: ty.into(), udt_schema: None, udt_name: None };
+            let sql = format!("UPDATE stroke_nan SET {} WHERE id = $2", meta.set_assignment_sql(col).unwrap());
+            let q = super::bind_cell_value(sqlx::query(&sql), ty, &value).unwrap();
+            q.bind(1i32).execute(&pool).await.unwrap_or_else(|e| panic!("{col} = {value}: {e}"));
+            let row = sqlx::query(&format!("SELECT \"{col}\" FROM stroke_nan")).fetch_one(&pool).await.unwrap();
+            assert_eq!(super::cell_to_json(&row, 0), value, "{col}");
+        }
+        sqlx::raw_sql("DROP TABLE stroke_nan").execute(&pool).await.unwrap();
     }
 }
