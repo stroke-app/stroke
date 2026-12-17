@@ -207,6 +207,16 @@ pub struct ExportOptions {
     /// that clash with theirs fail loudly instead of being skipped.
     #[serde(default = "default_true")]
     pub drop_existing: bool,
+    /// MySQL: `CREATE DATABASE IF NOT EXISTS` before each `USE`. Unset means
+    /// on for a whole-server backup and off for one database, whose file can
+    /// then be pointed at another database by editing its `USE` line.
+    #[serde(default)]
+    pub create_database: Option<bool>,
+    /// MySQL: keep `DEFINER=` on views, routines and triggers. Off (the
+    /// default) lets any user with rights on the database restore them, as
+    /// managed servers require; the restoring user becomes the definer.
+    #[serde(default)]
+    pub keep_definers: bool,
 }
 
 impl Default for ExportOptions {
@@ -220,6 +230,8 @@ impl Default for ExportOptions {
             include_triggers: true,
             include_views: true,
             drop_existing: true,
+            create_database: None,
+            keep_definers: false,
         }
     }
 }
@@ -2387,7 +2399,7 @@ async fn export_mysql(
         vec![s.to_string()]
     } else {
         sqlx::query_scalar::<_, String>(
-            "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA \
+            "SELECT CAST(SCHEMA_NAME AS CHAR) FROM information_schema.SCHEMATA \
              WHERE SCHEMA_NAME NOT IN ('information_schema','performance_schema','mysql','sys') \
              ORDER BY SCHEMA_NAME"
         )
@@ -2430,8 +2442,22 @@ async fn export_mysql(
     })).collect());
 
     let mut stats = Stats::default();
+    let create_db = opts.create_database.unwrap_or(schema_filter.is_none());
     for (schema, tables) in &by_schema {
         if is_cancelled() { break; }
+        if create_db {
+            // With its charset and collation, so a fresh server gets the same database.
+            let cs = sqlx::query_as::<_, (String, String)>(
+                "SELECT CAST(DEFAULT_CHARACTER_SET_NAME AS CHAR), CAST(DEFAULT_COLLATION_NAME AS CHAR) \
+                 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?"
+            ).bind(schema).fetch_optional(pool).await.ok().flatten();
+            match cs {
+                Some((charset, collation)) => out.push_str(&format!(
+                    "CREATE DATABASE IF NOT EXISTS {} DEFAULT CHARACTER SET {charset} COLLATE {collation};\n", qb(schema)
+                )),
+                None => out.push_str(&format!("CREATE DATABASE IF NOT EXISTS {};\n", qb(schema))),
+            }
+        }
         out.push_str(&format!("USE {};\n\n", qb(schema)));
         stats.tables += tables.len();
 
@@ -2463,17 +2489,33 @@ async fn export_mysql(
         // ── Views ──
         if opts.include_views {
             let view_names: Vec<String> = sqlx::query_scalar::<_, String>(
-                "SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
+                "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
             )
             .bind(schema).fetch_all(pool).await.unwrap_or_default();
             if !view_names.is_empty() {
-                out.push_str("-- Views\n");
+                let mut creates: Vec<(i64, String, Vec<i64>)> = Vec::new();
                 for view in &view_names {
                     if let Ok(row) = sqlx::query(&format!("SHOW CREATE VIEW {}.{}", qb(schema), qb(view))).fetch_one(&mut ddl_conn).await {
-                        let create = super::mysql::my_text(&row, 1).unwrap_or_default();
-                        out.push_str(&create.replacen("CREATE ", "CREATE OR REPLACE ", 1));
-                        out.push_str(";\n");
+                        creates.push((creates.len() as i64, super::mysql::my_text(&row, 1).unwrap_or_default(), Vec::new()));
                     }
+                }
+                // A view reading another must come after it. SHOW CREATE VIEW
+                // names every relation as `name` (or `db`.`name`), so a view
+                // whose text holds another's quoted name depends on it; an
+                // extra edge from a lookalike only costs ordering freedom.
+                let quoted: Vec<String> = view_names.iter().map(|v| qb(v)).collect();
+                for i in 0..creates.len() {
+                    let deps = (0..creates.len())
+                        .filter(|&j| j != i && creates[i].1.contains(&quoted[j]))
+                        .map(|j| j as i64).collect();
+                    creates[i].2 = deps;
+                }
+                let ordered = super::pg_ddl::order_by_deps(creates, |c| c.0, |c| &c.2);
+                out.push_str("-- Views\n");
+                for (_, create, _) in &ordered {
+                    let create = if opts.keep_definers { create.clone() } else { strip_definer(create) };
+                    out.push_str(&create.replacen("CREATE ", "CREATE OR REPLACE ", 1));
+                    out.push_str(";\n");
                 }
                 out.push('\n');
             }
@@ -2482,7 +2524,7 @@ async fn export_mysql(
         // ── Functions & Procedures ──
         if opts.include_functions {
             let routines: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
-                "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES \
+                "SELECT CAST(ROUTINE_NAME AS CHAR), CAST(ROUTINE_TYPE AS CHAR) FROM information_schema.ROUTINES \
                  WHERE ROUTINE_SCHEMA = ? \
                  ORDER BY ROUTINE_TYPE, ROUTINE_NAME"
             )
@@ -2493,7 +2535,7 @@ async fn export_mysql(
                     let keyword = if rtype == "FUNCTION" { "FUNCTION" } else { "PROCEDURE" };
                     if let Ok(row) = sqlx::query(&format!("SHOW CREATE {keyword} {}.{}", qb(schema), qb(name))).fetch_one(&mut ddl_conn).await {
                         let create = super::mysql::my_text(&row, 2).unwrap_or_default();
-                        out.push_str(&create);
+                        out.push_str(&if opts.keep_definers { create } else { strip_definer(&create) });
                         out.push_str("//\n\n");
                     }
                 }
@@ -2504,7 +2546,7 @@ async fn export_mysql(
         // ── Triggers ──
         if opts.include_triggers {
             let triggers: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
-                "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS \
+                "SELECT CAST(TRIGGER_NAME AS CHAR), CAST(EVENT_OBJECT_TABLE AS CHAR) FROM information_schema.TRIGGERS \
                  WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME"
             )
             .bind(schema).fetch_all(pool).await.unwrap_or_default();
@@ -2516,7 +2558,7 @@ async fn export_mysql(
                 for (trig, _) in &triggers {
                     if let Ok(row) = sqlx::query(&format!("SHOW CREATE TRIGGER {}.{}", qb(schema), qb(trig))).fetch_one(&mut ddl_conn).await {
                         let create = super::mysql::my_text(&row, 2).unwrap_or_default();
-                        out.push_str(&create);
+                        out.push_str(&if opts.keep_definers { create } else { strip_definer(&create) });
                         out.push_str("//\n\n");
                     }
                 }
@@ -2528,6 +2570,28 @@ async fn export_mysql(
     out.push_str("\nSET FOREIGN_KEY_CHECKS=1;\nSET UNIQUE_CHECKS=1;\nCOMMIT;\n");
     out.check()?;
     Ok(stats)
+}
+
+/// `CREATE … DEFINER=`root`@`%` … VIEW|FUNCTION|PROCEDURE|TRIGGER` without
+/// the DEFINER clause, so the restoring user becomes the definer (setting
+/// another needs SUPER or SET_USER_ID, which managed servers don't grant).
+/// `SQL SECURITY DEFINER` is kept.
+fn strip_definer(create: &str) -> String {
+    // Only in the statement head, before the body could mention it.
+    let head_end = create.find(['(', '\n']).unwrap_or(create.len()).min(512);
+    let Some(at) = create[..head_end].to_ascii_uppercase().find("DEFINER=") else { return create.to_string() };
+    let b = create.as_bytes();
+    let mut i = at + "DEFINER=".len();
+    while i < b.len() && !b[i].is_ascii_whitespace() {
+        if b[i] == b'`' || b[i] == b'\'' || b[i] == b'"' {
+            let q = b[i];
+            i += 1;
+            while i < b.len() && b[i] != q { i += 1; }
+        }
+        i += 1;
+    }
+    while i < b.len() && b[i] == b' ' { i += 1; }
+    format!("{}{}", &create[..at], &create[i.min(b.len())..])
 }
 
 /// How a MySQL column's text-protocol value becomes a literal.
@@ -4052,6 +4116,20 @@ mod tests {
     }
 
     #[test]
+    fn strips_mysql_definers_but_not_sql_security() {
+        assert_eq!(
+            strip_definer("CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v_a` AS select 1"),
+            "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_a` AS select 1"
+        );
+        assert_eq!(
+            strip_definer("CREATE DEFINER=`app user`@`10.0.%` TRIGGER `t` BEFORE INSERT ON `x` FOR EACH ROW SET NEW.a = 'DEFINER=1'"),
+            "CREATE TRIGGER `t` BEFORE INSERT ON `x` FOR EACH ROW SET NEW.a = 'DEFINER=1'"
+        );
+        assert_eq!(strip_definer("CREATE DEFINER=root@localhost FUNCTION `f`() RETURNS int RETURN 1"), "CREATE FUNCTION `f`() RETURNS int RETURN 1");
+        assert_eq!(strip_definer("CREATE VIEW `v` AS select 1"), "CREATE VIEW `v` AS select 1");
+    }
+
+    #[test]
     fn batches_rows_into_multi_row_inserts() {
         let mut chunk = Chunk::new();
         let mut b = InsertBatcher::new("INSERT INTO t (a) VALUES".into(), "", 40);
@@ -4906,7 +4984,7 @@ mod tests {
         };
         let src = zoned("stroke_bk_tz_src", "+05:30").await;
         sqlx::raw_sql("CREATE TABLE t (id int PRIMARY KEY, at TIMESTAMP NULL DEFAULT '2026-01-01 00:00:00', d DATETIME);
-                       SET time_zone = '+00:00'; INSERT INTO t (id, at, d) VALUES (1, '2026-06-01 12:00:00', '2026-06-01 12:00:00');")
+                       INSERT INTO t (id, at, d) VALUES (1, '2026-06-01 17:30:00', '2026-06-01 12:00:00');")
             .execute(&src).await.unwrap();
         let rep = Reporter::silent();
         let mut out = Out::memory();
@@ -4927,6 +5005,65 @@ mod tests {
         for db in ["stroke_bk_tz_src", "stroke_bk_tz_dst"] {
             sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
         }
+    }
+
+    /// A backup with CREATE DATABASE restores onto a server without that
+    /// database; views on views come back in order, and views, a function
+    /// and a trigger restore as a user without SUPER (definers stripped).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_restores_onto_a_fresh_server_as_a_plain_user() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_fresh").execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE stroke_bk_fresh CHARACTER SET latin1 COLLATE latin1_swedish_ci").execute(&admin).await.unwrap();
+        let src = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_fresh")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE t (id int PRIMARY KEY, n int);
+             INSERT INTO t VALUES (1, 5), (2, 7);
+             CREATE VIEW v_b AS SELECT * FROM t WHERE n > 1;
+             CREATE VIEW v_a AS SELECT count(*) AS c FROM v_b;
+             CREATE TABLE log (id int);
+             CREATE FUNCTION twice(x int) RETURNS int DETERMINISTIC RETURN x * 2;
+             CREATE TRIGGER t_log AFTER INSERT ON t FOR EACH ROW INSERT INTO log VALUES (NEW.id);",
+        ).execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        let opts = ExportOptions { create_database: Some(true), ..ExportOptions::default() };
+        export_mysql(&rep, &src, Some("stroke_bk_fresh"), None, &opts, &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(dump.contains("CREATE DATABASE IF NOT EXISTS `stroke_bk_fresh` DEFAULT CHARACTER SET latin1 COLLATE latin1_swedish_ci;"), "{dump}");
+        assert!(!dump.contains("DEFINER=`"), "{dump}");
+        assert!(dump.find("VIEW `v_b`").zip(dump.find("VIEW `v_a`")).is_some_and(|(b, a)| b < a), "{dump}");
+        src.close().await;
+        sqlx::query("DROP DATABASE stroke_bk_fresh").execute(&admin).await.unwrap();
+
+        // A plain user: every right on that database, no SUPER / SET_USER_ID.
+        sqlx::raw_sql(
+            "DROP USER IF EXISTS 'stroke_bk_app'@'%'; DROP USER IF EXISTS 'stroke_bk_app'@'localhost';
+             CREATE USER 'stroke_bk_app'@'%' IDENTIFIED BY 'app'; CREATE USER 'stroke_bk_app'@'localhost' IDENTIFIED BY 'app';
+             GRANT ALL ON stroke_bk_fresh.* TO 'stroke_bk_app'@'%'; GRANT ALL ON stroke_bk_fresh.* TO 'stroke_bk_app'@'localhost';",
+        ).execute(&admin).await.unwrap();
+        // With binary logging on, only SUPER may create routines and triggers
+        // unless the server trusts function creators; that is server policy,
+        // not something a dump can change (mysqldump output fails the same way).
+        let trust: i64 = sqlx::query_scalar("SELECT @@global.log_bin_trust_function_creators").fetch_one(&admin).await.unwrap();
+        sqlx::query("SET GLOBAL log_bin_trust_function_creators = 1").execute(&admin).await.unwrap();
+        let host = base.split_once('@').map(|(_, h)| h.to_string()).unwrap_or_default();
+        let app = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&format!("mysql://stroke_bk_app:app@{host}")).await.unwrap();
+        let res = import_mysql(&rep, &app, &dump).await.unwrap();
+        sqlx::query(&format!("SET GLOBAL log_bin_trust_function_creators = {trust}")).execute(&admin).await.unwrap();
+        assert!(res.errors.is_empty(), "restore errors: {:?}\n{dump}", res.errors);
+        let c: i64 = sqlx::query_scalar("SELECT c FROM stroke_bk_fresh.v_a").fetch_one(&app).await.unwrap();
+        assert_eq!(c, 2);
+        let two: i64 = sqlx::query_scalar("SELECT stroke_bk_fresh.twice(21)").fetch_one(&app).await.unwrap();
+        assert_eq!(two, 42);
+        sqlx::query("INSERT INTO stroke_bk_fresh.t VALUES (3, 1)").execute(&app).await.unwrap();
+        let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM stroke_bk_fresh.log").fetch_one(&app).await.unwrap();
+        assert_eq!(logged, 1);
+        app.close().await;
+        sqlx::raw_sql("DROP DATABASE IF EXISTS stroke_bk_fresh; DROP USER IF EXISTS 'stroke_bk_app'@'%'; DROP USER IF EXISTS 'stroke_bk_app'@'localhost';")
+            .execute(&admin).await.ok();
     }
 
     /// The app's MySQL pool runs with ANSI_QUOTES (connection.rs), which made

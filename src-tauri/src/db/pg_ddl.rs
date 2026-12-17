@@ -522,7 +522,7 @@ pub(crate) async fn load_views(conn: &mut PgConnection, schemas: &[String]) -> R
 
 /// Stable order with every item after the items it depends on. Dependencies
 /// outside the list are ignored; a cycle keeps the original order.
-fn order_by_deps<T>(items: Vec<T>, id: impl Fn(&T) -> i64, deps: impl Fn(&T) -> &[i64]) -> Vec<T> {
+pub(crate) fn order_by_deps<T>(items: Vec<T>, id: impl Fn(&T) -> i64, deps: impl Fn(&T) -> &[i64]) -> Vec<T> {
     let pos: HashMap<i64, usize> = items.iter().enumerate().map(|(i, t)| (id(t), i)).collect();
     let mut state = vec![0u8; items.len()]; // 0 new, 1 visiting, 2 done
     let mut order = Vec::with_capacity(items.len());

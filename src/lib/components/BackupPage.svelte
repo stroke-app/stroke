@@ -201,6 +201,11 @@
   let optIncludeTriggers = $state(true)
   let optIncludeViews = $state(true)
   let optDropExisting = $state(true)
+  // null follows the default: on for a whole-server backup, off for one
+  // database (so its file can be pointed elsewhere by editing the USE line).
+  let optCreateDatabase = $state(/** @type {boolean | null} */ (null))
+  const createDatabase = $derived(optCreateDatabase ?? !(supportsSchemaFilter && exportSchema))
+  let optKeepDefiners = $state(false)
 
   /** @type {{ id: string, label: string, get: () => boolean, set: (v: boolean) => void, show: boolean }[]} */
   const includeOptions = $derived([
@@ -212,6 +217,8 @@
     { id: 'sequences', label: 'Sequences', get: () => optIncludeSequences, set: (v) => (optIncludeSequences = v), show: isPostgres },
     { id: 'enums', label: 'Types (enums, composites, domains, ranges)', get: () => optIncludeEnums, set: (v) => (optIncludeEnums = v), show: isPostgres },
     { id: 'drop', label: 'Drop existing tables first', get: () => optDropExisting, set: (v) => (optDropExisting = v), show: dbType === 'mysql' || isSqliteFamily },
+    { id: 'createdb', label: 'Create the database if missing', get: () => createDatabase, set: (v) => (optCreateDatabase = v), show: dbType === 'mysql' },
+    { id: 'definers', label: 'Keep DEFINER accounts', get: () => optKeepDefiners, set: (v) => (optKeepDefiners = v), show: dbType === 'mysql' },
   ].filter((o) => o.show))
 
   // Table selection. Reset to "all selected" only when the table list itself
@@ -392,6 +399,8 @@
           includeTriggers: optIncludeTriggers,
           includeViews: optIncludeViews,
           dropExisting: optDropExisting,
+          createDatabase,
+          keepDefiners: optKeepDefiners,
         },
         path,
       )

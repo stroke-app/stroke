@@ -2219,7 +2219,7 @@ export async function mcpSetReadonly(readonly) {
 // ── Backup / Restore ──────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ includeSchema?: boolean, includeData?: boolean, includeSequences?: boolean, includeEnums?: boolean, includeFunctions?: boolean, includeTriggers?: boolean, includeViews?: boolean, dropExisting?: boolean }} BackupOptions
+ * @typedef {{ includeSchema?: boolean, includeData?: boolean, includeSequences?: boolean, includeEnums?: boolean, includeFunctions?: boolean, includeTriggers?: boolean, includeViews?: boolean, dropExisting?: boolean, createDatabase?: boolean, keepDefiners?: boolean }} BackupOptions
  * @typedef {{ sql: string, tableCount: number, rowCount: number, cancelled: boolean, path: string | null, bytes: number, failedTables: number, elapsedMs: number }} BackupExportResult
  * @typedef {{ statementsOk: number, statementsErr: number, statementsSkipped: number, cancelled: boolean, errors: string[], elapsedMs: number }} BackupImportResult
  * @typedef {{ size: number, engine: string | null, stroke: boolean, incomplete: boolean, encrypted?: boolean, encoding: string, preview: string, previewTruncated: boolean }} BackupFileInfo
