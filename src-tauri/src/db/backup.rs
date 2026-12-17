@@ -2000,7 +2000,9 @@ async fn pg_copy_table(
         // SET LOCAL keeps these off the pooled connection afterwards.
         //  - extra_float_digits 3: floats read back bit-identical (pre-PG12)
         //  - ISO dates / postgres intervals: the forms every server parses
-        let settings = "SET LOCAL extra_float_digits = 3; SET LOCAL datestyle = 'ISO, YMD'; SET LOCAL intervalstyle = 'postgres'";
+        //  - row_security off: a role that row level security filters gets
+        //    an error instead of a silently partial table (pg_dump does this)
+        let settings = "SET LOCAL extra_float_digits = 3; SET LOCAL datestyle = 'ISO, YMD'; SET LOCAL intervalstyle = 'postgres'; SET LOCAL row_security = off";
         let snapped = match snapshot {
             Some(s) => (&mut *conn).execute(format!(
                 "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET TRANSACTION SNAPSHOT '{s}'; {settings}"
@@ -2037,8 +2039,17 @@ async fn pg_copy_table(
         Err(e) => {
             // Mid-COPY or mid-transaction: don't hand this back to the pool.
             conn.close_on_drop();
-            Err(e)
+            Err(pg_explain_copy_error(e))
         }
+    }
+}
+
+/// The server's RLS refusal names the policy but not what to do about it.
+fn pg_explain_copy_error(e: String) -> String {
+    if e.contains("row-level security") {
+        format!("{e}. Row level security hides rows of this table from the backup's role, so it was not backed up. Back up as the table owner or a role with BYPASSRLS")
+    } else {
+        e
     }
 }
 
@@ -4141,6 +4152,56 @@ mod tests {
         for db in ["stroke_bk_src", "stroke_bk_dst"] {
             sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&admin).await.ok();
         }
+    }
+
+    /// A role that row level security filters used to get a silently partial
+    /// table. It now fails that table loudly; the owner still gets every row.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_rls_never_writes_a_partial_table() {
+        let Ok(base) = std::env::var("STROKE_TEST_PG_URL") else { return };
+        let admin = sqlx::PgPool::connect(&format!("{base}/postgres")).await.unwrap();
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rls WITH (FORCE)").execute(&admin).await.unwrap();
+        sqlx::query("CREATE DATABASE stroke_bk_rls").execute(&admin).await.unwrap();
+        sqlx::raw_sql(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stroke_bk_reader') THEN \
+             CREATE ROLE stroke_bk_reader LOGIN PASSWORD 'reader'; END IF; END $$;",
+        ).execute(&admin).await.unwrap();
+        let owner = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_rls")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE orders (id int PRIMARY KEY, email text);
+             INSERT INTO orders VALUES (1, 'a@x.io'), (2, 'b@x.io');
+             CREATE TABLE open_t (id int);
+             INSERT INTO open_t VALUES (1);
+             ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY own_rows ON orders USING (email = current_user);
+             GRANT USAGE ON SCHEMA public TO stroke_bk_reader;
+             GRANT SELECT ON ALL TABLES IN SCHEMA public TO stroke_bk_reader;",
+        ).execute(&owner).await.unwrap();
+
+        let reader_url = format!("{base}/stroke_bk_rls").replacen("://", "://stroke_bk_reader:reader@", 1);
+        let reader_url = match reader_url.split_once('@') {
+            // Drop any user already in the base URL.
+            Some((head, rest)) if rest.contains('@') => format!("{head}@{}", rest.rsplit_once('@').unwrap().1),
+            _ => reader_url,
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new().max_connections(4).connect(&reader_url).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        let stats = export_postgres(&rep, &reader, Some("public"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert_eq!(stats.failed, 1, "{dump}");
+        assert!(dump.contains("-- ERROR exporting public.orders") && dump.contains("BYPASSRLS"), "{dump}");
+        assert!(!dump.contains("COPY \"public\".\"orders\""), "a partial copy was written:\n{dump}");
+        assert_eq!(stats.rows, 1);
+
+        let mut out = Out::memory();
+        let stats = export_postgres(&rep, &owner, Some("public"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        assert_eq!((stats.failed, stats.rows), (0, 3));
+
+        reader.close().await;
+        owner.close().await;
+        sqlx::query("DROP DATABASE IF EXISTS stroke_bk_rls WITH (FORCE)").execute(&admin).await.ok();
     }
 
     #[tokio::test(flavor = "multi_thread")]
