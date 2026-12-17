@@ -47,6 +47,8 @@ pub(crate) struct PgCol {
     pub comment: Option<String>,
     /// The type without modifiers (`numeric`, not `numeric(10,2)`).
     pub base: String,
+    /// The column's type, or its element type for an array.
+    pub type_oid: i64,
 }
 
 impl PgCol {
@@ -88,6 +90,35 @@ impl PgTable {
 /// partitions, and a picked partition brings the tables above it, since it
 /// can't be created without them.
 pub(crate) async fn load_tables(conn: &mut PgConnection, schemas: &[String], filter: Option<&[String]>) -> Result<Vec<PgTable>, String> {
+    let mut all = query_tables(conn, schemas, None).await?;
+    if let Some(f) = filter {
+        let mut keep: HashSet<(String, String)> = all.iter().filter(|t| f.iter().any(|x| *x == t.name)).map(|t| t.key()).collect();
+        // Close over partition trees until nothing changes: ancestors of a
+        // kept partition, partitions of a kept partitioned table.
+        loop {
+            let before = keep.len();
+            for t in &all {
+                if t.partbound.is_none() { continue; }
+                let Some(parent) = t.parents.first() else { continue };
+                if keep.contains(&t.key()) { keep.insert(parent.clone()); }
+                if keep.contains(parent) { keep.insert(t.key()); }
+            }
+            if keep.len() == before { break; }
+        }
+        all.retain(|t| keep.contains(&t.key()));
+    }
+    fill_tables(conn, &mut all).await?;
+    Ok(parents_first(all))
+}
+
+/// One table (ordinary or partitioned) with its columns and primary key.
+pub(crate) async fn load_table(conn: &mut PgConnection, schema: &str, name: &str) -> Result<Option<PgTable>, String> {
+    let mut t = query_tables(conn, &[schema.to_string()], Some(name)).await?;
+    fill_tables(conn, &mut t).await?;
+    Ok(t.pop())
+}
+
+async fn query_tables(conn: &mut PgConnection, schemas: &[String], only: Option<&str>) -> Result<Vec<PgTable>, String> {
     let rows = sqlx::query(&format!(
         "SELECT c.oid::int8, n.nspname::text, c.relname::text, c.relkind::text, \
                 CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END, \
@@ -102,11 +133,12 @@ pub(crate) async fn load_tables(conn: &mut PgConnection, schemas: &[String], fil
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = ANY($1) AND c.relkind IN ('r', 'p') AND {NOT_EXT_CLASS} \
+           AND ($2::text IS NULL OR c.relname = $2) \
          ORDER BY 2, 3"
     ))
-    .bind(schemas).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
+    .bind(schemas).bind(only).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
 
-    let mut all: Vec<PgTable> = rows.iter().map(|r| {
+    Ok(rows.iter().map(|r| {
         let ps: Vec<String> = r.try_get(9).unwrap_or_default();
         let pn: Vec<String> = r.try_get(10).unwrap_or_default();
         PgTable {
@@ -124,25 +156,12 @@ pub(crate) async fn load_tables(conn: &mut PgConnection, schemas: &[String], fil
             parents: ps.into_iter().zip(pn).collect(),
             comment: r.try_get(11).ok().flatten(),
         }
-    }).collect();
+    }).collect())
+}
 
-    if let Some(f) = filter {
-        let mut keep: HashSet<(String, String)> = all.iter().filter(|t| f.iter().any(|x| *x == t.name)).map(|t| t.key()).collect();
-        // Close over partition trees until nothing changes: ancestors of a
-        // kept partition, partitions of a kept partitioned table.
-        loop {
-            let before = keep.len();
-            for t in &all {
-                if t.partbound.is_none() { continue; }
-                let Some(parent) = t.parents.first() else { continue };
-                if keep.contains(&t.key()) { keep.insert(parent.clone()); }
-                if keep.contains(parent) { keep.insert(t.key()); }
-            }
-            if keep.len() == before { break; }
-        }
-        all.retain(|t| keep.contains(&t.key()));
-    }
-    if all.is_empty() { return Ok(all); }
+/// Columns and primary keys for `all`, in two queries whatever its length.
+async fn fill_tables(conn: &mut PgConnection, all: &mut [PgTable]) -> Result<(), String> {
+    if all.is_empty() { return Ok(()); }
 
     let oids: Vec<i64> = all.iter().map(|t| t.oid).collect();
     let index: HashMap<i64, usize> = all.iter().enumerate().map(|(i, t)| (t.oid, i)).collect();
@@ -163,6 +182,7 @@ pub(crate) async fn load_tables(conn: &mut PgConnection, schemas: &[String], fil
             comment: r.try_get(9).ok().flatten(),
             base: r.try_get(10).unwrap_or_default(),
             identity_opts: r.try_get(11).ok().flatten(),
+            type_oid: r.try_get(12).unwrap_or_default(),
         });
     }
 
@@ -174,8 +194,7 @@ pub(crate) async fn load_tables(conn: &mut PgConnection, schemas: &[String], fil
         let rel: i64 = r.try_get(0).unwrap_or_default();
         if let Some(&i) = index.get(&rel) { all[i].pk = r.try_get(1).ok(); }
     }
-
-    Ok(parents_first(all))
+    Ok(())
 }
 
 const COLUMNS_SQL: &str = r#"
@@ -199,7 +218,8 @@ const COLUMNS_SQL: &str = r#"
                JOIN pg_catalog.pg_sequence s ON s.seqrelid = dep.objid
                WHERE dep.classid = 'pg_catalog.pg_class'::regclass AND dep.refclassid = 'pg_catalog.pg_class'::regclass
                  AND dep.refobjid = a.attrelid AND dep.refobjsubid = a.attnum AND dep.deptype = 'i'
-               LIMIT 1) END
+               LIMIT 1) END,
+           (CASE WHEN t.typelem <> 0 AND t.typlen = -1 THEN t.typelem ELSE t.oid END)::int8
     FROM pg_catalog.pg_attribute a
     JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
     LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -264,8 +284,8 @@ pub(crate) fn create_table_sql(t: &PgTable, if_not_exists: bool, has_parent: imp
     if let (Some(bound), true) = (&t.partbound, parents_here) {
         // A partition takes its columns from the parent.
         let (ps, pn) = &t.parents[0];
-        let body = if extra.is_empty() { String::new() } else { format!(" (\n    {}\n)", extra.join(",\n    ")) };
-        return format!("CREATE {unlogged}TABLE {ine}{} PARTITION OF {}{body}\n    {bound}{partby}{with};\n", t.qname(), qn(ps, pn));
+        let body = if extra.is_empty() { String::new() } else { format!(" (\n  {}\n)", extra.join(",\n  ")) };
+        return format!("CREATE {unlogged}TABLE {ine}{} PARTITION OF {}{body}\n  {bound}{partby}{with};\n", t.qname(), qn(ps, pn));
     }
 
     let inherits = parents_here && t.partbound.is_none();
@@ -273,10 +293,10 @@ pub(crate) fn create_table_sql(t: &PgTable, if_not_exists: bool, has_parent: imp
         // An inherited column comes from the parent; repeating it is harmless
         // but noisy, and leaving it out keeps the child's DDL its own.
         .filter(|c| !inherits || c.local)
-        .map(|c| format!("    {}", column_sql(c)))
+        .map(|c| format!("  {}", column_sql(c)))
         .collect();
-    if let Some(pk) = &t.pk { lines.push(format!("    {pk}")); }
-    lines.extend(extra.iter().map(|e| format!("    {e}")));
+    if let Some(pk) = &t.pk { lines.push(format!("  {pk}")); }
+    lines.extend(extra.iter().map(|e| format!("  {e}")));
     let inh = if inherits {
         format!(" INHERITS ({})", t.parents.iter().map(|(s, n)| qn(s, n)).collect::<Vec<_>>().join(", "))
     } else { String::new() };
@@ -293,6 +313,49 @@ pub(crate) fn comments_sql(t: &PgTable) -> String {
         }
     }
     out
+}
+
+// ── Table DDL view ──────────────────────────────────────────────────────────
+
+/// The full DDL of one table, for the DDL view and Copy DDL: the user types
+/// its columns use (in creation order), `CREATE TABLE` with identity and
+/// generated columns and every constraint, its other indexes and comments.
+/// `None` when there's no such table.
+pub(crate) async fn table_ddl(conn: &mut PgConnection, schema: &str, name: &str) -> Result<Option<String>, String> {
+    let Some(t) = load_table(conn, schema, name).await? else { return Ok(None) };
+    let mut out = String::new();
+
+    let roots: Vec<i64> = t.cols.iter().map(|c| c.type_oid).collect();
+    let types = type_closure(conn, &roots).await?;
+    if !types.is_empty() {
+        out.push_str(&format!("-- Types used by {}\n", t.qname()));
+        for ty in &types { out.push_str(&ty.create_sql(true)); out.push_str(";\n"); }
+        out.push('\n');
+    }
+
+    // Constraints a parent or partitioned table hands down come with it.
+    let cons: Vec<String> = sqlx::query_scalar(
+        "SELECT pg_catalog.format('CONSTRAINT %I %s', c.conname, pg_catalog.pg_get_constraintdef(c.oid)) \
+         FROM pg_catalog.pg_constraint c \
+         WHERE c.conrelid = $1::int8::oid AND c.contype IN ('c', 'u', 'x', 'f') AND c.coninhcount = 0 AND c.conparentid = 0 \
+         ORDER BY CASE c.contype WHEN 'c' THEN 0 WHEN 'u' THEN 1 WHEN 'x' THEN 2 ELSE 3 END, c.conname"
+    ).bind(t.oid).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
+    out.push_str(&create_table_sql(&t, false, |_| true, &cons));
+
+    let idx: Vec<String> = sqlx::query_scalar(
+        "SELECT pg_catalog.pg_get_indexdef(i.indexrelid) FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid \
+         WHERE i.indrelid = $1::int8::oid \
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid AND k.contype IN ('p', 'u', 'x')) \
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits pi WHERE pi.inhrelid = i.indexrelid) \
+         ORDER BY ic.relname"
+    ).bind(t.oid).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
+    for d in &idx {
+        out.push_str(&d.replacen(" ON ONLY ", " ON ", 1));
+        out.push_str(";\n");
+    }
+    out.push_str(&comments_sql(&t));
+    Ok(Some(out.trim_end().to_string()))
 }
 
 // ── Functions ───────────────────────────────────────────────────────────────
@@ -636,7 +699,7 @@ impl PgType {
             "e" => format!("CREATE TYPE {} AS ENUM ({})", self.qname(), self.labels.iter().map(|l| ql(l)).collect::<Vec<_>>().join(", ")),
             "c" => {
                 if self.attrs.is_empty() { return format!("CREATE TYPE {} AS ()", self.qname()); }
-                format!("CREATE TYPE {} AS (\n    {}\n)", self.qname(), self.attrs.join(",\n    "))
+                format!("CREATE TYPE {} AS (\n  {}\n)", self.qname(), self.attrs.join(",\n  "))
             }
             "r" => format!("CREATE TYPE {} AS RANGE ({})", self.qname(), self.range_opts.clone().unwrap_or_default()),
             _ => {
@@ -644,7 +707,7 @@ impl PgType {
                 if let Some(c) = &self.collation { s.push_str(&format!(" COLLATE {c}")); }
                 if let Some(d) = &self.default { s.push_str(&format!(" DEFAULT {d}")); }
                 if self.not_null { s.push_str(" NOT NULL"); }
-                if with_checks { for c in &self.checks { s.push_str(&format!("\n    {c}")); } }
+                if with_checks { for c in &self.checks { s.push_str(&format!("\n  {c}")); } }
                 s
             }
         }
@@ -670,6 +733,7 @@ mod tests {
         PgCol {
             name: name.into(), typ: typ.into(), nullable: true, default: None, identity: String::new(),
             identity_opts: None, generated: String::new(), local: true, collation: None, comment: None, base: typ.into(),
+            type_oid: 0,
         }
     }
 
@@ -705,7 +769,7 @@ mod tests {
         t.pk = Some("CONSTRAINT cache_t_pkey PRIMARY KEY (k)".into());
         assert_eq!(
             create_table_sql(&t, true, |_| true, &[]),
-            "CREATE UNLOGGED TABLE IF NOT EXISTS \"public\".\"cache_t\" (\n    \"k\" text,\n    CONSTRAINT cache_t_pkey PRIMARY KEY (k)\n) WITH (fillfactor=70);\n"
+            "CREATE UNLOGGED TABLE IF NOT EXISTS \"public\".\"cache_t\" (\n  \"k\" text,\n  CONSTRAINT cache_t_pkey PRIMARY KEY (k)\n) WITH (fillfactor=70);\n"
         );
 
         let mut inherited = col("id", "integer");
@@ -714,17 +778,17 @@ mod tests {
         child.parents = vec![("public".into(), "parent_t".into())];
         assert_eq!(
             create_table_sql(&child, false, |_| true, &[]),
-            "CREATE TABLE \"public\".\"child_t\" (\n    \"extra\" integer\n) INHERITS (\"public\".\"parent_t\");\n"
+            "CREATE TABLE \"public\".\"child_t\" (\n  \"extra\" integer\n) INHERITS (\"public\".\"parent_t\");\n"
         );
         // Without its parent the child stands alone with every column.
-        assert!(create_table_sql(&child, false, |_| false, &[]).contains("\"id\" integer,\n    \"extra\" integer\n);"));
+        assert!(create_table_sql(&child, false, |_| false, &[]).contains("\"id\" integer,\n  \"extra\" integer\n);"));
 
         let mut part = table("events_2026", vec![col("id", "integer")]);
         part.parents = vec![("public".into(), "events".into())];
         part.partbound = Some("FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')".into());
         assert_eq!(
             create_table_sql(&part, true, |_| true, &[]),
-            "CREATE TABLE IF NOT EXISTS \"public\".\"events_2026\" PARTITION OF \"public\".\"events\"\n    FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n"
+            "CREATE TABLE IF NOT EXISTS \"public\".\"events_2026\" PARTITION OF \"public\".\"events\"\n  FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n"
         );
     }
 
@@ -762,7 +826,7 @@ mod tests {
         assert_eq!(d.checks_sql(), [r#"ALTER DOMAIN "public"."email_type" ADD CONSTRAINT email_type_check CHECK ((VALUE ~ '@'::text))"#]);
         let mut c = ty(2, "name_type", "c", vec![]);
         c.attrs = vec!["first_name character varying".into(), "last_name character varying".into()];
-        assert_eq!(c.create_sql(true), "CREATE TYPE \"public\".\"name_type\" AS (\n    first_name character varying,\n    last_name character varying\n)");
+        assert_eq!(c.create_sql(true), "CREATE TYPE \"public\".\"name_type\" AS (\n  first_name character varying,\n  last_name character varying\n)");
         let mut e = ty(3, "mood", "e", vec![]);
         e.labels = vec!["ok".into(), "it's".into()];
         assert_eq!(e.create_sql(true), r#"CREATE TYPE "public"."mood" AS ENUM ('ok', 'it''s')"#);

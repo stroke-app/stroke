@@ -2624,84 +2624,16 @@ async fn get_ddl_pg(pool: &PgPool, schema: &str, table: &str) -> Result<String, 
         let keyword = if kind == "m" { "MATERIALIZED VIEW" } else { "VIEW" };
         return Ok(format!("CREATE {keyword} {}.{} AS\n{};", q(schema), q(table), def.trim().trim_end_matches(';')));
     }
-    let col_rows = sqlx::query(
-        r#"SELECT
-            a.attname,
-            pg_catalog.format_type(a.atttypid, a.atttypmod),
-            NOT a.attnotnull,
-            pg_catalog.pg_get_expr(d.adbin, d.adrelid)
-        FROM pg_catalog.pg_attribute a
-        LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-        WHERE a.attrelid = ('"' || $1 || '"."' || $2 || '"')::regclass
-          AND a.attnum > 0 AND NOT a.attisdropped
-        ORDER BY a.attnum"#,
-    )
-    .bind(schema)
-    .bind(table)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("DDL columns query failed: {e}"))?;
-
-    let pk_rows = sqlx::query(
-        r#"SELECT a.attname
-           FROM pg_catalog.pg_constraint c
-           JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
-           WHERE c.conrelid = ('"' || $1 || '"."' || $2 || '"')::regclass
-             AND c.contype = 'p'
-           ORDER BY array_position(c.conkey, a.attnum)"#,
-    )
-    .bind(schema)
-    .bind(table)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let pk_cols: Vec<String> = pk_rows
-        .iter()
-        .filter_map(|r| r.try_get::<Option<String>, _>(0).ok().flatten())
-        .collect();
-
-    let mut lines: Vec<String> = col_rows
-        .iter()
-        .filter_map(|r| {
-            let name: String = r.try_get::<Option<String>, _>(0).ok().flatten()?;
-            let typ: String = r
-                .try_get::<Option<String>, _>(1)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "text".to_string());
-            let nullable: bool = r
-                .try_get::<Option<bool>, _>(2)
-                .ok()
-                .flatten()
-                .unwrap_or(true);
-            let default: Option<String> = r.try_get::<Option<String>, _>(3).ok().flatten();
-            let mut col = format!("  \"{}\" {}", name, typ);
-            if let Some(d) = default {
-                col.push_str(&format!(" DEFAULT {}", d));
-            }
-            if !nullable {
-                col.push_str(" NOT NULL");
-            }
-            Some(col)
-        })
-        .collect();
-
-    if !pk_cols.is_empty() {
-        let pk_list = pk_cols
-            .iter()
-            .map(|c| format!("\"{}\"", c))
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!("  PRIMARY KEY ({})", pk_list));
+    // The same builder as Postgres backups, read with search_path set to
+    // pg_catalog only so every user type and object comes schema-qualified.
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    sqlx::Executor::execute(&mut *conn, "BEGIN READ ONLY; SET LOCAL search_path = pg_catalog").await.map_err(|e| format!("DDL query failed: {e}"))?;
+    let res = super::pg_ddl::table_ddl(&mut conn, schema, table).await;
+    sqlx::Executor::execute(&mut *conn, "ROLLBACK").await.ok();
+    match res.map_err(|e| format!("DDL query failed: {e}"))? {
+        Some(ddl) => Ok(ddl),
+        None => Err(format!("Table {schema}.{table} not found")),
     }
-
-    Ok(format!(
-        "CREATE TABLE \"{}\".\"{}\" (\n{}\n);",
-        schema,
-        table,
-        lines.join(",\n")
-    ))
 }
 
 async fn get_ddl_sqlite(pool: &sqlx::SqlitePool, table: &str) -> Result<String, String> {
@@ -3216,5 +3148,81 @@ mod pg_view_ddl_tests {
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM public.stroke_ddl_v").fetch_one(&pool).await.unwrap();
         assert_eq!(n, 1);
         sqlx::raw_sql("DROP VIEW public.stroke_ddl_v").execute(&pool).await.unwrap();
+    }
+}
+
+/// The Postgres table DDL view against a live server:
+/// `STROKE_TEST_PG_URL=postgres://user:pass@host:port cargo test --lib pg_table_ddl -- --ignored`
+#[cfg(test)]
+mod pg_table_ddl_tests {
+    use super::*;
+
+    async fn fresh(admin: &PgPool, base: &str, db: &str) -> PgPool {
+        sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(admin).await.unwrap();
+        sqlx::query(&format!("CREATE DATABASE {db}")).execute(admin).await.unwrap();
+        PgPool::connect(&format!("{base}/{db}")).await.unwrap()
+    }
+
+    async fn rows(pool: &PgPool, sql: &str) -> Vec<String> {
+        sqlx::query_scalar::<_, String>(&format!("SELECT t::text FROM ({sql}) t")).fetch_all(pool).await.unwrap()
+    }
+
+    /// The DDL of a table using nested composites and a domain, and of one
+    /// with identity, generated, CHECK and UNIQUE columns, runs in an empty
+    /// database and makes the same table.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn pg_table_ddl_recreates_the_table() {
+        let Ok(base) = std::env::var("STROKE_TEST_PG_URL") else { return };
+        let admin = PgPool::connect(&format!("{base}/postgres")).await.unwrap();
+        let src = fresh(&admin, &base, "stroke_ddl_src").await;
+        sqlx::raw_sql(r#"
+            CREATE TYPE name_type AS (first_name varchar, last_name varchar);
+            CREATE TYPE street_type AS (street varchar, house_number varchar);
+            CREATE TYPE city_type AS (city varchar, postal_code varchar);
+            CREATE TYPE address_type AS (street street_type, city city_type, state varchar);
+            CREATE DOMAIN email_type AS text CHECK (VALUE ~ '@');
+            CREATE TABLE person (name name_type, address address_type, email email_type, telephone bigint, dateofbirth date);
+            CREATE TABLE plain (id int PRIMARY KEY, note text DEFAULT 'x' NOT NULL);
+            CREATE TABLE line_items (
+              id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+              qty   int NOT NULL CHECK (qty > 0),
+              price numeric(10,2) NOT NULL,
+              total numeric GENERATED ALWAYS AS (qty * price) STORED,
+              sku   text UNIQUE,
+              plain_id int REFERENCES plain (id)
+            );
+            CREATE INDEX line_items_price ON line_items (price DESC);
+            CREATE TABLE ev (id int, at date) PARTITION BY RANGE (at);
+        "#).execute(&src).await.unwrap();
+
+        let person = get_ddl_pg(&src, "public", "person").await.unwrap();
+        let pos = |s: &str| person.find(s).unwrap_or_else(|| panic!("{s} missing:\n{person}"));
+        assert!(pos("\"street_type\" AS") < pos("\"address_type\" AS") && pos("\"city_type\" AS") < pos("\"address_type\" AS"), "{person}");
+        assert!(person.contains(r#""address" public.address_type"#), "{person}");
+        assert!(person.contains("CREATE DOMAIN \"public\".\"email_type\" AS text"), "{person}");
+        let plain = get_ddl_pg(&src, "public", "plain").await.unwrap();
+        assert_eq!(plain, "CREATE TABLE \"public\".\"plain\" (\n  \"id\" integer NOT NULL,\n  \"note\" text DEFAULT 'x'::text NOT NULL,\n  CONSTRAINT plain_pkey PRIMARY KEY (id)\n);");
+        let items = get_ddl_pg(&src, "public", "line_items").await.unwrap();
+        let ev = get_ddl_pg(&src, "public", "ev").await.unwrap();
+        assert!(ev.contains("PARTITION BY RANGE (at)"), "{ev}");
+        assert!(get_ddl_pg(&src, "public", "nope").await.is_err());
+
+        let dst = fresh(&admin, &base, "stroke_ddl_dst").await;
+        for ddl in [&person, &plain, &items, &ev] {
+            sqlx::raw_sql(ddl).execute(&dst).await.unwrap_or_else(|e| panic!("{e}\n{ddl}"));
+        }
+        for q in [
+            "SELECT attrelid::regclass::text, attname, format_type(atttypid, atttypmod), attnotnull, attidentity, attgenerated, pg_get_expr(adbin, adrelid) FROM pg_attribute LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum WHERE attrelid IN ('person'::regclass, 'line_items'::regclass, 'plain'::regclass) AND attnum > 0 ORDER BY 1, attnum",
+            "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2",
+            "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1",
+        ] {
+            assert_eq!(rows(&dst, q).await, rows(&src, q).await, "{q}\n{items}");
+        }
+        src.close().await;
+        dst.close().await;
+        for db in ["stroke_ddl_src", "stroke_ddl_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&admin).await.ok();
+        }
     }
 }
