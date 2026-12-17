@@ -36,6 +36,7 @@
   import { formatRunInfo } from '$lib/sql-run-info.js'
   import { setVimSubMode } from '$lib/vim/vim.js'
   import { cn } from '$lib/utils.js'
+  import { isSqlDialect } from '$lib/sql-complete-data.js'
 
   /** @typedef {import('$lib/sql-complete-data.js').SqlSchemaHints} SqlSchemaHints */
   /** @typedef {import('$lib/sql-statements.js').SqlStatement} SqlStatement */
@@ -297,8 +298,7 @@
 
   // Query languages that aren't SQL: the SQL lint and formatter would mark
   // valid statements as errors (db.users.find(...)) or rewrite them.
-  const NOT_SQL = new Set(['redis', 'valkey', 'mongodb', 'couchdb', 'elasticsearch', 'opensearch', 'firestore', 'convex', 'neo4j', 'influxdb'])
-  const isSql = $derived(!NOT_SQL.has(dialect))
+  const isSql = $derived(isSqlDialect(dialect))
 
   /** @param {import('@codemirror/state').EditorState} state */
   function lintFor(state) {
