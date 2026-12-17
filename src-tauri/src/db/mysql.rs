@@ -580,6 +580,10 @@ pub async fn get_table_rows(
     // When false, skip the primary-key/foreign-key catalog round-trips - the
     // frontend already holds them for repeat fetches (pagination/sort/filter/live).
     include_meta: bool,
+    // When false, skip `SELECT COUNT(*)` and return total = -1 on window fetches.
+    include_count: bool,
+    // Keyset (cursor) pagination anchor; enables O(log N) B-tree index seeks.
+    keyset: Option<crate::db::KeysetCursor>,
     nulls_order: Option<String>,
 ) -> Result<TableRows, String> {
     let started = Instant::now();
@@ -614,19 +618,46 @@ pub async fn get_table_rows(
     let filters = filters.unwrap_or_default();
     let sort_col = sort_column.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let needs_columns_first =
-        sort_col.is_some() || !filters.is_empty() || search.as_deref().is_some_and(|q| !q.trim().is_empty());
+        sort_col.is_some() || keyset.is_some() || !filters.is_empty() || search.as_deref().is_some_and(|q| !q.trim().is_empty());
 
     let table_ref = format!("{}.{}", bt(schema), bt(table));
     // MySQL types COUNT(*) as BIGINT UNSIGNED, but MariaDB types it as signed
     // BIGINT - decoding the wrong signedness is a hard type-mismatch in sqlx.
     // CAST(... AS SIGNED) normalizes both to i64, which comfortably holds any
     // real row count.
-    let build = |table_columns: &[String], typed: Option<&[(String, String)]>| -> Result<(String, String, Vec<String>), String> {
+    let build = |table_columns: &[String], typed: Option<&[(String, String)]>, nullable_map: Option<&HashMap<String, bool>>| -> Result<(String, String, Vec<String>, Option<String>, bool, bool), String> {
         let search_cols = match (typed, search.as_deref().map(str::trim).filter(|t| !t.is_empty())) {
             (Some(t), Some(term)) if !search_is_regex => Some(searchable_columns(t, term)),
             _ => None,
         };
         let where_clause = build_where_searching(table_columns, search_cols.as_deref(), search.as_deref(), search_is_regex, search_case_sensitive, &filters)?;
+        let is_unfiltered = where_clause.sql.is_empty();
+
+        // Keyset fast path when cursor column is provably NOT NULL (every PK).
+        let keyset_ok = keyset.as_ref().filter(|ks| {
+            table_columns.iter().any(|c| c == &ks.column)
+                && nullable_map.and_then(|m| m.get(&ks.column)).copied() == Some(false)
+        });
+        if let Some(ks) = keyset_ok {
+            let qc = bt(&ks.column);
+            let op = if ks.after == !ks.desc { ">" } else { "<" };
+            let fetch_desc = if ks.after { ks.desc } else { !ks.desc };
+            let fetch_dir = if fetch_desc { "DESC" } else { "ASC" };
+            let connector = if where_clause.sql.is_empty() { " WHERE" } else { " AND" };
+            let data_sql = format!(
+                "SELECT * FROM {table_ref}{w}{connector} {qc} {op} ? ORDER BY {qc} {fetch_dir} LIMIT ?",
+                w = where_clause.sql,
+            );
+            return Ok((
+                format!("SELECT CAST(COUNT(*) AS SIGNED) FROM {table_ref}{}", where_clause.sql),
+                data_sql,
+                where_clause.binds,
+                Some(ks.value.clone()),
+                !ks.after,
+                is_unfiltered,
+            ));
+        }
+
         let order_by = if let Some(col) = sort_col.as_deref() {
             // Validate the sort column against the fetched columns so an unknown
             // name never reaches the query (mirrors the Postgres ensure_column check).
@@ -637,13 +668,21 @@ pub async fn get_table_rows(
                 "desc" => "DESC",
                 _ => "ASC",
             };
-            // Emulate NULLS FIRST/LAST - real MySQL (unlike MariaDB) rejects the
-            // `NULLS FIRST/LAST` syntax. `ISNULL(col)` yields 0 for non-NULLs and
-            // 1 for NULLs: ordering it ASC keeps NULLs last, DESC puts NULLs first.
             let qc = bt(col);
-            match nulls_order.as_deref() {
-                Some("first") => format!(" ORDER BY ISNULL({qc}) DESC, {qc} {dir}"),
-                _ => format!(" ORDER BY ISNULL({qc}), {qc} {dir}"),
+            // Omit `ISNULL(col)` whenever the column is NOT NULL (every PK!):
+            // `ORDER BY ISNULL(id), id ASC` disables MySQL B-tree indexes and
+            // forces a full-table filesort across millions of rows on every page.
+            let is_not_null = nullable_map.and_then(|m| m.get(col)).copied() == Some(false);
+            if is_not_null {
+                format!(" ORDER BY {qc} {dir}")
+            } else {
+                // Emulate NULLS FIRST/LAST - real MySQL (unlike MariaDB) rejects the
+                // `NULLS FIRST/LAST` syntax. `ISNULL(col)` yields 0 for non-NULLs and
+                // 1 for NULLs: ordering it ASC keeps NULLs last, DESC puts NULLs first.
+                match nulls_order.as_deref() {
+                    Some("first") => format!(" ORDER BY ISNULL({qc}) DESC, {qc} {dir}"),
+                    _ => format!(" ORDER BY ISNULL({qc}), {qc} {dir}"),
+                }
             }
         } else {
             String::new()
@@ -652,21 +691,56 @@ pub async fn get_table_rows(
             format!("SELECT CAST(COUNT(*) AS SIGNED) FROM {table_ref}{}", where_clause.sql),
             format!("SELECT * FROM {table_ref}{}{} LIMIT ? OFFSET ?", where_clause.sql, order_by),
             where_clause.binds,
+            None,
+            false,
+            is_unfiltered,
         ))
     };
-    let run_page = |count_sql: String, data_sql: String, binds: Vec<String>| async move {
-        let mut count_q = sqlx::query_scalar::<_, i64>(&count_sql);
+    let run_page = |count_sql: String, data_sql: String, binds: Vec<String>, ks_bind: Option<String>, is_unfiltered: bool| async move {
         let mut data_q = sqlx::query(&data_sql);
         for b in &binds {
-            count_q = count_q.bind(b.clone());
             data_q = data_q.bind(b.clone());
         }
-        data_q = data_q.bind(limit).bind(offset);
-        let (t, r) = tokio::join!(count_q.fetch_one(pool), data_q.fetch_all(pool));
+        if let Some(ref kval) = ks_bind {
+            data_q = data_q.bind(kval.clone()).bind(limit);
+        } else {
+            data_q = data_q.bind(limit).bind(offset);
+        }
+        if !include_count {
+            let r = data_q.fetch_all(pool).await;
+            return (Ok(-1_i64), r, String::new(), data_sql);
+        }
+        let count_fut = async {
+            // For huge unfiltered InnoDB tables (>=100k rows), read the instant
+            // information_schema estimate (<1ms) instead of blocking first paint
+            // on a multi-second full-table COUNT(*).
+            if is_unfiltered {
+                if let Ok(Some(est)) = sqlx::query_scalar::<_, Option<i64>>(
+                    "SELECT CAST(TABLE_ROWS AS SIGNED) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                )
+                .bind(schema)
+                .bind(table)
+                .fetch_optional(pool)
+                .await
+                {
+                    if let Some(n) = est {
+                        if n >= 100_000 {
+                            return Ok(n);
+                        }
+                    }
+                }
+            }
+            let mut count_q = sqlx::query_scalar::<_, i64>(&count_sql);
+            for b in &binds {
+                count_q = count_q.bind(b.clone());
+            }
+            count_q.fetch_one(pool).await
+        };
+        let (t, r) = tokio::join!(count_fut, data_q.fetch_all(pool));
         (t, r, count_sql, data_sql)
     };
 
-    let (meta_rows, (total_res, rows_res, count_sql, data_sql), (pk, fks)) = if needs_columns_first {
+    let (meta_rows, (total_res, rows_res, count_sql, data_sql), (pk, fks), keyset_reverse) = if needs_columns_first {
         // The WHERE and ORDER BY are built from, and validated against, the
         // column list, so it has to land first.
         let meta_rows = meta_q.fetch_all(pool).await.map_err(|e| format!("Failed to load columns: {e}"))?;
@@ -675,16 +749,23 @@ pub async fn get_table_rows(
             .iter()
             .filter_map(|r| Some((my_text(r, 0)?, my_text(r, 1).unwrap_or_default())))
             .collect();
-        let (count_sql, data_sql, binds) = build(&names, Some(&typed))?;
-        let (page, meta) = tokio::join!(run_page(count_sql, data_sql, binds), pk_fk);
-        (meta_rows, page, meta)
+        let nullable_map: HashMap<String, bool> = meta_rows
+            .iter()
+            .filter_map(|r| Some((my_text(r, 0)?, my_text(r, 2)?.eq_ignore_ascii_case("YES"))))
+            .collect();
+        let (count_sql, data_sql, binds, ks_bind, ks_rev, is_unfiltered) = build(&names, Some(&typed), Some(&nullable_map))?;
+        let (page, meta) = tokio::join!(run_page(count_sql, data_sql, binds, ks_bind, is_unfiltered), pk_fk);
+        (meta_rows, page, meta, ks_rev)
     } else {
-        let (count_sql, data_sql, binds) = build(&[], None)?;
-        let (meta_rows, page, meta) = tokio::join!(meta_q.fetch_all(pool), run_page(count_sql, data_sql, binds), pk_fk);
-        (meta_rows.map_err(|e| format!("Failed to load columns: {e}"))?, page, meta)
+        let (count_sql, data_sql, binds, ks_bind, ks_rev, is_unfiltered) = build(&[], None, None)?;
+        let (meta_rows, page, meta) = tokio::join!(meta_q.fetch_all(pool), run_page(count_sql, data_sql, binds, ks_bind, is_unfiltered), pk_fk);
+        (meta_rows.map_err(|e| format!("Failed to load columns: {e}"))?, page, meta, ks_rev)
     };
     let total: i64 = total_res.map_err(|e| format!("Failed to count rows: {e}"))?;
-    let rows = rows_res.map_err(|e| format!("Failed to fetch rows: {e}"))?;
+    let mut rows = rows_res.map_err(|e| format!("Failed to fetch rows: {e}"))?;
+    if keyset_reverse {
+        rows.reverse();
+    }
 
     // Column flags from information_schema. EXTRA carries `auto_increment` and
     // the generated-column markers; a column with either of those, or with any
@@ -1496,20 +1577,20 @@ mod mysql_live {
     #[ignore]
     async fn plain_and_sorted_opens_agree() {
         let pool = pool().await;
-        let plain = get_table_rows(&pool, "shop", "customers", 50, 0, None, false, false, None, None, None, true, None)
+        let plain = get_table_rows(&pool, "shop", "customers", 50, 0, None, false, false, None, None, None, true, true, None, None)
             .await
             .unwrap();
         assert!(!plain.columns.is_empty() && !plain.rows.is_empty());
         assert_eq!(plain.total, plain.rows.len() as i64);
         assert!(!plain.primary_key.is_empty(), "primary key read back");
         let first = plain.columns[0].name.clone();
-        let sorted = get_table_rows(&pool, "shop", "customers", 50, 0, None, false, false, Some(first), Some("desc".into()), None, true, None)
+        let sorted = get_table_rows(&pool, "shop", "customers", 50, 0, None, false, false, Some(first), Some("desc".into()), None, true, true, None, None)
             .await
             .unwrap();
         assert_eq!(sorted.columns.len(), plain.columns.len());
         assert_eq!(sorted.total, plain.total);
         assert_eq!(sorted.primary_key, plain.primary_key);
-        assert!(get_table_rows(&pool, "shop", "customers", 50, 0, None, false, false, Some("nope".into()), None, None, true, None)
+        assert!(get_table_rows(&pool, "shop", "customers", 50, 0, None, false, false, Some("nope".into()), None, None, true, true, None, None)
             .await
             .unwrap_err()
             .contains("Unknown column"));
@@ -1525,7 +1606,7 @@ mod mysql_live {
             .execute(&pool)
             .await
             .unwrap();
-        let r = get_table_rows(&pool, "shop", "stroke_empty_probe", 50, 0, None, false, false, None, None, None, true, None)
+        let r = get_table_rows(&pool, "shop", "stroke_empty_probe", 50, 0, None, false, false, None, None, None, true, true, None, None)
             .await
             .unwrap();
         let names: Vec<&str> = r.columns.iter().map(|c| c.name.as_str()).collect();

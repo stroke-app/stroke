@@ -294,6 +294,7 @@
     pickMirrorPage,
     SCREENFUL_FIRST_BYTES,
     seekKeyFor,
+    adjacentWindowAnchor,
     shouldWindow,
     stableWindowOrder,
     windowKeepCount,
@@ -2468,9 +2469,12 @@
   function fetchTagFor(tabId, seq) {
     return tabId ? { group: tabId, generation: FETCH_EPOCH + seq } : null
   }
-  /** A window belongs to the active tab's newest load. */
+  /** Bumped when a far scroll jump abandons in-flight remote OFFSET windows so
+   *  Postgres cancels the dead backend queries via FetchTag immediately. */
+  let _windowJumpGen = 0
+  /** A window belongs to the active tab's newest load + scroll jump generation. */
   function windowFetchTag() {
-    return fetchTagFor(activeTabId, loadSeqOf(activeTabId))
+    return activeTabId ? { group: `${activeTabId}:win`, generation: FETCH_EPOCH + loadSeqOf(activeTabId) * 10_000 + _windowJumpGen } : null
   }
   function bumpLoadSeq(tabId) {
     if (!tabId) return 0
@@ -7731,13 +7735,10 @@ let rowSearch = $state('')
     })
   }
 
-  /** The row value window `w` can seek from (last row of the window before it),
-   *  or null when that row isn't resident and the window must use OFFSET. */
+  /** Bidirectional keyset anchor for window `w` (forward from `w - 1` or
+   *  backward from `w + 1`), or null when neither adjacent window is resident. */
   function windowAnchor(w, seek = windowSeek()) {
-    if (!seek || w <= 0) return null
-    const prev = rows[w * _windowRows - 1]
-    const v = prev ? prev[seek.index] : undefined
-    return v === undefined || v === null ? null : v
+    return adjacentWindowAnchor(rows, w, _windowRows, seek)
   }
 
   // ── Table mirror ──────────────────────────────────────────────────────────
@@ -7829,9 +7830,9 @@ let rowSearch = $state('')
     const seq = _windowSeq
     const seek = windowSeek()
     const anchor = windowAnchor(w, seek)
-    const keyset = anchor === null || !seek
+    let keyset = !anchor || !seek
       ? null
-      : { column: seek.column, value: String(anchor), sqlType: seek.sqlType, after: true, desc: seek.desc }
+      : { column: seek.column, value: String(anchor.value), sqlType: seek.sqlType, after: anchor.after, desc: seek.desc }
     const pending = requests
     pending.fetching.add(w)
     try {
@@ -7857,12 +7858,18 @@ let rowSearch = $state('')
       // They were left out, so on a table of wide rows (HTML, JSON) the rows in
       // view waited for a ~2 MB window, 4 s at 5 Mbit, while a screenful is a
       // tenth of a second. Worth it whenever the window is heavy or the link slow.
+      // Skip the un-keyset OFFSET screenful preview when we already have an
+      // O(log N) keyset anchor (unless the window is huge AND link is slow):
+      // running OFFSET 5,000,000 before a 1 ms keyset seek threw away the entire
+      // index speedup.
       const heavyWindow = limit * (_windowBytesPerRow || 0) > SCREENFUL_FIRST_BYTES || _windowSlow
-      /** Prefix already fetched from `start` by the screenful preview, so the
-       *  main query only fetches the remaining tail instead of reading the same
-       *  rows twice. */
       let previewPrefix = 0
-      if (!local && (limit > VIEWPORT_FIRST_MIN || heavyWindow) && _visStart >= start && _visStart < start + limit && rows[_visStart] === undefined) {
+      /** @type {typeof keyset} */
+      let remainderKeyset = null
+      const wantPreview = !local && (!keyset || (heavyWindow && _windowSlow))
+        && (limit > VIEWPORT_FIRST_MIN || heavyWindow)
+        && _visStart >= start && _visStart < start + limit && rows[_visStart] === undefined
+      if (wantPreview) {
         pending.screenfuls++
         const { start: from, count } = viewportRead(
           _visStart, Math.max(_visEnd, _visStart), start, start + limit, 20, 59, _windowBytesPerRow,
@@ -7873,7 +7880,17 @@ let rowSearch = $state('')
           if (seq !== _windowSeq) return
           const got = head.rows ?? []
           if (fillMissingRows(rows, from, got)) rowsChanged(from, got.length)
-          if (from === start && got.length === count && !keyset) previewPrefix = got.length
+          if (from === start && got.length === count && !keyset) {
+            previewPrefix = got.length
+            // Chain the screenful's last row into an O(log N) keyset seek for
+            // the remainder of the window instead of running a second OFFSET!
+            if (seek && got.length > 0) {
+              const tailVal = got[got.length - 1]?.[seek.index]
+              if (tailVal !== undefined && tailVal !== null) {
+                remainderKeyset = { column: seek.column, value: String(tailVal), sqlType: seek.sqlType, after: true, desc: seek.desc }
+              }
+            }
+          }
           tracePoint(`window ${start} screenful ${got.length} rows ${Math.round(performance.now() - tPreview)}ms`)
         } catch { /* the full window below still runs */ }
         finally {
@@ -7898,13 +7915,18 @@ let rowSearch = $state('')
       } else if (previewPrefix > 0 && !keyset) {
         writeStart = start + previewPrefix
         expected = limit - previewPrefix
-        const data = await getTableRows(activeSchema, activeTable, expected, _windowBase + writeStart, { ...currentRowQuery(false), fetchTag: windowFetchTag() })
+        const data = await getTableRows(activeSchema, activeTable, expected, _windowBase + writeStart, {
+          ...currentRowQuery(false),
+          keyset: remainderKeyset,
+          fetchTag: windowFetchTag(),
+        })
         if (seq !== _windowSeq) return
         const ms = performance.now() - tMain
         _windowMs = _windowMs ? _windowMs * 0.65 + ms * 0.35 : ms
         _windowSlow = _windowMs > WINDOW_SLOW_MS
-        tracePoint(`window ${start} remainder ${expected} ${Math.round(ms)}ms`)
+        tracePoint(`window ${start} remainder ${remainderKeyset ? 'seek' : 'offset'} ${expected} ${Math.round(ms)}ms`)
         fetched = data.rows ?? []
+        if (remainderKeyset) keyset = remainderKeyset
       } else {
         const data = await getTableRows(activeSchema, activeTable, limit, _windowBase + start, { ...currentRowQuery(false), keyset, fetchTag: windowFetchTag() })
         if (seq !== _windowSeq) return
@@ -8139,6 +8161,16 @@ let rowSearch = $state('')
     _windowQueue = want.filter(
       (w) => w >= 0 && w * _windowRows < _windowCount && !_windowLoaded.has(w) && !requests.busy(w),
     )
+    // If the user jumped far past in-flight remote OFFSET windows and the new
+    // viewport needs unloaded rows, bump `_windowJumpGen` so Postgres cancels
+    // the abandoned server queries via FetchTag and frees pool slots immediately.
+    if (requests.remote.size > 0 && _windowQueue.length > 0) {
+      const needsVisible = _windowQueue.some((w) => w >= firstW && w <= lastW)
+      const allRemoteAbandoned = [...requests.remote].every((w) => w < firstW - ahead - 1 || w > lastW + ahead + 1)
+      if (needsVisible && allRemoteAbandoned) {
+        _windowJumpGen++
+      }
+    }
     pumpWindowQueue()
     fillVisibleGap(start, end)
     // Throttle instead of restarting the timer every frame. A long gesture

@@ -232,7 +232,7 @@ pub async fn prefetch_primary_keys(pool: &sqlx::PgPool, schema: &str, tables: &[
 /// the engine's order and caches the key for the next page.
 /// Offsets from here on take the primary-key skip (see get_table_rows): below
 /// it OFFSET is cheap enough that the subquery is not worth it.
-const DEEP_OFFSET_SKIP: i64 = 20_000;
+const DEEP_OFFSET_SKIP: i64 = 2_000;
 
 /// The cached primary key for a table, without waiting on the catalog.
 fn cached_primary_key(pool: &sqlx::PgPool, schema: &str, table: &str) -> Option<Vec<String>> {
@@ -2092,7 +2092,7 @@ pub async fn get_table_rows(
     match require_conn(&state)? {
         ActiveConnection::Sqlite(pool) => {
             return super::sqlite::get_table_rows(
-                &pool, &table, limit, offset, search, search_case_sensitive, sort_column, sort_direction, filters, include_meta, nulls_order,
+                &pool, &table, limit, offset, search, search_case_sensitive, sort_column, sort_direction, filters, include_meta, include_count, keyset, nulls_order,
             ).await;
         }
         ActiveConnection::D1(cfg) => {
@@ -2103,7 +2103,7 @@ pub async fn get_table_rows(
         }
         ActiveConnection::Mysql(pool) => {
             return super::mysql::get_table_rows(
-                &pool, &schema, &table, limit, offset, search, search_is_regex, search_case_sensitive, sort_column, sort_direction, filters, include_meta, nulls_order,
+                &pool, &schema, &table, limit, offset, search, search_is_regex, search_case_sensitive, sort_column, sort_direction, filters, include_meta, include_count, keyset, nulls_order,
             ).await;
         }
         ActiveConnection::Clickhouse(cfg) => {

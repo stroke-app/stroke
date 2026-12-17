@@ -16,6 +16,9 @@
 
 /** Minimum total rows before velocity-triggered Warp Mode engages. */
 export const WARP_MIN_ROWS = 1_500
+/** Single-frame row jump that immediately activates Warp Mode on frame 1
+ *  (e.g. grabbing the native scrollbar thumb from idle). */
+export const WARP_JUMP_ROWS = 150
 /** Smoothed velocity (rows/sec) that activates Warp Mode on large tables. */
 export const WARP_ENTER_VELOCITY = 900
 /** Velocity below which Warp Mode starts its settle countdown. */
@@ -76,11 +79,16 @@ export function createWarpController() {
      */
     sample(currentRow, nowMs, totalRows) {
       let justSettled = false
+      const rowDelta = lastRow >= 0 ? Math.abs(currentRow - lastRow) : 0
       if (lastTime > 0 && nowMs > lastTime) {
         const dt = Math.min(250, Math.max(2, nowMs - lastTime))
-        const inst = (Math.abs(currentRow - lastRow) * 1000) / dt
+        const inst = (rowDelta * 1000) / dt
         // Exponential moving average damps single-frame timer jitter.
         velocity = velocity === 0 ? inst : velocity * 0.55 + inst * 0.45
+      } else if (lastRow >= 0 && rowDelta >= WARP_JUMP_ROWS && totalRows >= WARP_MIN_ROWS) {
+        // First frame after idle jumped far (native scrollbar drag / jump):
+        // engage Warp immediately on frame 1 so no wasted intermediate query fires.
+        velocity = Math.max(WARP_ENTER_VELOCITY, rowDelta * 60)
       } else {
         velocity = 0
       }

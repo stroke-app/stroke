@@ -11,6 +11,7 @@ import {
   fillMissingRows,
   pickWindowRows,
   seekKeyFor,
+  adjacentWindowAnchor,
   shouldWindow,
   stableWindowOrder,
   windowKeepCount,
@@ -208,10 +209,23 @@ describe('seekKeyFor', () => {
     expect(seekKeyFor(view({ columns: [{ name: 'id', dataType: '' }] }))).toBeNull()
   })
 
-  it('refuses engines that ignore the cursor', () => {
-    for (const dialect of ['mysql', 'sqlite', 'd1']) {
+  it('enables keyset seek on postgres, sqlite, mysql, mariadb and refuses unsupported engines', () => {
+    for (const dialect of ['postgres', 'sqlite', 'mysql', 'mariadb']) {
+      expect(seekKeyFor(view({ dialect }))?.column).toBe('id')
+    }
+    for (const dialect of ['d1', 'clickhouse', 'duckdb']) {
       expect(seekKeyFor(view({ dialect }))).toBeNull()
     }
+  })
+
+  it('finds bidirectional adjacent window anchors (forward from w-1, backward from w+1)', () => {
+    const seek = seekKeyFor(view())
+    const rows = new Array(500)
+    rows[99] = [100]
+    rows[300] = [301]
+    expect(adjacentWindowAnchor(rows, 1, 100, seek)).toEqual({ value: 100, after: true })
+    expect(adjacentWindowAnchor(rows, 2, 100, seek)).toEqual({ value: 301, after: false })
+    expect(adjacentWindowAnchor(rows, 4, 100, seek)).toBeNull()
   })
 
   it('refuses a view with no stable order at all', () => {

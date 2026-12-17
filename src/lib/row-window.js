@@ -191,16 +191,44 @@ export function windowKeepCount(rowsPerWindow, bytesPerRow = 0, prefetch = 3) {
  * }} view
  * @returns {{ column: string, sqlType: string, desc: boolean, index: number } | null}
  */
+const KEYSET_DIALECTS = new Set(['postgres', 'sqlite', 'mysql', 'mariadb'])
+
 export function seekKeyFor({ order, columns, primaryKey, dialect }) {
-  if (dialect !== 'postgres') return null
+  if (!KEYSET_DIALECTS.has(dialect)) return null
   if (!order || !Array.isArray(order.sorts) || order.sorts.length !== 1) return null
   const key = order.sorts[0]
   if (!Array.isArray(primaryKey) || primaryKey.length !== 1 || primaryKey[0] !== key.column) return null
   const index = (columns ?? []).findIndex((c) => c?.name === key.column)
   if (index < 0) return null
   const sqlType = columns[index]?.dataType ?? columns[index]?.data_type ?? ''
-  if (!sqlType || !/^[A-Za-z0-9_ ]+$/.test(sqlType)) return null
+  // Postgres binds cursor strings with `::$sqlType`, so reject unsafe/parameterized
+  // type strings. SQLite and MySQL bind natively without an explicit cast.
+  if (dialect === 'postgres' && (!sqlType || !/^[A-Za-z0-9_ ]+$/.test(sqlType))) return null
   return { column: key.column, sqlType, desc: key.direction === 'desc', index }
+}
+
+/**
+ * Find an O(log N) keyset anchor for window `w` from EITHER adjacent resident
+ * window: `w - 1` (forward seek, `after: true`) or `w + 1` (backward seek,
+ * `after: false`). Returns null only when neither neighbor is resident.
+ *
+ * @param {any[]} rows
+ * @param {number} w
+ * @param {number} windowRows
+ * @param {{ column: string, sqlType: string, desc: boolean, index: number } | null} seek
+ * @returns {{ value: unknown, after: boolean } | null}
+ */
+export function adjacentWindowAnchor(rows, w, windowRows, seek) {
+  if (!seek || windowRows <= 0) return null
+  if (w > 0) {
+    const prev = rows[w * windowRows - 1]
+    const v = prev ? prev[seek.index] : undefined
+    if (v !== undefined && v !== null) return { value: v, after: true }
+  }
+  const next = rows[(w + 1) * windowRows]
+  const vNext = next ? next[seek.index] : undefined
+  if (vNext !== undefined && vNext !== null) return { value: vNext, after: false }
+  return null
 }
 
 /**

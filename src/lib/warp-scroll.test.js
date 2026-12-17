@@ -57,6 +57,15 @@ describe('createWarpController', () => {
     expect(drop.scrubbing).toBe(false)
     expect(drop.justSettled).toBe(true)
   })
+
+  it('engages Warp Mode on frame 1 after idle when jumping far via native scrollbar', () => {
+    const warp = createWarpController()
+    warp.sample(0, 100, 500_000)
+    warp.stop() // idle pause resets timer but retains lastRow=0
+    const frame1 = warp.sample(50_000, 5000, 500_000)
+    expect(frame1.active).toBe(true)
+    expect(frame1.suppressFetch).toBe(true)
+  })
 })
 
 describe('landmarks & lookupLandmark', () => {
