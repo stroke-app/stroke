@@ -111,7 +111,7 @@
   style) floating over this bar, so it only reserves space for them here.
 -->
 <div
-  class="studio-chrome relative flex shrink-0 items-center border-b border-border/50 bg-panel h-(--app-titlebar-h) {isMac ? 'pr-[calc(16px*var(--app-scale))]' : 'pl-[calc(10px*var(--app-scale))] pr-0'} select-none"
+  class="studio-chrome relative flex shrink-0 items-center border-b border-border/50 bg-panel h-(--app-titlebar-h) {isMac ? 'pr-[calc(12px*var(--app-scale))]' : 'pl-[calc(12px*var(--app-scale))] pr-0'} select-none"
   data-studio-chrome
   style:--spacing="calc(4px * var(--app-scale, 1))"
   data-studio-region="titlebar"
@@ -128,8 +128,8 @@
     <!-- The lights sit over the sidebar's top row when it is open; with it
          hidden they are over this bar, so it leaves them room. -->
     <div class="flex shrink-0 items-center self-stretch" bind:clientWidth={leftW}>
-      <!-- 78px at every zoom: the OS draws the lights at a fixed size. -->
-      {#if !sidebarWidth && !fullscreen}<div class="w-[78px] shrink-0"></div>{/if}
+      <!-- 84px at every zoom: clears macOS traffic lights cleanly with native breathing room. -->
+      {#if !sidebarWidth && !fullscreen}<div class="w-[84px] shrink-0"></div>{/if}
     </div>
 
     <!-- The content's top row: where you are, left-aligned from the sidebar's
@@ -177,16 +177,16 @@
        or the controls on the right ended up beside the menus. -->
   <div class={isMac && tabStrip ? 'w-2 shrink-0' : 'min-w-0 flex-1'} data-tauri-drag-region></div>
 
-  <!-- Right: trial pill + Chat -->
-  <div class="flex shrink-0 items-center gap-[calc(8px*var(--app-scale))] self-stretch" bind:clientWidth={rightW}>
+  <!-- Right: workspace mark, account menu, and Windows/Linux caption controls -->
+  <div class="flex shrink-0 items-center gap-[calc(6px*var(--app-scale))] self-stretch" bind:clientWidth={rightW}>
 
     <!-- Workspace, then the app menu (account, settings, theme, help). -->
     <WorkspaceSwitcher {connections} compact />
-    <TitleBarMenu actions={menuActions} class="size-[calc(28px*var(--app-scale))]" />
+    <TitleBarMenu actions={menuActions} class="size-[calc(26px*var(--app-scale))]" />
 
     {#if isTauri && !isMac}
-      <!-- Windows-style caption buttons: full height, flush with the window's edge. -->
-      <div class="ml-2 flex self-stretch">
+      <!-- Windows/Linux caption buttons: full height, separated cleanly from the account cluster. -->
+      <div class="ml-1.5 flex self-stretch border-l border-border/40 pl-1">
         <WindowControls />
       </div>
     {/if}

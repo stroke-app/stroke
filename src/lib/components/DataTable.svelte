@@ -9545,6 +9545,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
 <div class="flex min-h-0 flex-1 overflow-hidden">
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+  <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
   <ContextMenu.Root
     onOpenChange={(open) => {
       contextMenuOpen = open;
@@ -10306,22 +10307,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
             </div>
           {/if}
 
-          <!-- Empty states -->
-          {#if loading && columns.length === 0 && (!hasHeldFrame || loadingVisible)}
-            <!-- The table is loading: one look, the spinner and a line of text,
-                 centred over a solid panel. A brand-new tab shows it at once;
-                 a table switch keeps the last frame for the 220ms grace window
-                 so a quick load never flashes, then shows this - never the old
-                 table's rows under the new table's name. -->
-            <!-- Not click-through, so the Glass themes frost it like any other
-                 covering surface instead of showing the old table through it. -->
-            <div class="absolute inset-0 z-[3] flex flex-col bg-panel" role="status" aria-busy="true">
-              <TableLoading {embedded} onstop={embedded ? null : onstopload} />
-            </div>
-          {:else if loading && columns.length === 0}
-            <!-- Under the grace window: the last frame stays as it is. A quick
-                 load lands before anything changes; a slow one gets the
-                 placeholder rows above - one loading look, not three. -->
+          <!-- Empty states (initial full-table loading overlay lives on the
+               non-scrolling viewport wrapper outside `tableContainer` below so
+               it never shifts with scrollTop, scrollLeft, or scrollbar gutters). -->
+          {#if loading && columns.length === 0}
+            <!-- Handled by the pinned viewport overlay below. -->
           {:else if !loading && columns.length === 0 && finishedLoad}
             <!-- A table with no columns at all is legal in Postgres (TimescaleDB's
                  cache_inval_* tables are exactly that). It drew as a blank pane
@@ -10954,6 +10944,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       {/if}
     </ContextMenu.Content>
   </ContextMenu.Root>
+
+  {#if loading && columns.length === 0 && (!hasHeldFrame || loadingVisible)}
+    <!-- Pinned to the non-scrolling grid viewport (outside `tableContainer`) so
+         the spinner stays dead-center with zero vertical/horizontal shift, and
+         skips the second delay when `loadingVisible` already waited 220ms. -->
+    <div class="absolute inset-0 z-[12] flex flex-col bg-panel" role="status" aria-busy="true">
+      <TableLoading {embedded} delay={!loadingVisible} onstop={embedded ? null : onstopload} />
+    </div>
+  {/if}
+  </div>
 
 <!-- Related-rows dock, sits BELOW the scroll container in this flex column, so
      it never scrolls with the grid and the grid never fights its inner scroll.

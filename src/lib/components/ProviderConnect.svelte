@@ -768,17 +768,17 @@
     </ProviderAuthPanel>
 
   {:else if phase === 'selecting' || phase === 'building' || phase === 'password'}
-    <!-- Connected account: brand mark, who you are, sign out. A plain row over
-         a hairline, not a boxed card (T3's settings rows): the form below is
-         the content, this is just whose account it is. -->
-    <div class="flex items-center gap-3 border-b border-border/50 pb-3">
-      <DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />
+    <!-- Connected account card matching CloudflareLogin's clean surface hierarchy. -->
+    <div class="flex items-center gap-3 rounded-lg border border-border/60 bg-card/45 px-4 py-3">
+      <div class="grid size-9 shrink-0 place-items-center rounded-lg border border-border/50 bg-muted/35">
+        <DbIcon id={provider} class={cn('size-4.5 shrink-0', engineTint(provider))} />
+      </div>
       <div class="min-w-0 flex-1">
         <p class="flex items-center gap-2 text-ui-sm font-medium text-foreground">
           {meta?.name}
-          <span class="inline-flex items-center gap-1.5 text-ui-2xs font-normal text-success"><span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>Connected</span>
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-ui-3xs font-medium text-success"><span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>Connected</span>
         </p>
-        <p class="truncate text-ui-xs text-muted-foreground">{creatingDb ? 'Create a database' : 'Pick a database to connect'}</p>
+        <p class="mt-0.5 truncate text-ui-xs text-muted-foreground">{creatingDb ? 'Create a database' : 'Pick a database to connect'}</p>
       </div>
       <Button variant="ghost" size="sm" class="shrink-0 text-muted-foreground hover:text-foreground" onclick={() => (confirmSignOut = true)}>
         <LogOut class="size-3.5 shrink-0" aria-hidden="true" />
@@ -804,7 +804,7 @@
             autocomplete="current-password"
             autofocus
             placeholder="Database password"
-            class= "field-surface h-9 w-full bg-muted/30 pl-3 pr-9 text-ui-xs outline-none transition-[border-color] focus:"
+            class="field-surface h-9 w-full rounded-lg bg-background/60 pl-3 pr-9 text-ui-xs outline-none transition-[border-color] focus:border-ring"
             onkeydown={(e) => { if (e.key === 'Enter') confirmPassword() }}
           />
           <button
@@ -850,35 +850,34 @@
 
     <!-- Database picker: the same searchable dropdown the D1 flow uses. -->
     {:else if databases.length > 0}
-      <!-- A field-width control, not a full-bleed bar: capped at 28rem so the
-           name, the chevron and the list below sit where the eye reads, and the
-           menu opens at the trigger's width (with a floor for long names). -->
-      <div class="flex min-w-0 flex-col gap-1.5">
+      <div class="flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/30 p-4">
         <div class="flex h-7 items-center gap-1.5">
-          <span id="pc-db-label" class="flex items-baseline gap-1.5 text-ui-xs font-medium text-foreground/80">
+          <span id="pc-db-label" class="flex items-center gap-1.5 text-ui-xs font-medium text-foreground/85">
             Database
-            <span class="text-ui-2xs tabular-nums text-muted-foreground">{databases.length}</span>
+            <span class="rounded-md bg-muted/60 px-1.5 py-px font-mono text-ui-3xs tabular-nums text-muted-foreground">{databases.length}</span>
           </span>
-          {#if spec}
-            <Button
-              variant="ghost"
-              size="xs"
-              class="ml-auto text-muted-foreground"
-              disabled={phase === 'building'}
-              onclick={() => (creatingDb = true)}
-            >
-              <Plus class="size-3 shrink-0" aria-hidden="true" />
-              New database
-            </Button>
-          {/if}
-          <button
-          type="button"
-          class="{spec ? '' : 'ml-auto '}inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-          title="Refresh the list"
-          aria-label="Refresh databases"
-          disabled={refreshing}
-          onclick={async () => { refreshing = true; try { await loadDatabases({ quiet: true }) } finally { refreshing = false } }}
-        ><RefreshCw class={cn('size-3.5 shrink-0', refreshing && 'animate-spin')} /></button>
+          <div class="ml-auto flex items-center gap-1">
+            {#if spec}
+              <Button
+                variant="ghost"
+                size="xs"
+                class="h-6 px-2 text-muted-foreground hover:text-foreground"
+                disabled={phase === 'building'}
+                onclick={() => (creatingDb = true)}
+              >
+                <Plus class="size-3 shrink-0" aria-hidden="true" />
+                New
+              </Button>
+            {/if}
+            <button
+              type="button"
+              class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              title="Refresh databases"
+              aria-label="Refresh databases"
+              disabled={refreshing}
+              onclick={async () => { refreshing = true; try { await loadDatabases({ quiet: true }) } finally { refreshing = false } }}
+            ><RefreshCw class={cn('size-3.5 shrink-0', refreshing && 'animate-spin')} /></button>
+          </div>
         </div>
         <SearchableMenu
           items={dbItems}
@@ -895,7 +894,7 @@
               type="button"
               aria-labelledby="pc-db-label"
               disabled={phase === 'building'}
-              class="field-surface flex h-9 w-full items-center gap-2 bg-muted/25 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none disabled:opacity-60 data-[state=open]:border-ring"
+              class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/60 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none disabled:opacity-60 data-[state=open]:border-ring"
             >
               <DbIcon id={provider} class={cn('size-4 shrink-0', selectedDbName ? 'text-foreground' : 'text-muted-foreground')} />
               <span class={cn('min-w-0 flex-1 truncate', selectedDbName ? 'font-medium text-foreground' : 'text-muted-foreground')}>

@@ -476,18 +476,18 @@
     </ProviderAuthPanel>
 
   {:else if phase === 'selecting'}
-    <!-- Connected account: brand mark, who you are, sign out. -->
-    <div class="flex items-center gap-3 rounded-lg border border-border/60 bg-muted/15 p-3">
-      <div class="grid size-8 shrink-0 place-items-center">
+    <!-- Connected account card: clean icon badge, status pill, sign out. -->
+    <div class="flex items-center gap-3 rounded-lg border border-border/60 bg-card/45 px-4 py-3">
+      <div class="grid size-9 shrink-0 place-items-center rounded-lg border border-border/50 bg-muted/35">
         <DbIcon id="d1" class={cn('size-4.5 shrink-0', engineTint("d1"))} />
       </div>
       <div class="min-w-0 flex-1">
         <p class="flex items-center gap-2 text-ui-sm font-medium text-foreground">
           Cloudflare
-          <span class="inline-flex items-center gap-1.5 text-ui-2xs font-normal text-success"><span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>Connected</span>
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-ui-3xs font-medium text-success"><span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>Connected</span>
         </p>
         {#if email}
-          <p class="truncate text-ui-xs text-muted-foreground">{email}</p>
+          <p class="mt-0.5 truncate text-ui-xs text-muted-foreground">{email}</p>
         {/if}
       </div>
       <Button variant="ghost" size="sm" class="shrink-0 text-muted-foreground hover:text-foreground" onclick={() => (confirmSignOut = true)}>
@@ -496,15 +496,13 @@
       </Button>
     </div>
 
-    <!-- Account and database side by side, as wide as the card above. -->
-    <div class={cn('grid gap-3', accounts.length > 1 && 'sm:grid-cols-2')}>
+    <!-- Account and database picker card. -->
+    <div class={cn('grid gap-4 rounded-lg border border-border/60 bg-card/30 p-4', accounts.length > 1 && 'sm:grid-cols-2')}>
     <!-- Account selector -->
     {#if accounts.length > 1}
       <div class="flex min-w-0 flex-col gap-1.5">
-        <!-- Label rows are a fixed h-7 everywhere, buttons or not, so fields
-             side by side start on the same line. -->
         <div class="flex h-7 items-center">
-          <span class="text-ui-xs font-medium text-foreground/80">Account</span>
+          <span class="text-ui-xs font-medium text-foreground/85">Account</span>
         </div>
         <SearchableMenu
           items={accounts.map((a) => ({ value: a.id, label: a.name }))}
@@ -517,7 +515,7 @@
             <button
               {...props}
               type="button"
-              class="field-surface flex h-9 w-full items-center gap-2 bg-muted/25 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none data-[state=open]:border-ring"
+              class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/60 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none data-[state=open]:border-ring"
             >
               <span class={cn('min-w-0 flex-1 truncate', !selectedAccountId && 'text-muted-foreground')}>
                 {selectedAccountName || 'Select an account'}
@@ -533,28 +531,35 @@
         </SearchableMenu>
       </div>
     {:else if accounts.length === 1}
-      <p class="text-ui-xs text-muted-foreground">Account · <span class="text-foreground/80">{accounts[0].name}</span></p>
+      <p class="text-ui-xs text-muted-foreground">Account · <span class="font-medium text-foreground/85">{accounts[0].name}</span></p>
     {/if}
 
     <!-- Database selector -->
     {#if selectedAccountId}
       <div class="flex min-w-0 flex-col gap-1.5">
         <div class="flex h-7 items-center gap-1.5">
-          <span class="flex items-baseline gap-1.5 text-ui-xs font-medium text-foreground/80">D1 database{#if databases.length}<span class="text-ui-2xs tabular-nums text-muted-foreground">{databases.length}</span>{/if}</span>
-          {#if databases.length > 0 && !creatingDb}
-            <Button variant="ghost" size="xs" class="ml-auto text-muted-foreground" onclick={() => (creatingDb = true)}>
-              <Plus class="size-3 shrink-0" aria-hidden="true" />
-              New database
-            </Button>
-          {/if}
-          <button
-          type="button"
-          class="{databases.length > 0 && !creatingDb ? '' : 'ml-auto '}inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-          title="Refresh the list"
-          aria-label="Refresh databases"
-          disabled={loadingDbs || refreshing}
-          onclick={async () => { refreshing = true; try { await selectAccount(selectedAccountId) } finally { refreshing = false } }}
-        ><RefreshCw class={cn('size-3.5 shrink-0', (loadingDbs || refreshing) && 'animate-spin')} /></button>
+          <span class="flex items-center gap-1.5 text-ui-xs font-medium text-foreground/85">
+            D1 database
+            {#if databases.length}
+              <span class="rounded-md bg-muted/60 px-1.5 py-px font-mono text-ui-3xs tabular-nums text-muted-foreground">{databases.length}</span>
+            {/if}
+          </span>
+          <div class="ml-auto flex items-center gap-1">
+            {#if databases.length > 0 && !creatingDb}
+              <Button variant="ghost" size="xs" class="h-6 px-2 text-muted-foreground hover:text-foreground" onclick={() => (creatingDb = true)}>
+                <Plus class="size-3 shrink-0" aria-hidden="true" />
+                New
+              </Button>
+            {/if}
+            <button
+              type="button"
+              class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              title="Refresh databases"
+              aria-label="Refresh databases"
+              disabled={loadingDbs || refreshing}
+              onclick={async () => { refreshing = true; try { await selectAccount(selectedAccountId) } finally { refreshing = false } }}
+            ><RefreshCw class={cn('size-3.5 shrink-0', (loadingDbs || refreshing) && 'animate-spin')} /></button>
+          </div>
         </div>
 
         {#if creatingDb}
@@ -581,7 +586,7 @@
               <button
                 {...props}
                 type="button"
-                class="field-surface flex h-9 w-full items-center gap-2 bg-muted/25 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none data-[state=open]:border-ring"
+                class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/60 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none data-[state=open]:border-ring"
               >
                 <DbIcon id="d1" class={cn('size-4 shrink-0', selectedDbName ? 'text-foreground' : 'text-muted-foreground')} />
                 <span class={cn('min-w-0 flex-1 truncate', selectedDbName ? 'font-medium text-foreground' : 'text-muted-foreground')}>
@@ -597,11 +602,9 @@
             {/snippet}
           </SearchableMenu>
         {:else if loadingDbs}
-          <!-- Hold the control's footprint while the list loads so the form does
-               not jump once the databases arrive. -->
-                 <div class= "field-surface flex h-9 w-full items-center gap-2 bg-muted/15 pl-3 pr-2.5 text-ui-xs text-muted-foreground">
-            <Loader2 class="loading-reveal size-3.5 shrink-0 animate-spin" />
-            <span class="loading-reveal min-w-0 flex-1 truncate">Loading databases…</span>
+          <div class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/40 pl-3 pr-2.5 text-ui-xs text-muted-foreground">
+            <Loader2 class="size-3.5 shrink-0 animate-spin" />
+            <span class="min-w-0 flex-1 truncate">Loading databases…</span>
           </div>
         {:else}
           <!-- The same shape as the sidebar's empty tabs: a mark, a title, one
