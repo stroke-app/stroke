@@ -59,7 +59,6 @@
   } from '$lib/stores/table-prefs.js'
   import { toast } from '$lib/components/ui/sonner/toast.svelte.js'
   import { selectAllInFocus } from '$lib/select-all.js'
-  import { startTelemetry, track } from '$lib/telemetry.js'
   import Sidebar from './Sidebar.svelte'
   import TabBar from './TabBar.svelte'
   import PaneLayout from './PaneLayout.svelte'
@@ -137,7 +136,6 @@
   // the first time their tab is opened - see the {#await import()} blocks below.
   // This keeps those large libraries out of the startup bundle and idle memory.
   import AlertTriangle from '@lucide/svelte/icons/triangle-alert'
-  import Lock from '@lucide/svelte/icons/lock'
   import { setConnRoute,
     disconnectPostgres,
     prewarmDns,
@@ -335,11 +333,9 @@
     refreshConnectionsFromDisk,
   } from '$lib/stores/connections.js'
   import { workspaces, activeWorkspaceId, setActiveWorkspace, workspaceOf } from '$lib/stores/workspaces.js'
-  import { hasPro, FREE_CONNECTION_LIMIT } from '$lib/stores/license.js'
   import { engineSupports, engineLabel, isKeyValue } from '$lib/db-capabilities.js'
   import { engineId } from '$lib/connection-provider.js'
   import * as Dialog from '$lib/components/ui/dialog/index.js'
-  import KeyRound from '@lucide/svelte/icons/key-round'
   import {
     connectPostgres,
     connectSqlite,
@@ -850,7 +846,6 @@
   let showMyShares = $state(false)
   let showDisconnectDialog = $state(false)
   let showAiModelSettings = $state(false)
-  let showProGate = $state(false)
   // ── Dialogs loaded on first use ─────────────────────────────────────────
   // Settings, the command palette, the AI settings and a few one-off dialogs
   // were in the startup bundle (about 210KB of the 1.3MB entry) although none
@@ -1496,9 +1491,6 @@
   }
 
   onMount(() => {
-    // Anonymous, opt-out, and a no-op when the setting is off. See telemetry.js
-    // for what it does and does not send.
-    startTelemetry()
     let unlisten = () => {}
     void (async () => {
       try {
@@ -3250,7 +3242,6 @@ let rowSearch = $state('')
     // What a connect opens by itself: anything else is the user's.
     const automatic = (/** @type {any} */ t) => t.kind === 'welcome' || t.kind === 'redis' || t.kind === 'dynamodb' || (t.kind === 'docs' && !t.collection)
     if (!tabs.every(automatic)) return
-    const pro = $hasPro
     const listed = new Set(tables.map((t) => t.name))
     const sqlTabs = kept.some((k) => k.kind === 'sql') ? restoreSqlTabs() : []
     let si = 0
@@ -3270,8 +3261,6 @@ let rowSearch = $state('')
         const name = k.collection ?? ''
         tab = { ...createDocsTab(), collection: name, title: name ? name.slice(name.lastIndexOf('.') + 1) : 'Browse' }
       } else if (PAGE_KINDS.has(k.kind)) {
-        // Pages behind Pro open only with it, as they do from the palette.
-        if (!pro && k.kind !== 'redis' && k.kind !== 'dynamodb') continue
         tab = createKindTab(/** @type {any} */ (k.kind))
       }
       if (!tab) continue
@@ -3794,7 +3783,6 @@ let rowSearch = $state('')
   createCommandHotkey('ai.panel', (e) => {
     if (!connection) return
     e.preventDefault()
-    if (!$hasPro) { showProGate = true; return }
     if (aiMode) exitAiMode()
     else enterAiMode()
   })
@@ -5543,7 +5531,6 @@ let rowSearch = $state('')
 
   /** AI chat: a tab beside the others, or the window's AI mode. */
   function openAiTab() {
-    if (!$hasPro) { showProGate = true; return }
     if ($appAiInTab && connection) {
       if (aiMode) exitAiMode()
       openSingletonTab({ find: findAiTab, create: createAiTab })
@@ -5571,7 +5558,6 @@ let rowSearch = $state('')
    */
   function openSingletonTab({ find, create, capability, capabilityFirst = false }) {
     if (capabilityFirst && capability && !capability()) return
-    if (!$hasPro) { showProGate = true; return }
     if (!capabilityFirst && capability && !capability()) return
     const existing = find(tabs)
     if (existing) { void activateTab(existing.id); return }
@@ -5728,9 +5714,7 @@ let rowSearch = $state('')
     clearTableEditor()
   }
 
-  /** License activation page. Deliberately NOT via openSingletonTab - that
-   *  helper is pro-gated, and this tab exists precisely for non-Pro users. */
-  /** Account & license with no connection open: there are no tabs then, so it
+  /** The Account page. With no connection open there are no tabs, so it
    *  opens as a page over the connect screen instead. */
   let accountPageOpen = $state(false)
   $effect(() => { if (connection) untrack(() => (accountPageOpen = false)) })
@@ -5818,7 +5802,6 @@ let rowSearch = $state('')
   }
 
   function openDiagramsTab() {
-    if (!$hasPro) { showProGate = true; return }
     const existing = findDiagramsTab(tabs)
     if (existing) { activateTab(existing.id); return }
     const tab = createDiagramsTab()
@@ -5831,7 +5814,6 @@ let rowSearch = $state('')
   }
 
   function openNewNotebookTab() {
-    if (!$hasPro) { showProGate = true; return }
     saveActiveTabState()
     dropWelcomeTabs()
     const nb = createNotebook()
@@ -5842,7 +5824,6 @@ let rowSearch = $state('')
   }
 
   async function openNotebookFromFile() {
-    if (!$hasPro) { showProGate = true; return }
     try {
       const result = await openNotebookFile()
       if (!result) return
@@ -6467,7 +6448,6 @@ let rowSearch = $state('')
    *   duplicate?: boolean, viewMode?: string }} [options]
    */
   async function openTableTab(schema, table, options = {}) {
-    track('table_open')
     const { filters = null, resetQuery = false, search = null, duplicate = false, viewMode = null, expandSingleRow: openSingleRow = false } = options
     // `duplicate` forces a second tab for a table that is already open - used when
     // the request comes from inside that table's own tab (e.g. "Open table" in the
@@ -9036,7 +9016,6 @@ let rowSearch = $state('')
   }
 
   async function runSqlOnTab(overrideSql) {
-    track('sql_run')
     const sqlRan = typeof overrideSql === 'string' && overrideSql.trim() ? overrideSql : sqlText
     if (!connection || !sqlRan.trim()) return
     // Run to the painted result, for the perf log (off unless profiling). Ends
@@ -10105,7 +10084,6 @@ let rowSearch = $state('')
     conn = await withSecrets(conn)
     // Which engines get used, never which servers. The event name is the whole
     // payload - there is no field here that could carry a host or a database.
-    track(`connect_${conn.type === 'cockroachdb' ? 'cockroachdb' : conn.type}`)
     if (conn.type === 'sqlite') await connectSqlite(conn)
     else if (conn.type === 'd1') await connectD1(conn)
     else if (conn.type === 'libsql') await connectLibSql(conn)
@@ -11497,7 +11475,6 @@ let rowSearch = $state('')
   bind:initialUri={connectionModalUri}
   bind:initialName={connectionModalName}
   onconnected={(conn, id) => onConnected(conn, id)}
-  maxConnections={$hasPro ? Infinity : FREE_CONNECTION_LIMIT}
   activeConnectionName={connection ? (connection.name || connection.database || connection.host || connection.filePath || 'Connected') : ''}
   ondisconnect={requestDisconnect}
   onremoved={handleConnectionRemoved}
@@ -11680,36 +11657,6 @@ let rowSearch = $state('')
 {/if}
 <MySharesDialog bind:open={showMyShares} />
 
-<Dialog.Root bind:open={showProGate} closeOnEscape={true} closeOnOutsideClick={true}>
-  <Dialog.Portal>
-    <Dialog.Overlay class="fixed inset-0 z-50 bg-black/65" />
-    <Dialog.Content class="fixed inset-0 m-auto h-fit z-50 w-full max-w-sm rounded-2xl border border-border/60 bg-background p-5 elevate-3-rim outline-none">
-      <div class="mb-5 flex size-10 items-center justify-center rounded-lg border border-warning/20 bg-warning/10">
-        <Lock class="size-5 text-warning" />
-      </div>
-      <h2 class="mb-1.5 text-ui-sm font-semibold text-foreground">Stroke Pro required</h2>
-      <p class="mb-5 text-ui-xs leading-relaxed text-muted-foreground">This feature is not available on the free plan. Upgrade to Stroke Pro to unlock AI, dashboards, ORM runner, schema explorer, and more.</p>
-      <div class="flex items-center gap-2">
-        <button
-          onclick={() => (showProGate = false)}
-          class= "field-surface flex h-8 flex-1 items-center justify-center bg-muted/50 px-4 text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          Back
-        </button>
-        <button
-          onclick={() => {
-            showProGate = false
-            openLicenseTab()
-          }}
-          class="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 text-ui-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 active:bg-primary/80"
-        >
-          <KeyRound class="size-3" />
-          Activate Pro
-        </button>
-      </div>
-    </Dialog.Content>
-  </Dialog.Portal>
-</Dialog.Root>
 
 <!-- Lazy: it embeds the code editor, and a static import here put all of
      CodeMirror (~620 KB) into the startup bundle for a dialog rarely opened. -->
@@ -11983,7 +11930,7 @@ let rowSearch = $state('')
           </div>
         {/snippet}
       <Sidebar
-        aiInTab={$appAiInTab && $hasPro}
+        aiInTab={$appAiInTab}
         aiTabActive={activeTab?.kind === 'ai'}
         aiChatId={aiChatId}
         aiChatMatch={aiChatMatch}
@@ -12121,8 +12068,8 @@ let rowSearch = $state('')
             <ArrowLeft class="size-3.5 shrink-0" /> Back
           </button>
         </div>
-        {#await import('./LicensePage.svelte')}<TabLoading />{:then { default: LicensePage }}
-          <LicensePage />
+        {#await import('./AccountPage.svelte')}<TabLoading />{:then { default: AccountPage }}
+          <AccountPage />
         {/await}
       </div>
     {/if}
@@ -12626,8 +12573,8 @@ let rowSearch = $state('')
       {#if activeTab?.kind === 'license'}
         <div class="flex min-h-0 flex-1 flex-col">
           <svelte:boundary failed={tabError}>
-            {#await import('./LicensePage.svelte')}<TabLoading />{:then { default: LicensePage }}
-              <LicensePage />
+            {#await import('./AccountPage.svelte')}<TabLoading />{:then { default: AccountPage }}
+              <AccountPage />
             {/await}
           </svelte:boundary>
         </div>
@@ -12940,7 +12887,6 @@ let rowSearch = $state('')
             tabName={activeTab?.kind === 'sql' && /** @type {any} */ (activeTab).renamed ? activeTab.title : ''}
             onfixwithai={handleFixWithAi}
             onrevertrun={revertSqlRun}
-            onprorequired={() => (showProGate = true)}
           />
           {/await}
           </svelte:boundary>

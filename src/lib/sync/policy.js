@@ -5,8 +5,8 @@
  * The app settings that follow the account: appearance, the editor and grid,
  * query behaviour. Not synced: window/zoom state, platform-specific defaults
  * (native scroll, menu bar), per-device behaviour (launch at login, updates,
- * MCP autostart, reconnect, timeouts), and consent choices (telemetry, agent
- * web access). AI keys never leave the keychain; AI profiles sync without them.
+ * MCP autostart, reconnect, timeouts), and consent choices (agent web
+ * access). AI keys never leave the keychain; AI profiles sync without them.
  */
 export const SYNCED_SETTINGS = /** @type {const} */ ([
   'theme', 'font', 'iconStyle', 'iconSet', 'motion', 'slidePanels', 'insetLayout', 'quitGuard',
@@ -36,7 +36,7 @@ export function pickSyncedSettings(s) {
 export function syncLabel(s, now = Date.now()) {
   switch (s.phase) {
     case 'signed-out': return 'Sync off'
-    case 'pro': return 'Sync needs Pro'
+    case 'unavailable': return 'Sync unavailable'
     case 'checking': return 'Checking sync…'
     case 'setup': return 'Sync not set up'
     case 'locked': return 'Sync locked'

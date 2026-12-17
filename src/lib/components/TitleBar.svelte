@@ -4,7 +4,6 @@
   import MessageSquare from '@lucide/svelte/icons/message-square'
   import { cn } from '$lib/utils.js'
   import { detectOs } from '$lib/platform.js'
-  import { isTrialActive, licenseStatus } from '$lib/stores/license.js'
   import Logo from './Logo.svelte'
   import AppMenuBar from './AppMenuBar.svelte'
   import { appMenuBar } from '$lib/stores/settings.js'
@@ -70,10 +69,6 @@
   const pageTitle = $derived(connected && activeTab ? tabDisplayTitle(activeTab) : '')
 
 
-  const trialDays = $derived(
-    $licenseStatus?.status === 'Trial' ? $licenseStatus.days_remaining : 0
-  )
-  const trialUrgent = $derived(trialDays <= 3)
 
   // The breadcrumb is centred on the whole bar, so its room is twice the
   // smaller of the two gaps between the centre and the controls on either side,

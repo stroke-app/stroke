@@ -60,8 +60,6 @@ export default {
   "settings.mcpConfig.desc": "データベースを外部の AI ツールに公開します。",
   "settings.aiModels": "AI モデル",
   "settings.aiModels.desc": "AI プロバイダーと API キーを設定します。",
-  "settings.license": "ライセンス",
-  "settings.license.desc": "Stroke のライセンスを有効化・管理します。",
   "settings.aboutStroke": "Stroke について",
   "settings.aboutStroke.desc": "バージョン、クレジット、リリースノート。",
   "settings.website": "Web サイト",

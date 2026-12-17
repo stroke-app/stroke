@@ -1,5 +1,5 @@
 <script>
-  // Scheduled backups for the open database (Pro). One line of header, one
+  // Scheduled backups for the open database (free with an account). One line of header, one
   // row per schedule, and a compact dialog to add or edit one. The schedule
   // and history live on stroke.click; this device runs the jobs for
   // connections saved on it (see $lib/stores/scheduled-backups.js).
@@ -12,9 +12,8 @@
   import { Input } from '$lib/components/ui/input/index.js'
   import * as Dialog from '$lib/components/ui/dialog/index.js'
   import SegmentedControl from './SegmentedControl.svelte'
-  import { isSignedIn, openManageAccount, signInWithToast } from '$lib/stores/account.js'
+  import { isSignedIn, signInWithToast } from '$lib/stores/account.js'
   import EmptyState from './EmptyState.svelte'
-  import { hasPaidPro, isTrialActive } from '$lib/stores/license.js'
   import {
     backupOverview, backupLoadError, runningJobId, refreshBackupJobs, saveBackupJob, patchBackupJob,
     deleteBackupJob, saveS3Keys, s3KeysRegion, describeCron, formatBytes, SCHEDULE_DRIVERS,
@@ -225,18 +224,14 @@
   <Button size="sm" onclick={() => void signInWithToast()}>Sign in</Button>
 {/snippet}
 
-{#snippet getPro()}
-  <Button variant="secondary" size="sm" onclick={() => void openManageAccount()}>Get Stroke Pro <ExternalLink class="size-3.5 shrink-0" /></Button>
-{/snippet}
-
 {#snippet addButton()}
   <Button size="sm" disabled={atLimit} onclick={() => void openForm()}><Plus class="size-3.5 shrink-0" />Add schedule</Button>
 {/snippet}
 
 {#if !$isSignedIn}
-  {@render message('Sign in for scheduled backups', 'They come with Stroke Pro on your account.', signInButton)}
-{:else if !$hasPaidPro || overview?.pro === false}
-  {@render message('Scheduled backups need Stroke Pro', $isTrialActive ? "The free trial doesn't include them. Up to 10 databases, to Stroke Cloud or your own S3." : 'Up to 10 databases, to Stroke Cloud or your own S3.', getPro)}
+  {@render message('Sign in for scheduled backups', 'Free with a Stroke account. Up to 10 databases, to Stroke Cloud or your own S3.', signInButton)}
+{:else if overview?.pro === false}
+  {@render message("Scheduled backups aren't available", "They aren't available for this account right now. Try again later.")}
 {:else if !connection}
   {@render message('Save this connection first', 'Schedules run on saved connections.')}
 {:else if !supported}

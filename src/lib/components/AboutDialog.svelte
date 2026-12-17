@@ -1,10 +1,9 @@
 <script>
   import { onMount } from 'svelte'
   import * as Dialog from '$lib/components/ui/dialog/index.js'
-  import { licenseStatus } from '$lib/stores/license.js'
   import Logo from './Logo.svelte'
-  import ShieldCheck from '@lucide/svelte/icons/shield-check'
-  import Clock from '@lucide/svelte/icons/clock'
+  import Heart from '@lucide/svelte/icons/heart'
+  import sponsors from '$lib/sponsors.json'
   import ExternalLink from '@lucide/svelte/icons/external-link'
 
   let { open = $bindable(false), onopenreport = () => {} } = $props()
@@ -25,8 +24,9 @@
     open = next
   }
 
-  const isValid = $derived($licenseStatus?.status === 'Valid')
-  const isTrial = $derived($licenseStatus?.status === 'Trial')
+  /** People who bought Stroke before it went free and chose to be listed. Bundled, so no network call. */
+  /** @type {{ name: string, url?: string }[]} */
+  const founding = sponsors.founding ?? []
 </script>
 
 <Dialog.Root {open} onOpenChange={handleOpenChange} closeOnEscape={true}>
@@ -41,43 +41,19 @@
       </div>
     </div>
 
-    <!-- Plan: it comes from the signed-in account. -->
-    <div class="px-6 pt-5 pb-6">
+    <div class="flex flex-col gap-4 px-6 pt-5 pb-6">
+      <p class="text-ui-xs leading-relaxed text-muted-foreground text-pretty">
+        Free and open source under the Apache-2.0 license. No telemetry: Stroke sends nothing about you or your databases.
+      </p>
 
-      {#if !$licenseStatus}
-        <!-- Loading -->
-        <div class="flex items-center gap-2 text-ui-2xs text-muted-foreground">
-          <span class="size-3 animate-spin rounded-full border border-border border-t-muted-foreground inline-block shrink-0"></span>
-          Checking your plan…
-        </div>
-
-      {:else if isValid}
-        <dl class="grid grid-cols-[6rem_1fr] gap-x-4 gap-y-2.5 text-ui-xs">
-          <dt class="text-muted-foreground">Plan</dt>
-          <dd class="flex min-w-0 items-center gap-2 text-foreground">
-            <ShieldCheck class="size-3.5 shrink-0 text-success" aria-hidden="true" />
-            <span class="capitalize">{$licenseStatus.plan ?? 'Pro'}</span>
-            <span class="text-muted-foreground">·</span>
-            <span>{$licenseStatus.expires_at ? `until ${new Date($licenseStatus.expires_at * 1000).toLocaleDateString()}` : 'Lifetime'}</span>
-          </dd>
-          <dt class="text-muted-foreground">Account</dt>
-          <dd class="min-w-0 truncate text-foreground" title={$licenseStatus.email}>{$licenseStatus.email}</dd>
-        </dl>
-
-      {:else if isTrial}
-        <div class="flex items-center justify-between">
-          <span class="flex items-center gap-2 text-ui-xs font-medium text-foreground">
-            <Clock class="size-3.5 shrink-0 text-warning" aria-hidden="true" />Free trial
-          </span>
-          <span class="text-ui-3xs text-muted-foreground">
-            {$licenseStatus.days_remaining}d left
-          </span>
-        </div>
-
-      {:else}
-        <div>
-          <p class="text-ui-xs font-medium text-foreground">No Stroke Pro on this account</p>
-          <p class="mt-0.5 text-ui-2xs text-muted-foreground">Free features only.</p>
+      {#if founding.length}
+        <div class="flex flex-col gap-2">
+          <h2 class="flex items-center gap-1.5 text-ui-3xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+            <Heart class="size-3 shrink-0" aria-hidden="true" />Founding sponsors
+          </h2>
+          <p class="text-ui-xs leading-relaxed text-foreground">
+            {#each founding as f, i (f.name)}{#if f.url}<a href={f.url} target="_blank" rel="noopener noreferrer" class="underline-offset-2 hover:underline">{f.name}</a>{:else}{f.name}{/if}{i < founding.length - 1 ? ', ' : ''}{/each}
+          </p>
         </div>
       {/if}
     </div>

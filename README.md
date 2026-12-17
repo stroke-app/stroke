@@ -17,7 +17,7 @@ Built in Rust, with no Electron and no JVM: it starts in about a second, stays l
 [![Release](https://img.shields.io/github/v/release/stroke-app/stroke?label=release&color=ffc107&labelColor=1d1d1f)](https://github.com/stroke-app/stroke/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/stroke-app/stroke/total?color=ffc107&labelColor=1d1d1f)](https://github.com/stroke-app/stroke/releases)
 [![Platforms](https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-1d1d1f?labelColor=1d1d1f)](#install)
-[![License](https://img.shields.io/badge/license-Stroke%20License-1d1d1f?labelColor=1d1d1f)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-1d1d1f?labelColor=1d1d1f)](LICENSE)
 
 [**Download**](https://stroke.click/download) · [Website](https://stroke.click) · [Features](https://stroke.click/features) · [Changelog](https://stroke.click/changelog) · [Docs](https://stroke.click/docs)
 
@@ -159,7 +159,7 @@ The package follows stable releases, and updates come through Nix rather than fr
 
 </details>
 
-Every feature is free for 30 days. After that, [Stroke Pro](https://stroke.click/pricing) is $9.99 once, with every update included.
+Stroke is free and open source, with no telemetry. Every feature works without an account. A free account is only needed for the services that store your data on stroke.click: sync across devices, scheduled cloud backups and shared links.
 
 <details>
 <summary><b>Stroke Nightly</b>: try what's coming</summary>
@@ -211,8 +211,12 @@ On Arch, `npm run tauri:build:arch` avoids an AppImage linker issue. `npm run ta
 
 Fixes, features and docs are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the dev setup, including one-command Docker test databases, and the PR checklist. Bugs and ideas go in [issues](https://github.com/stroke-app/stroke/issues), and the [roadmap](https://stroke.click/roadmap) shows what's next.
 
-Stroke is built by one developer. [Sponsors](https://stroke.click/sponsors) keep it signed on macOS and Windows.
+Stroke is built by one developer. [Sponsors](https://stroke.click/sponsors) keep it free, and keep it signed on macOS and Windows. Thank you to the founding sponsors who bought Stroke before it went free.
 
 ## License
 
-Stroke is source-available under the [Stroke License](LICENSE). You can do anything you like with the source code, including reusing it in your own free or paid projects. If you publish a work derived from it, say that it comes from Stroke. If you publish a compiled app built from it, it must not contain malware, must not be called Stroke or look like it, and must keep Stroke's trial and license-key payments intact and free to users, unless it is a substantial improvement in its own right. Stroke is not open source by the OSI definition. A [Stroke Pro](https://stroke.click/pricing) license buys a key for the app and funds development.
+Stroke is open source under the [Apache License 2.0](LICENSE). The Stroke name, logo and icon are not covered by the license: see [TRADEMARK.md](TRADEMARK.md) before publishing a fork.
+
+### Privacy
+
+Stroke has no telemetry and sends no usage data. On its own it only checks GitHub Releases for updates (you can turn that off in Settings). Everything else happens when you use a feature that needs the network: connecting to a database, the AI assistant (which talks to the provider you pick), sharing a link, or signing in. Your connections, queries and data stay on your machine.

@@ -936,7 +936,6 @@ pub fn run() {
             db::terminal::terminal_open,
             db::terminal::terminal_install_client,
             db::terminal::terminal_close,
-            commands::check_license_status,
             account::account_sign_in,
             account::account_cancel_sign_in,
             account::account_status,

@@ -3,7 +3,7 @@
   "private": true,
   "version": "3.9.4",
   "description": "Fast, minimal desktop database client for PostgreSQL, MySQL, SQLite, D1, and more",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "homepage": "https://stroke.click",
   "repository": {
     "type": "git",
