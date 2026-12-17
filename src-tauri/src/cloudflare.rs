@@ -29,9 +29,11 @@ const CF_REVOKE_URL: &str = "https://dash.cloudflare.com/oauth2/revoke";
 const CF_SCOPES: &str = "account:read user:read d1:write offline_access";
 // How long to wait for the user to authorize before giving up
 const AUTH_TIMEOUT_SECS: u64 = 300;
-// Cloudflare has pre-registered http://localhost:{PORT}/oauth/callback for this
-// client ID - the exact same ports Wrangler CLI uses. A random port is rejected.
-const CF_CALLBACK_PORTS: &[u16] = &[8976, 8977, 8978, 8979, 8980];
+// Cloudflare registered exactly one redirect for this client ID, the one
+// Wrangler uses: http://localhost:8976/oauth/callback. Any other port fails on
+// Cloudflare's side with "redirect_uri does not match", so when 8976 is busy
+// the sign-in has to stop here with a clear message instead of falling back.
+const CF_CALLBACK_PORTS: &[u16] = &[8976];
 
 // ── Keychain keys ─────────────────────────────────────────────────────────────
 
@@ -306,10 +308,9 @@ pub async fn cloudflare_start_oauth(app: tauri::AppHandle) -> Result<CfOAuthStat
         .await
         .map_err(|_| {
             format!(
-                "Could not bind to any of the pre-registered callback ports ({}-{}). \
-                 Close other Wrangler or Stroke processes and try again.",
-                CF_CALLBACK_PORTS[0],
-                CF_CALLBACK_PORTS[CF_CALLBACK_PORTS.len() - 1]
+                "Port {} is in use, and Cloudflare only accepts sign-ins on that port. \
+                 Close `wrangler login`, another Stroke window or Stroke Nightly, then try again.",
+                CF_CALLBACK_PORTS[0]
             )
         })?;
     let redirect_uri = format!("http://localhost:{port}/oauth/callback");
