@@ -987,16 +987,21 @@ fn is_copy_from_stdin(stmt: &str) -> bool {
         && stmt.to_ascii_lowercase().contains("from stdin")
 }
 
-/// A SQLite `CREATE TRIGGER … BEGIN … END` holds `;`-terminated statements and
-/// only ends at the `;` after its END. True while that END is still to come
-/// (BEGIN/CASE open a level, END closes one; quoted text is skipped).
+/// A statement whose body holds `;`-terminated statements and only ends at
+/// the `;` after its END: a SQLite `CREATE TRIGGER … BEGIN … END`, or a
+/// Postgres `CREATE FUNCTION|PROCEDURE … BEGIN ATOMIC … END` (what
+/// pg_get_functiondef writes for SQL-standard bodies). True while that END is
+/// still to come. BEGIN (in a function, only BEGIN ATOMIC) and CASE open a
+/// level, END closes one; quoted and dollar-quoted text is skipped.
 fn trigger_body_open(stmt: &str) -> bool {
-    let head = head_lower(stmt, 40);
+    let head = head_lower(stmt, 60);
     let head = head.split_whitespace().collect::<Vec<_>>();
     let is_trigger = matches!(head.as_slice(), ["create", "trigger", ..] | ["create", "temp" | "temporary", "trigger", ..]);
-    if !is_trigger { return false; }
+    let is_routine = matches!(head.as_slice(), ["create", "function" | "procedure", ..] | ["create", "or", "replace", "function" | "procedure", ..]);
+    if !is_trigger && !is_routine { return false; }
     let b = stmt.as_bytes();
     let (mut i, mut depth) = (0usize, 0i32);
+    let mut prev_begin = false;
     while i < b.len() {
         match b[i] {
             q @ (b'\'' | b'"' | b'`' | b'[') => {
@@ -1005,17 +1010,41 @@ fn trigger_body_open(stmt: &str) -> bool {
                 while i < b.len() && b[i] != close { i += 1; }
                 i += 1;
             }
+            b'$' if is_routine => {
+                // A dollar-quoted body (`AS $$ … $$`) is one opaque string.
+                let mut j = i + 1;
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') { j += 1; }
+                if j < b.len() && b[j] == b'$' && !(i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
+                    let tag = &stmt[i..=j];
+                    i = match stmt[j + 1..].find(tag) { Some(off) => j + 1 + off + tag.len(), None => b.len() };
+                } else {
+                    i += 1;
+                }
+            }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let s = i;
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
                 let w = &stmt[s..i];
-                if w.eq_ignore_ascii_case("begin") || w.eq_ignore_ascii_case("case") { depth += 1; }
+                if is_routine {
+                    if prev_begin && w.eq_ignore_ascii_case("atomic") { depth += 1; }
+                    prev_begin = w.eq_ignore_ascii_case("begin");
+                    if w.eq_ignore_ascii_case("case") && depth > 0 { depth += 1; }
+                    else if w.eq_ignore_ascii_case("end") && depth > 0 { depth -= 1; }
+                } else if w.eq_ignore_ascii_case("begin") || w.eq_ignore_ascii_case("case") { depth += 1; }
                 else if w.eq_ignore_ascii_case("end") { depth -= 1; }
             }
             _ => i += 1,
         }
     }
     depth > 0
+}
+
+/// `CREATE [OR REPLACE] RULE`: its multi-action form `DO ( a; b )` holds
+/// `;`s inside parentheses, the only place Postgres allows that.
+fn is_create_rule(stmt: &str) -> bool {
+    let head = head_lower(stmt, 40);
+    let head = head.split_whitespace().collect::<Vec<_>>();
+    matches!(head.as_slice(), ["create", "rule", ..] | ["create", "or", "replace", "rule", ..])
 }
 
 impl<'a> Iterator for Splitter<'a> {
@@ -1028,6 +1057,8 @@ impl<'a> Iterator for Splitter<'a> {
         let mut cur = String::new();
         let mut seg = self.pos;
         let mut i = self.pos;
+        // Parenthesis depth outside quotes and comments (for CREATE RULE).
+        let mut parens = 0i32;
 
         loop {
             if i >= n {
@@ -1076,8 +1107,9 @@ impl<'a> Iterator for Splitter<'a> {
                     seg = i;
                     continue;
                 }
-                if trigger_body_open(s) {
-                    // `;` inside a SQLite trigger body: keep reading.
+                if trigger_body_open(s) || (parens > 0 && is_create_rule(s)) {
+                    // `;` inside a trigger or BEGIN ATOMIC body, or inside a
+                    // rule's parenthesised actions: keep reading.
                     cur.push_str(&src[i - self.delim.len()..i]);
                     seg = i;
                     continue;
@@ -1092,12 +1124,17 @@ impl<'a> Iterator for Splitter<'a> {
 
             match c {
                 b'\'' => {
+                    // E'…' always takes backslash escapes, whatever the dialect
+                    // (Postgres escape strings), unless the E ends an identifier.
+                    let e_string = i > 0 && (b[i - 1] == b'E' || b[i - 1] == b'e')
+                        && !(i > 1 && (b[i - 2].is_ascii_alphanumeric() || b[i - 2] == b'_' || b[i - 2] >= 0x80));
+                    let backslash = self.esc == Escapes::Backslash || e_string;
                     i += 1;
                     while i < n {
                         let c = b[i];
                         // A backslash consumes whatever follows it, so an escaped
                         // quote can't be mistaken for the end of the literal.
-                        if self.esc == Escapes::Backslash && c == b'\\' { i += 2; continue; }
+                        if backslash && c == b'\\' { i += 2; continue; }
                         if c == b'\'' {
                             if b.get(i + 1) == Some(&b'\'') { i += 2; continue; }
                             i += 1;
@@ -1171,6 +1208,8 @@ impl<'a> Iterator for Splitter<'a> {
                 }
                 b'\n' => { self.line_start = true; i += 1; }
                 b' ' | b'\t' | b'\r' => { i += 1; }
+                b'(' => { parens += 1; self.line_start = false; i += 1; }
+                b')' => { parens -= 1; self.line_start = false; i += 1; }
                 _ => { self.line_start = false; i += 1; }
             }
         }
@@ -3772,6 +3811,40 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_begin_atomic_function_body_together() {
+        let sql = "CREATE OR REPLACE FUNCTION public.add_atomic(a integer, b integer)\n RETURNS integer\n LANGUAGE sql\nBEGIN ATOMIC\n SELECT 1;\n SELECT (a + b);\nEND;\nSELECT 42;";
+        let v = split(sql);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].ends_with("SELECT (a + b);\nEND"), "{v:?}");
+        assert_eq!(v[1], "SELECT 42");
+        // CASE … END inside the body doesn't close it early.
+        let v = split("CREATE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END; SELECT 3;");
+        assert_eq!(v.len(), 2, "{v:?}");
+        // A dollar-quoted body is left alone, whatever words it holds.
+        let v = split("CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$; SELECT 2;");
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    #[test]
+    fn e_strings_take_backslash_escapes() {
+        let v = split("INSERT INTO t VALUES (E'it\\'s; fine');\nSELECT 42;");
+        assert_eq!(v, vec!["INSERT INTO t VALUES (E'it\\'s; fine')".to_string(), "SELECT 42".into()]);
+        // A column ending in e before a plain string is not an E string.
+        let v = split("SELECT name='a\\'; SELECT 2;");
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    #[test]
+    fn keeps_a_multi_action_rule_together() {
+        let v = split("CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO log VALUES (1); INSERT INTO log VALUES (2));\nSELECT 1;");
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].ends_with("INSERT INTO log VALUES (2))"), "{v:?}");
+        // Any other statement still ends at its `;`, even with a stray paren.
+        let v = split("SELECT (1; SELECT 2;");
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    #[test]
     fn strips_line_comments() {
         let s = split("SELECT 1; -- a trailing note\nSELECT 2;");
         assert_eq!(s, vec!["SELECT 1".to_string(), "SELECT 2".to_string()]);
@@ -4552,6 +4625,40 @@ mod tests {
         export_postgres(&rep, &src, None, None, &ExportOptions::default(), &mut out).await.unwrap();
         let full = String::from_utf8(out.finish().unwrap().0).unwrap();
         assert!(full.contains("unused_seq") && full.contains("ALTER SEQUENCE \"public\".\"customers_id_seq\" OWNED BY \"public\".\"customers\".\"id\""), "{full}");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// A SQL-standard (BEGIN ATOMIC) function survives backup and restore, and
+    /// a hand-written script with an E'' string and a multi-action rule
+    /// restores statement by statement.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_restore_splits_bodies_and_strings_right() {
+        let setup = r#"
+            CREATE TABLE t (v text);
+            CREATE FUNCTION add_atomic(a int, b int) RETURNS int LANGUAGE sql
+            BEGIN ATOMIC SELECT 1; SELECT CASE WHEN a > 0 THEN a + b ELSE b END; END;
+            CREATE VIEW sums AS SELECT add_atomic(1, 2) AS s;
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("split", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        let q = "SELECT * FROM sums";
+        assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await);
+
+        let script = "CREATE TABLE log (n int);\n\
+                      CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO log VALUES (1); INSERT INTO log VALUES (2));\n\
+                      INSERT INTO t VALUES (E'it\\'s; fine');\n\
+                      SELECT 42;";
+        let res = import_postgres(&Reporter::silent(), &dst, script).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let v: String = sqlx::query_scalar("SELECT v FROM t").fetch_one(&dst).await.unwrap();
+        assert_eq!(v, "it's; fine");
+        // The restore loads with session_replication_role = replica, so the
+        // rule fires only for inserts made afterwards.
+        sqlx::query("INSERT INTO t VALUES ('x')").execute(&dst).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM log").fetch_one(&dst).await.unwrap();
+        assert_eq!(n, 2);
         src.close().await;
         dst.close().await;
     }

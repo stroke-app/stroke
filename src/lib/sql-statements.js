@@ -30,6 +30,9 @@ export function splitSqlStatements(text) {
   let depth = 0
   /** Whether the statement being read has a body; worked out at its first BEGIN, CASE or END. @type {boolean | null} */
   let compound = null
+  // Parenthesis depth outside quotes and comments: a multi-action CREATE RULE
+  // holds `;`s inside `DO ( … )`, the only place SQL allows that.
+  let parens = 0
 
   /** @param {number} end exclusive boundary (just past the `;` or EOF) */
   function flush(end) {
@@ -76,11 +79,16 @@ export function splitSqlStatements(text) {
       } else {
         i++
       }
+    } else if (ch === '(' || ch === ')') {
+      parens += ch === '(' ? 1 : -1
+      i++
     } else if (ch === ';') {
       i++
       if (depth > 0) continue
+      if (parens > 0 && CREATE_RULE.test(text.slice(start, i))) continue
       flush(i)
       compound = null
+      parens = 0
     } else if (/[A-Za-z_]/.test(ch) && (i === 0 || !/\w/.test(text[i - 1]))) {
       WORD.lastIndex = i
       const word = /** @type {RegExpExecArray} */ (WORD.exec(text))[0].toUpperCase()
@@ -114,6 +122,7 @@ export function splitSqlStatements(text) {
 }
 
 const WORD = /\w+/y
+const CREATE_RULE = /^\s*create\s+(or\s+replace\s+)?rule\b/i
 const NEXT_WORD = /\s*(\w*)/y
 
 /**
