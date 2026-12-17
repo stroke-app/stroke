@@ -45,6 +45,7 @@ pub mod ssh_tunnel;
 pub mod local_scan;
 pub mod pg_ext_types;
 pub mod pg_wire;
+pub mod pg_ddl;
 pub mod geo;
 pub mod import;
 pub mod terminal;

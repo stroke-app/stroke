@@ -1488,25 +1488,7 @@ fn catalog_or_warn<T>(res: Result<Vec<T>, sqlx::Error>, rep: &Reporter, out: &mu
     }
 }
 
-#[derive(Debug, Clone)]
-struct PgCol {
-    name: String,
-    typ: String,
-    nullable: bool,
-    default: Option<String>,
-    identity: bool,
-    generated: bool,
-    base: String,
-}
-
-#[derive(Debug, Clone)]
-struct PgTable {
-    schema: String,
-    name: String,
-    est_rows: Option<i64>,
-    cols: Vec<PgCol>,
-    pk: Vec<String>,
-}
+use super::pg_ddl::{self, PgTable};
 
 /// Every foreign key in the given schemas as a ready-to-run ALTER TABLE.
 ///
@@ -1522,7 +1504,7 @@ const PG_FK_SQL: &str = r#"
     FROM pg_catalog.pg_constraint c
     JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
-    WHERE c.contype = 'f' AND n.nspname = ANY($1)
+    WHERE c.contype = 'f' AND n.nspname = ANY($1) AND c.conparentid = 0
     ORDER BY n.nspname, t.relname, c.conname
 "#;
 
@@ -1534,6 +1516,9 @@ async fn export_postgres(
     opts: &ExportOptions,
     out: &mut Out,
 ) -> Result<Stats, String> {
+    // Catalog reads go through one connection whose search_path is only
+    // pg_catalog, so every name the server deparses comes schema-qualified.
+    let mut cat = pg_ddl::catalog_conn(pool).await?;
     let schemas: Vec<String> = if let Some(s) = schema_filter {
         vec![s.to_string()]
     } else {
@@ -1543,7 +1528,7 @@ async fn export_postgres(
                AND nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%' \
              ORDER BY nspname"
         )
-        .fetch_all(pool).await.map_err(|e| e.to_string())?
+        .fetch_all(&mut *cat).await.map_err(|e| e.to_string())?
     };
 
     rep.log("info", format!("Starting PostgreSQL export ({} schema{})…", schemas.len(), if schemas.len() == 1 { "" } else { "s" }));
@@ -1576,7 +1561,7 @@ async fn export_postgres(
          JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace \
          WHERE e.extname <> 'plpgsql' ORDER BY e.oid"
     )
-    .fetch_all(pool).await;
+    .fetch_all(&mut *cat).await;
     let exts = catalog_or_warn(res, rep, out, "extensions");
     if !exts.is_empty() {
         out.push_str("-- Extensions\n");
@@ -1588,7 +1573,7 @@ async fn export_postgres(
 
     // ── Catalog: one query per object kind for every schema at once. Per-table
     // lookups cost three round trips a table, which on a far host is seconds.
-    let tables = pg_load_tables(pool, &schemas, table_filter).await?;
+    let tables = pg_ddl::load_tables(&mut cat, &schemas, table_filter).await?;
     let exported: std::collections::HashSet<(String, String)> =
         tables.iter().map(|t| (t.schema.clone(), t.name.clone())).collect();
 
@@ -1604,7 +1589,7 @@ async fn export_postgres(
                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') \
              GROUP BY n.nspname, t.typname ORDER BY 1, 2"
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let enums = catalog_or_warn(res, rep, out, "enum types");
         if !enums.is_empty() {
             out.push_str("-- Custom enum types\n");
@@ -1642,7 +1627,7 @@ async fn export_postgres(
             ORDER BY 1, 2
             "#,
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let seqs = catalog_or_warn(res, rep, out, "sequences");
         let mut created = false;
         for r in &seqs {
@@ -1686,7 +1671,10 @@ async fn export_postgres(
 
     // ── Tables ──
     if opts.include_schema {
-        for t in &tables { out.push_str(&pg_create_table(t)); }
+        for t in &tables {
+            out.push_str(&pg_ddl::create_table_sql(t, true, |k| exported.contains(k), &[]));
+            out.push_str(&pg_ddl::comments_sql(t));
+        }
         out.push('\n');
     }
 
@@ -1717,15 +1705,20 @@ async fn export_postgres(
              JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
              WHERE n.nspname = ANY($1) AND NOT ix.indisprimary \
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits pi WHERE pi.inhrelid = i.oid) \
              ORDER BY 1, 2, i.relname"
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let indexes = catalog_or_warn(res, rep, out, "indexes");
         let mut first = true;
         for (schema, table, def) in &indexes {
             if !exported.contains(&(schema.clone(), table.clone())) { continue; }
             if first { out.push_str("-- Indexes\n"); first = false; }
+            // A partitioned table's index is written ON ONLY the parent; built
+            // without ONLY it cascades to every partition, which is why the
+            // partitions' own copies are left out above.
             let safe = def
+                .replacen(" ON ONLY ", " ON ", 1)
                 .replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
                 .replacen("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1);
             out.push_str(&safe);
@@ -1735,7 +1728,7 @@ async fn export_postgres(
 
         // ── Foreign keys ── (last, once every table and row is in place)
         let res = sqlx::query_as::<_, (String, String, String)>(PG_FK_SQL)
-            .bind(&schemas).fetch_all(pool).await;
+            .bind(&schemas).fetch_all(&mut *cat).await;
         let fks = catalog_or_warn(res, rep, out, "foreign keys");
         let mut first = true;
         for (schema, table, def) in &fks {
@@ -1757,7 +1750,7 @@ async fn export_postgres(
                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') \
              ORDER BY 1, 2"
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let views = catalog_or_warn(res, rep, out, "views");
         if !views.is_empty() {
             out.push_str("-- Views\n");
@@ -1780,7 +1773,7 @@ async fn export_postgres(
                                  AND d.objid = p.oid AND d.deptype = 'e') \
              ORDER BY n.nspname, p.proname"
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let funcs = catalog_or_warn(res, rep, out, "functions/procedures");
         if !funcs.is_empty() {
             out.push_str("-- Functions & Procedures\n");
@@ -1801,9 +1794,10 @@ async fn export_postgres(
              JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = ANY($1) AND NOT t.tgisinternal \
+               AND COALESCE((pg_catalog.to_jsonb(t) ->> 'tgparentid')::oid, 0) = 0 \
              ORDER BY 1, 2, t.tgname"
         )
-        .bind(&schemas).fetch_all(pool).await;
+        .bind(&schemas).fetch_all(&mut *cat).await;
         let triggers = catalog_or_warn(res, rep, out, "triggers");
         let mut first = true;
         for (schema, table, def) in &triggers {
@@ -1817,108 +1811,6 @@ async fn export_postgres(
 
     out.check()?;
     Ok(stats)
-}
-
-/// Tables (with columns and primary keys) in the given schemas, filtered by name.
-async fn pg_load_tables(pool: &sqlx::PgPool, schemas: &[String], filter: Option<&[String]>) -> Result<Vec<PgTable>, String> {
-    let rows = sqlx::query(
-        "SELECT n.nspname::text, c.relname::text, \
-                CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::bigint END \
-         FROM pg_catalog.pg_class c \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = ANY($1) AND c.relkind = 'r' AND NOT c.relispartition \
-           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') \
-         ORDER BY 1, 2"
-    )
-    .bind(schemas).fetch_all(pool).await.map_err(|e| e.to_string())?;
-
-    let mut tables: Vec<PgTable> = rows.iter().filter_map(|r| {
-        let schema: String = r.try_get(0).ok()?;
-        let name: String = r.try_get(1).ok()?;
-        if !filter.map_or(true, |f| f.iter().any(|x| *x == name)) { return None; }
-        Some(PgTable { schema, name, est_rows: r.try_get(2).ok().flatten(), cols: Vec::new(), pk: Vec::new() })
-    }).collect();
-    if tables.is_empty() { return Ok(tables); }
-
-    let index: std::collections::HashMap<(String, String), usize> = tables.iter().enumerate()
-        .map(|(i, t)| ((t.schema.clone(), t.name.clone()), i)).collect();
-
-    let col_rows = sqlx::query(r#"
-        SELECT
-            n.nspname::text,
-            c.relname::text,
-            a.attname::text,
-            format_type(a.atttypid, a.atttypmod),
-            NOT a.attnotnull AS nullable,
-            pg_get_expr(d.adbin, d.adrelid) AS col_default,
-            a.attidentity IN ('a','d') AS is_identity,
-            a.attgenerated <> '' AS is_generated,
-            format_type(a.atttypid, NULL) AS base_type
-        FROM pg_catalog.pg_attribute a
-        LEFT JOIN pg_catalog.pg_attrdef d
-            ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = ANY($1) AND c.relkind = 'r'
-          AND a.attnum > 0 AND NOT a.attisdropped
-        ORDER BY n.nspname, c.relname, a.attnum
-    "#)
-    .bind(schemas).fetch_all(pool).await.map_err(|e| e.to_string())?;
-    for r in &col_rows {
-        let key = (r.try_get::<String, _>(0).unwrap_or_default(), r.try_get::<String, _>(1).unwrap_or_default());
-        let Some(&i) = index.get(&key) else { continue };
-        tables[i].cols.push(PgCol {
-            name: r.try_get(2).unwrap_or_default(),
-            typ: r.try_get(3).unwrap_or_default(),
-            nullable: r.try_get(4).unwrap_or(true),
-            default: r.try_get(5).ok().flatten(),
-            identity: r.try_get(6).unwrap_or(false),
-            generated: r.try_get(7).unwrap_or(false),
-            base: r.try_get(8).unwrap_or_default(),
-        });
-    }
-
-    let pk_rows = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT n.nspname::text, t.relname::text, a.attname::text \
-         FROM pg_catalog.pg_constraint c \
-         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey) \
-         JOIN pg_catalog.pg_class t ON t.oid = c.conrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
-         WHERE c.contype = 'p' AND n.nspname = ANY($1) \
-         ORDER BY 1, 2, array_position(c.conkey, a.attnum)"
-    )
-    .bind(schemas).fetch_all(pool).await.unwrap_or_default();
-    for (schema, table, col) in pk_rows {
-        if let Some(&i) = index.get(&(schema, table)) { tables[i].pk.push(col); }
-    }
-    Ok(tables)
-}
-
-fn pg_create_table(t: &PgTable) -> String {
-    let mut col_defs: Vec<String> = Vec::with_capacity(t.cols.len() + 1);
-    for c in &t.cols {
-        let mut def = format!("    {} {}", qi(&c.name), c.typ);
-        if c.generated {
-            // A generated column computes itself. Emitting its expression as a
-            // DEFAULT instead would make the column writable and leave the
-            // restored table holding whatever the dump inserted.
-            if let Some(d) = &c.default { def.push_str(&format!(" GENERATED ALWAYS AS ({d}) STORED")); }
-            if !c.nullable { def.push_str(" NOT NULL"); }
-        } else {
-            if !c.nullable { def.push_str(" NOT NULL"); }
-            if c.identity {
-                def.push_str(" GENERATED BY DEFAULT AS IDENTITY");
-            } else if let Some(d) = &c.default {
-                def.push_str(&format!(" DEFAULT {d}"));
-            }
-        }
-        col_defs.push(def);
-    }
-    if !t.pk.is_empty() {
-        let pk = t.pk.iter().map(|c| qi(c)).collect::<Vec<_>>().join(", ");
-        col_defs.push(format!("    PRIMARY KEY ({pk})"));
-    }
-    format!("CREATE TABLE IF NOT EXISTS {} (\n{}\n);\n", qn(&t.schema, &t.name), col_defs.join(",\n"))
 }
 
 /// Copy every table's rows into the dump, `PG_PARALLEL` at a time.
@@ -1988,9 +1880,10 @@ async fn pg_copy_table(
     t: &PgTable,
 ) -> Result<(Chunk, u64), String> {
     let mut chunk = Chunk::new();
-    // A generated column rejects an explicit value, so it's left out of the copy.
-    let cols: Vec<&PgCol> = t.cols.iter().filter(|c| !c.generated).collect();
-    if cols.is_empty() || is_cancelled() {
+    // A generated column rejects an explicit value, so it's left out of the
+    // copy. A partitioned table holds no rows itself; its partitions do.
+    let cols: Vec<&pg_ddl::PgCol> = t.cols.iter().filter(|c| !c.is_generated()).collect();
+    if cols.is_empty() || t.is_partitioned() || is_cancelled() {
         return if is_cancelled() { Err("Cancelled".into()) } else { Ok((chunk, 0)) };
     }
     let target = qn(&t.schema, &t.name);
@@ -4199,6 +4092,99 @@ mod tests {
         for db in ["stroke_bk_src", "stroke_bk_dst"] {
             sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&admin).await.ok();
         }
+    }
+
+    /// Back up `setup` from a fresh database and restore it into another one.
+    /// Returns (source, restored copy, dump, restore errors). The databases
+    /// are dropped first, so a failed run leaves them behind for a look.
+    async fn pg_round_trip(tag: &str, setup: &str, opts: ExportOptions, filter: Option<&[String]>) -> Option<(sqlx::PgPool, sqlx::PgPool, String, Vec<String>)> {
+        let base = std::env::var("STROKE_TEST_PG_URL").ok()?;
+        let admin = sqlx::PgPool::connect(&format!("{base}/postgres")).await.unwrap();
+        let (src_db, dst_db) = (format!("stroke_bk_{tag}_src"), format!("stroke_bk_{tag}_dst"));
+        for db in [&src_db, &dst_db] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db} WITH (FORCE)")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        admin.close().await;
+        let src = sqlx::postgres::PgPoolOptions::new().max_connections(6).connect(&format!("{base}/{src_db}")).await.unwrap();
+        sqlx::raw_sql(setup).execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_postgres(&rep, &src, None, filter, &opts, &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(!dump.contains("WARNING: could not export") && !dump.contains("-- ERROR"), "export problem:\n{dump}");
+        let dst = sqlx::postgres::PgPoolOptions::new().max_connections(6).connect(&format!("{base}/{dst_db}")).await.unwrap();
+        let res = import_postgres(&rep, &dst, &dump).await.unwrap();
+        Some((src, dst, dump, res.errors))
+    }
+
+    /// Rows of `sql` as text, for comparing a source with its restored copy.
+    async fn pg_rows(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
+        sqlx::query_scalar::<_, String>(&format!("SELECT t::text FROM ({sql}) t")).fetch_all(pool).await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+
+    /// Partitioned tables (range, list, hash, default and sub-partitions),
+    /// inheritance, UNLOGGED, collations, comments, storage parameters and
+    /// identity columns all come back as they were.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_tables_keep_their_definition() {
+        let setup = r#"
+            CREATE TABLE events (id int, at date NOT NULL, note text) PARTITION BY RANGE (at);
+            CREATE TABLE events_2026 PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+            CREATE TABLE events_rest PARTITION OF events DEFAULT PARTITION BY LIST (note);
+            CREATE TABLE events_rest_a PARTITION OF events_rest FOR VALUES IN ('a');
+            CREATE TABLE events_rest_other PARTITION OF events_rest DEFAULT;
+            CREATE INDEX events_at ON events (at);
+            INSERT INTO events VALUES (1,'2026-05-01','hello'), (2,'2026-06-01','world'), (3,'2020-01-01','a'), (4,'2019-01-01','zz');
+            CREATE TABLE h (id int PRIMARY KEY) PARTITION BY HASH (id);
+            CREATE TABLE h0 PARTITION OF h FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+            CREATE TABLE h1 PARTITION OF h FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+            INSERT INTO h SELECT generate_series(1, 100);
+            CREATE TABLE parent_t (id int, name text);
+            CREATE TABLE child_t (extra int) INHERITS (parent_t);
+            INSERT INTO parent_t VALUES (1, 'p');
+            INSERT INTO child_t VALUES (2, 'c', 9);
+            CREATE UNLOGGED TABLE cache_t (k text PRIMARY KEY, email text COLLATE "C") WITH (fillfactor = 70);
+            INSERT INTO cache_t VALUES ('a', 'B'), ('b', 'a');
+            COMMENT ON TABLE cache_t IS 'it''s a cache';
+            COMMENT ON COLUMN cache_t.email IS 'who';
+            CREATE TABLE orders (id int GENERATED ALWAYS AS IDENTITY (START WITH 1000 INCREMENT BY 10) PRIMARY KEY, qty int);
+            INSERT INTO orders (qty) VALUES (1), (2);
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("tables", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT tableoid::regclass::text, * FROM events ORDER BY id",
+            "SELECT count(*), sum(id) FROM h0",
+            "SELECT tableoid::regclass::text, id, name FROM parent_t ORDER BY id",
+            "SELECT * FROM child_t",
+            "SELECT email FROM cache_t ORDER BY email",
+            "SELECT relname, relkind, relpersistence, reloptions, pg_get_partkeydef(oid), pg_get_expr(relpartbound, oid), obj_description(oid, 'pg_class') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') ORDER BY relname",
+            "SELECT inhrelid::regclass::text, inhparent::regclass::text FROM pg_inherits WHERE inhrelid::regclass::text NOT LIKE '%idx' AND inhrelid::regclass::text NOT LIKE '%pkey' ORDER BY 1",
+            "SELECT col_description('cache_t'::regclass, 2)",
+            "SELECT attrelid::regclass::text, attname, attidentity, attcollation::regcollation::text FROM pg_attribute WHERE attrelid IN ('orders'::regclass, 'cache_t'::regclass) AND attnum > 0 ORDER BY 1, attnum",
+            "SELECT seqstart, seqincrement FROM pg_sequence WHERE seqrelid = pg_get_serial_sequence('orders', 'id')::regclass",
+            "SELECT * FROM orders ORDER BY id",
+            "SELECT indexrelid::regclass::text FROM pg_index WHERE indrelid = 'events_2026'::regclass ORDER BY 1",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        // Still GENERATED ALWAYS: an explicit id is refused, the next one continues the sequence.
+        assert!(sqlx::query("INSERT INTO orders (id, qty) VALUES (5, 1)").execute(&dst).await.is_err());
+        let next: i32 = sqlx::query_scalar("INSERT INTO orders (qty) VALUES (3) RETURNING id").fetch_one(&dst).await.unwrap();
+        assert_eq!(next, 1020);
+
+        // A single partition picked: its parent comes along, the rows stay put.
+        let only: Vec<String> = vec!["events_2026".into()];
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_postgres(&rep, &src, None, Some(&only), &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
+        assert!(dump.contains("PARTITION BY RANGE (at)") && dump.contains("PARTITION OF \"public\".\"events\""), "{dump}");
+        src.close().await;
+        dst.close().await;
     }
 
     /// A role that row level security filters used to get a silently partial
