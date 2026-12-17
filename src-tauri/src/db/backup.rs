@@ -1599,12 +1599,6 @@ async fn export_postgres(
             out.push('\n');
         }
     }
-    if !domain_checks.is_empty() {
-        out.push_str("-- Domain constraints\n");
-        for c in &domain_checks { out.push_str(&pg_ddl::if_absent(c)); }
-        out.push('\n');
-    }
-
     // ── Sequences ── (created before the tables whose defaults call them)
     let mut setvals: Vec<String> = Vec::new();
     if opts.include_sequences {
@@ -1670,12 +1664,50 @@ async fn export_postgres(
         if created { out.push('\n'); }
     }
 
+    // ── Functions & Procedures ── before the tables: a column default, a
+    // generated column, an expression index or a CHECK may call one, and
+    // check_function_bodies is off, so a body may name tables not made yet.
+    // Those whose signature or SQL-standard body uses a table or view wait
+    // for it (stage 1 after the tables, stage 2 after the views).
+    let mut funcs: Vec<(i32, String)> = Vec::new();
+    let mut aggregates: Vec<String> = Vec::new();
+    if opts.include_functions {
+        let res = sqlx::query_as::<_, (i32, String)>(pg_ddl::FUNCTIONS_SQL).bind(&schemas).fetch_all(&mut *cat).await;
+        funcs = catalog_or_warn(res, rep, out, "functions/procedures");
+        let res = sqlx::query_scalar::<_, String>(pg_ddl::AGGREGATES_SQL).bind(&schemas).fetch_all(&mut *cat).await;
+        aggregates = catalog_or_warn(res, rep, out, "aggregates");
+    }
+    let write_funcs = |out: &mut Out, stage: i32| {
+        let mut first = true;
+        for (_, def) in funcs.iter().filter(|(s, _)| *s == stage) {
+            if first { out.push_str("-- Functions & Procedures\n"); first = false; }
+            // pg_get_functiondef already includes CREATE OR REPLACE FUNCTION
+            out.push_str(def.trim());
+            if !def.trim().ends_with(';') { out.push(';'); }
+            out.push_str("\n\n");
+        }
+    };
+    write_funcs(out, 0);
+    if !domain_checks.is_empty() {
+        out.push_str("-- Domain constraints\n");
+        for c in &domain_checks { out.push_str(&pg_ddl::if_absent(c)); }
+        out.push('\n');
+    }
+
     // ── Tables ──
     if opts.include_schema {
         for t in &tables {
             out.push_str(&pg_ddl::create_table_sql(t, true, |k| exported.contains(k), &[]));
             out.push_str(&pg_ddl::comments_sql(t));
         }
+        out.push('\n');
+    }
+    write_funcs(out, 1);
+    // Aggregates after every function they may be built from, before the
+    // views that call them.
+    if !aggregates.is_empty() {
+        out.push_str("-- Aggregates\n");
+        for a in &aggregates { out.push_str(&pg_ddl::if_absent(a)); }
         out.push('\n');
     }
 
@@ -1762,30 +1794,7 @@ async fn export_postgres(
         }
     }
 
-    // ── Functions & Procedures ──
-    if opts.include_functions {
-        let res = sqlx::query_as::<_, (String, String)>(
-            "SELECT p.proname::text, pg_get_functiondef(p.oid) \
-             FROM pg_catalog.pg_proc p \
-             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname = ANY($1) AND p.prokind IN ('f', 'p') \
-               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
-                               WHERE d.classid = 'pg_catalog.pg_proc'::regclass \
-                                 AND d.objid = p.oid AND d.deptype = 'e') \
-             ORDER BY n.nspname, p.proname"
-        )
-        .bind(&schemas).fetch_all(&mut *cat).await;
-        let funcs = catalog_or_warn(res, rep, out, "functions/procedures");
-        if !funcs.is_empty() {
-            out.push_str("-- Functions & Procedures\n");
-            for (_, def) in &funcs {
-                // pg_get_functiondef already includes CREATE OR REPLACE FUNCTION
-                out.push_str(def.trim());
-                if !def.trim().ends_with(';') { out.push(';'); }
-                out.push_str("\n\n");
-            }
-        }
-    }
+    write_funcs(out, 2);
 
     // ── Triggers ──
     if opts.include_triggers {
@@ -4222,6 +4231,46 @@ mod tests {
             assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
         }
         assert!(sqlx::query("INSERT INTO person (email) VALUES ('nope')").execute(&dst).await.is_err(), "domain CHECK lost");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Functions come before the tables whose defaults, generated columns and
+    /// indexes call them; those using a table or view row type wait for it;
+    /// aggregates come back and the views using them restore.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_functions_restore_before_their_users() {
+        let setup = r#"
+            SET check_function_bodies = false;
+            CREATE FUNCTION next_code() RETURNS text LANGUAGE sql AS $$ SELECT 'C-' || (SELECT count(*) FROM orders) $$;
+            CREATE FUNCTION twice(int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT $1 * 2 $$;
+            CREATE FUNCTION lower_trim(text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT lower(trim($1)) $$;
+            CREATE TABLE orders (id int PRIMARY KEY, code text DEFAULT next_code(), qty int,
+                                 dbl int GENERATED ALWAYS AS (twice(qty)) STORED, name text);
+            CREATE INDEX orders_name ON orders (lower_trim(name));
+            CREATE FUNCTION big_orders() RETURNS SETOF orders LANGUAGE sql AS $$ SELECT * FROM orders WHERE qty > 1 $$;
+            CREATE AGGREGATE textcat_all(text) (SFUNC = textcat, STYPE = text, INITCOND = '');
+            CREATE AGGREGATE sum_twice(int) (SFUNC = int4pl, STYPE = int, COMBINEFUNC = int4pl, PARALLEL = SAFE,
+                                             MSFUNC = int4pl, MINVFUNC = int4mi, MSTYPE = int);
+            CREATE VIEW all_codes AS SELECT textcat_all(code) AS codes, sum_twice(qty) AS s FROM orders;
+            CREATE FUNCTION codes_of() RETURNS SETOF all_codes LANGUAGE sql AS $$ SELECT * FROM all_codes $$;
+            INSERT INTO orders (id, qty, name) VALUES (1, 1, ' A '), (2, 3, 'b');
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("funcs", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        for q in [
+            "SELECT * FROM orders ORDER BY id",
+            "SELECT * FROM all_codes",
+            "SELECT * FROM big_orders()",
+            "SELECT * FROM codes_of()",
+            "SELECT indexdef FROM pg_indexes WHERE tablename = 'orders' ORDER BY 1",
+            "SELECT p.proname, a.aggtransfn::regproc::text, a.aggcombinefn::regproc::text, a.aggmtransfn::regproc::text, a.aggminvtransfn::regproc::text, a.agginitval, p.proparallel FROM pg_aggregate a JOIN pg_proc p ON p.oid = a.aggfnoid WHERE p.pronamespace = 'public'::regnamespace ORDER BY 1",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        let code: String = sqlx::query_scalar("INSERT INTO orders (id, qty) VALUES (3, 1) RETURNING code").fetch_one(&dst).await.unwrap();
+        assert_eq!(code, "C-2");
         src.close().await;
         dst.close().await;
     }

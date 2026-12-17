@@ -295,6 +295,68 @@ pub(crate) fn comments_sql(t: &PgTable) -> String {
     out
 }
 
+// ── Functions ───────────────────────────────────────────────────────────────
+
+/// `(stage, CREATE FUNCTION …)` for every function and procedure in `$1`.
+/// Stage 0 can be created before any table; 1 uses a table (its row type in
+/// the signature, or a table in a SQL-standard body) and 2 a view.
+pub(crate) const FUNCTIONS_SQL: &str = r#"
+    SELECT COALESCE((
+               SELECT max(CASE WHEN rc.relkind IN ('v', 'm') THEN 2 ELSE 1 END)
+               FROM pg_catalog.pg_depend d
+               LEFT JOIN pg_catalog.pg_type ty ON d.refclassid = 'pg_catalog.pg_type'::regclass AND ty.oid = d.refobjid
+               LEFT JOIN pg_catalog.pg_type et ON et.oid = ty.typelem AND ty.typlen = -1
+               JOIN pg_catalog.pg_class rc ON rc.oid = CASE WHEN d.refclassid = 'pg_catalog.pg_class'::regclass THEN d.refobjid
+                                                             ELSE COALESCE(NULLIF(ty.typrelid, 0), et.typrelid) END
+               WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'n'
+                 AND rc.relkind IN ('r', 'p', 'v', 'm', 'f')), 0)::int4,
+           pg_catalog.pg_get_functiondef(p.oid)
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = ANY($1) AND p.prokind IN ('f', 'p')
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                      WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+    ORDER BY n.nspname, p.proname, p.oid
+"#;
+
+/// `CREATE AGGREGATE …` for every user-defined aggregate in `$1`.
+/// pg_get_functiondef refuses aggregates, so this builds it from pg_aggregate.
+pub(crate) const AGGREGATES_SQL: &str = r#"
+    SELECT 'CREATE AGGREGATE ' || pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname)
+           || '(' || CASE WHEN p.pronargs = 0 THEN '*' ELSE pg_catalog.pg_get_function_identity_arguments(p.oid) END || ') ('
+           || pg_catalog.concat_ws(E',\n    ', E'\n    SFUNC = ' || a.aggtransfn::regproc::text,
+                'STYPE = ' || pg_catalog.format_type(a.aggtranstype, NULL),
+                CASE WHEN a.aggtransspace <> 0 THEN 'SSPACE = ' || a.aggtransspace END,
+                CASE WHEN a.aggfinalfn <> 0 THEN 'FINALFUNC = ' || a.aggfinalfn::regproc::text END,
+                CASE WHEN a.aggfinalfn <> 0 AND a.aggfinalextra THEN 'FINALFUNC_EXTRA' END,
+                CASE WHEN a.aggfinalfn <> 0 THEN 'FINALFUNC_MODIFY = ' || CASE a.aggfinalmodify WHEN 's' THEN 'SHAREABLE' WHEN 'w' THEN 'READ_WRITE' ELSE 'READ_ONLY' END END,
+                CASE WHEN a.aggcombinefn <> 0 THEN 'COMBINEFUNC = ' || a.aggcombinefn::regproc::text END,
+                CASE WHEN a.aggserialfn <> 0 THEN 'SERIALFUNC = ' || a.aggserialfn::regproc::text END,
+                CASE WHEN a.aggdeserialfn <> 0 THEN 'DESERIALFUNC = ' || a.aggdeserialfn::regproc::text END,
+                CASE WHEN a.agginitval IS NOT NULL THEN 'INITCOND = ' || pg_catalog.quote_literal(a.agginitval) END,
+                CASE WHEN a.aggmtransfn <> 0 THEN 'MSFUNC = ' || a.aggmtransfn::regproc::text END,
+                CASE WHEN a.aggminvtransfn <> 0 THEN 'MINVFUNC = ' || a.aggminvtransfn::regproc::text END,
+                CASE WHEN a.aggmtransfn <> 0 THEN 'MSTYPE = ' || pg_catalog.format_type(a.aggmtranstype, NULL) END,
+                CASE WHEN a.aggmtransspace <> 0 THEN 'MSSPACE = ' || a.aggmtransspace END,
+                CASE WHEN a.aggmfinalfn <> 0 THEN 'MFINALFUNC = ' || a.aggmfinalfn::regproc::text END,
+                CASE WHEN a.aggmfinalfn <> 0 AND a.aggmfinalextra THEN 'MFINALFUNC_EXTRA' END,
+                CASE WHEN a.aggmfinalfn <> 0 THEN 'MFINALFUNC_MODIFY = ' || CASE a.aggmfinalmodify WHEN 's' THEN 'SHAREABLE' WHEN 'w' THEN 'READ_WRITE' ELSE 'READ_ONLY' END END,
+                CASE WHEN a.aggminitval IS NOT NULL THEN 'MINITCOND = ' || pg_catalog.quote_literal(a.aggminitval) END,
+                CASE WHEN a.aggsortop <> 0 THEN (SELECT 'SORTOP = OPERATOR(' || pg_catalog.quote_ident(on_.nspname) || '.' || o.oprname || ')'
+                                                FROM pg_catalog.pg_operator o JOIN pg_catalog.pg_namespace on_ ON on_.oid = o.oprnamespace
+                                                WHERE o.oid = a.aggsortop) END,
+                CASE p.proparallel WHEN 's' THEN 'PARALLEL = SAFE' WHEN 'r' THEN 'PARALLEL = RESTRICTED' END,
+                CASE WHEN a.aggkind = 'h' THEN 'HYPOTHETICAL' END)
+           || E'\n)'
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    JOIN pg_catalog.pg_aggregate a ON a.aggfnoid = p.oid
+    WHERE n.nspname = ANY($1) AND p.prokind = 'a'
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                      WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+    ORDER BY n.nspname, p.proname, p.oid
+"#;
+
 // ── Types ───────────────────────────────────────────────────────────────────
 
 /// A user-defined enum, composite, domain or range type.
