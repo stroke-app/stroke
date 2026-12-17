@@ -2627,7 +2627,19 @@ async fn my_dump_table(
     }
     if !opts.include_data { return Ok((chunk, 0)); }
 
-    let q = format!("SELECT * FROM {}.{}", qb(schema), qb(table));
+    // Columns by name, never `*`: generated columns (STORED/VIRTUAL, MariaDB
+    // PERSISTENT) reject an explicit value on MySQL 8 (ERROR 3105, losing the
+    // whole batch), and `*` skips INVISIBLE columns.
+    let cols: Vec<(String, String)> = sqlx::query_as::<_, (String, String)>(
+        "SELECT CAST(COLUMN_NAME AS CHAR), CAST(EXTRA AS CHAR) FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION"
+    )
+    .bind(schema).bind(table).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
+    let cols: Vec<String> = cols.into_iter()
+        .filter(|(_, extra)| !extra.to_ascii_uppercase().contains("GENERATED"))
+        .map(|(c, _)| c).collect();
+    if cols.is_empty() { return Ok((chunk, 0)); }
+    let q = format!("SELECT {} FROM {}.{}", cols.iter().map(|c| qb(c)).collect::<Vec<_>>().join(", "), qb(schema), qb(table));
     let mut n = 0u64;
     let mut last = Instant::now();
     let res: Result<(), String> = async {
@@ -4819,6 +4831,45 @@ mod tests {
         src.close().await;
         dst.close().await;
         for db in ["stroke_bk_trunc_src", "stroke_bk_trunc_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
+        }
+    }
+
+    /// Generated columns stay out of the INSERTs (MySQL 8 rejects a value for
+    /// them, losing the whole batch) and INVISIBLE columns stay in.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_generated_and_invisible_columns_restore() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        for db in ["stroke_bk_gen_src", "stroke_bk_gen_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        let src = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_gen_src")).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE g (id int PRIMARY KEY, price int, qty int,
+                             total int GENERATED ALWAYS AS (price*qty) STORED,
+                             half int AS (price DIV 2) VIRTUAL,
+                             secret int INVISIBLE);
+             INSERT INTO g (id, price, qty, secret) VALUES (1, 10, 3, 42), (2, 7, 1, 43);",
+        ).execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_mysql(&rep, &src, Some("stroke_bk_gen_src"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap()
+            .replace("USE `stroke_bk_gen_src`;", "USE `stroke_bk_gen_dst`;");
+        let dst = sqlx::mysql::MySqlPoolOptions::new().max_connections(4).connect(&format!("{base}/stroke_bk_gen_dst")).await.unwrap();
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "restore errors: {:?}\n{dump}", res.errors);
+        let q = "SELECT CONCAT_WS('|', id, price, qty, total, half, secret) FROM g ORDER BY id";
+        let got: Vec<String> = sqlx::query_scalar(q).fetch_all(&dst).await.unwrap();
+        let want: Vec<String> = sqlx::query_scalar(q).fetch_all(&src).await.unwrap();
+        assert_eq!(got, want);
+        assert_eq!(got[0], "1|10|3|30|5|42");
+        src.close().await;
+        dst.close().await;
+        for db in ["stroke_bk_gen_src", "stroke_bk_gen_dst"] {
             sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
         }
     }
