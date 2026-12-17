@@ -1,13 +1,16 @@
 import { sqlCompletionSource } from '$lib/cm-sql-complete.js'
 import { isSqlDialect } from '$lib/sql-complete-data.js'
 import { suggest } from '$lib/terminal-complete.js'
+import { DSL_ENGINES, dslSuggest } from '$lib/cm-console-dsl.js'
 
 /**
  * Completion for the query console, by engine. SQL engines get the
  * statement-aware SQL source. MongoDB and Redis get their own shell's
  * vocabulary (the terminal's suggester: mongosh's `db.<coll>.<method>`,
- * operators and sampled fields; redis-cli's commands). Any other non-SQL
- * engine gets nothing: offering SELECT on Elasticsearch is worse than silence.
+ * operators and sampled fields; redis-cli's commands). Neo4j, Elasticsearch,
+ * OpenSearch, CouchDB, Firestore and InfluxDB get their console's own syntax
+ * (cm-console-dsl.js), and SQL only where that console also runs SQL.
+ * Anything else gets nothing: a wrong suggestion is worse than none.
  */
 
 /** @typedef {import('$lib/sql-complete-data.js').SqlSchemaHints} SqlSchemaHints */
@@ -19,6 +22,18 @@ const KIND = /** @type {Record<string, string>} */ ({
 
 /** How long a field lookup may hold the list (the SQL source's column wait). */
 const FIELD_WAIT_MS = 1500
+
+/** The statement around the caret: back to the previous blank line. @param {import('@codemirror/state').EditorState} state @param {number} pos */
+function statementBefore(state, pos) {
+  const line = state.doc.lineAt(pos)
+  let from = line.from
+  for (let n = line.number - 1; n >= 1; n--) {
+    const prev = state.doc.line(n)
+    if (!prev.text.trim()) break
+    from = prev.from
+  }
+  return state.sliceDoc(from, pos)
+}
 
 /** @param {string} dialect */
 function shellFor(dialect) {
@@ -64,12 +79,20 @@ function hasFields(hints, coll) {
  */
 export function consoleCompletionSource(getHints, getDialect) {
   const sqlSource = sqlCompletionSource(getHints, getDialect)
+  // For the SQL some non-SQL consoles also run (Elasticsearch SQL, InfluxQL).
+  const embeddedSql = sqlCompletionSource(getHints, () => 'postgres')
   /** Collections whose fields were asked for once; kept per editor, not per hints object. */
   const asked = new Set()
 
   return (context) => {
     const dialect = getDialect() || 'postgres'
     if (isSqlDialect(dialect)) return sqlSource(context)
+    if (DSL_ENGINES.has(dialect)) {
+      const got = dslSuggest(dialect, statementBefore(context.state, context.pos), getHints() ?? {})
+      if (!got) return null
+      if ('sql' in got) return embeddedSql(context)
+      return { from: context.pos - got.token.length, options: got.options, filter: false }
+    }
     const shell = shellFor(dialect)
     if (!shell) return null
     const text = shellLine(context.state, context.pos, shell)

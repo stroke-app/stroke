@@ -52,7 +52,10 @@ describe('consoleCompletionSource', () => {
   })
 
   it('never offers SQL on an engine without it', async () => {
+    // Elasticsearch/OpenSearch SQL and InfluxDB SQL/InfluxQL run in those consoles.
+    const runsSql = new Set(['elasticsearch', 'opensearch', 'influxdb'])
     for (const dialect of NOT_SQL) {
+      if (runsSql.has(dialect)) continue
       for (const doc of ['s', 'sel', 'SELECT', 'db.x', '']) {
         const got = (await labels(dialect, doc, { explicit: true })) ?? []
         const sql = got.filter((l) => SQL_KW_SET.has(l.toUpperCase()) && !['SET', 'GET', 'SELECT'].includes(l) || /^SELECT /.test(l))
@@ -72,5 +75,49 @@ describe('consoleCompletionSource', () => {
       const src = sqlCompletionSource(() => ({ tables: ['t'] }), () => dialect)
       expect(src(new CompletionContext(EditorState.create({ doc: 'SEL' }), 3, true)), dialect).toBe(null)
     }
+  })
+
+  it('completes Cypher: keywords, functions, labels and a bound label\'s properties', async () => {
+    const hints = { tables: ['Person', 'Movie'], columnsByTable: { Person: [{ name: 'name', type: 'string' }, { name: 'born', type: 'int' }], Movie: [{ name: 'title', type: 'string' }] } }
+    expect(await labels('neo4j', 'MAT', { hints })).toEqual(['MATCH'])
+    expect(await labels('neo4j', 'MATCH (p:Pe', { hints })).toEqual(['Person'])
+    expect(await labels('neo4j', 'MATCH (p:Person) WHERE p.', { hints })).toEqual(['name', 'born'])
+    expect(await labels('neo4j', 'MATCH (p:Person) RETURN coll', { hints })).toEqual(['collect('])
+    expect(await labels('neo4j', 'SEL', { hints })).toBe(null)
+  })
+
+  it('completes Elasticsearch requests, shell calls, query DSL and SQL', async () => {
+    const hints = { tables: ['logs', 'metrics'], columnsByTable: { logs: [{ name: 'level', type: 'keyword' }, { name: 'msg', type: 'text' }] } }
+    expect(await labels('elasticsearch', 'GE', { hints })).toEqual(['GET'])
+    expect(await labels('elasticsearch', 'GET lo', { hints })).toEqual(['logs'])
+    expect(await labels('elasticsearch', 'GET logs/_s', { hints })).toEqual(['_search', '_settings', '_stats'])
+    expect(await labels('opensearch', 'logs.se', { hints })).toEqual(['search('])
+    expect(await labels('elasticsearch', 'GET logs/_search\n{ "query": { "ma', { hints })).toEqual(['match', 'match_all', 'match_phrase', 'max'])
+    expect(await labels('elasticsearch', 'logs.search({"query": {"term": {"le', { hints })).toEqual(['level'])
+    expect(await labels('elasticsearch', 'SELECT level FR', { hints })).toContain('FROM')
+  })
+
+  it('completes CouchDB calls, Mango operators, fields and find options', async () => {
+    const hints = { tables: ['products'], columnsByTable: { products: [{ name: 'price', type: 'number' }] } }
+    expect(await labels('couchdb', 'prod', { hints })).toEqual(['products'])
+    expect(await labels('couchdb', 'products.f', { hints })).toEqual(['find('])
+    expect(await labels('couchdb', 'products.find({"pr', { hints })).toEqual(['price'])
+    expect(await labels('couchdb', 'products.find({"price": {"$g', { hints })).toEqual(['$gt', '$gte'])
+    expect(await labels('couchdb', 'products.find({"price": 1}, {"li', { hints })).toEqual(['limit'])
+  })
+
+  it('completes Firestore chains, fields and where() operators', async () => {
+    const hints = { tables: ['users'], columnsByTable: { users: [{ name: 'age', type: 'integer' }] } }
+    expect(await labels('firestore', 'us', { hints })).toEqual(['users'])
+    expect(await labels('firestore', 'users.wh', { hints })).toEqual(['where('])
+    expect(await labels('firestore', 'users.where("a', { hints })).toEqual(['age'])
+    expect(await labels('firestore', 'users.where("age", "array', { hints })).toEqual(['array-contains', 'array-contains-any'])
+  })
+
+  it('completes Flux on InfluxDB, and SQL otherwise', async () => {
+    const hints = { tables: ['cpu'], columnsByTable: { cpu: [{ name: 'usage', type: 'float' }] } }
+    expect(await labels('influxdb', 'from(bucket: "b") |> ran', { hints })).toEqual(['range('])
+    expect(await labels('influxdb', 'from(bucket: "b") |> filter(fn: (r) => r._measurement == "c', { hints })).toEqual(['cpu'])
+    expect(await labels('influxdb', 'SELECT usage FR', { hints })).toContain('FROM')
   })
 })
