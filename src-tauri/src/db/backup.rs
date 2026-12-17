@@ -1577,31 +1577,32 @@ async fn export_postgres(
     let exported: std::collections::HashSet<(String, String)> =
         tables.iter().map(|t| (t.schema.clone(), t.name.clone())).collect();
 
-    // ── Enums ──
+    // ── Types ── enums, composites, domains and ranges, each after the
+    // types it's built from. A table using one can't be created without it.
+    let mut domain_checks: Vec<String> = Vec::new();
     if opts.include_enums {
-        let res = sqlx::query_as::<_, (String, String, Vec<String>)>(
-            "SELECT n.nspname::text, t.typname::text, \
-                    array_agg(e.enumlabel::text ORDER BY e.enumsortorder) \
-             FROM pg_catalog.pg_type t \
-             JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid \
-             JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-             WHERE n.nspname = ANY($1) \
-               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') \
-             GROUP BY n.nspname, t.typname ORDER BY 1, 2"
-        )
-        .bind(&schemas).fetch_all(&mut *cat).await;
-        let enums = catalog_or_warn(res, rep, out, "enum types");
-        if !enums.is_empty() {
-            out.push_str("-- Custom enum types\n");
-            for (schema, name, labels) in &enums {
-                let quoted: Vec<String> = labels.iter().map(|l| ql(l)).collect();
-                out.push_str(&format!(
-                    "DO $$ BEGIN\n  CREATE TYPE {} AS ENUM ({});\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $$;\n",
-                    qn(schema, name), quoted.join(", ")
-                ));
+        let res = pg_ddl::load_types(&mut cat, &schemas).await;
+        let types = match res {
+            Ok(t) => t,
+            Err(e) => {
+                rep.log("warn", format!("Could not export types: {e}"));
+                out.push_str(&format!("-- WARNING: could not export types: {e}\n\n"));
+                Vec::new()
+            }
+        };
+        if !types.is_empty() {
+            out.push_str("-- Types\n");
+            for t in &types {
+                out.push_str(&pg_ddl::if_absent(&t.create_sql(false)));
+                domain_checks.extend(t.checks_sql());
             }
             out.push('\n');
         }
+    }
+    if !domain_checks.is_empty() {
+        out.push_str("-- Domain constraints\n");
+        for c in &domain_checks { out.push_str(&pg_ddl::if_absent(c)); }
+        out.push('\n');
     }
 
     // ── Sequences ── (created before the tables whose defaults call them)
@@ -4183,6 +4184,44 @@ mod tests {
         export_postgres(&rep, &src, None, Some(&only), &ExportOptions::default(), &mut out).await.unwrap();
         let dump = String::from_utf8(out.finish().unwrap().0).unwrap();
         assert!(dump.contains("PARTITION BY RANGE (at)") && dump.contains("PARTITION OF \"public\".\"events\""), "{dump}");
+        src.close().await;
+        dst.close().await;
+    }
+
+    /// Composites (nested), domains (over an enum, with CHECKs), ranges and
+    /// types in another schema are created before the tables that use them.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_postgres_types_restore_before_their_tables() {
+        let setup = r#"
+            CREATE EXTENSION IF NOT EXISTS citext;
+            CREATE SCHEMA other;
+            CREATE TYPE name_type AS (first_name varchar, last_name varchar);
+            CREATE TYPE street_type AS (street varchar, house_number varchar);
+            CREATE TYPE city_type AS (city varchar, postal_code varchar);
+            CREATE TYPE address_type AS (street street_type, city city_type, state varchar);
+            CREATE DOMAIN email_type AS text CHECK (VALUE ~ '@');
+            CREATE TYPE mood AS ENUM ('ok', 'sad');
+            CREATE DOMAIN good_mood AS mood NOT NULL DEFAULT 'ok' CHECK (VALUE <> 'sad');
+            CREATE TYPE other.tagged AS (tags email_type[], m good_mood, label citext);
+            CREATE TYPE other.floatrange AS RANGE (subtype = float8, subtype_diff = float8mi);
+            CREATE TABLE person (name name_type, address address_type, email email_type, telephone bigint, dateofbirth date,
+                                 t other.tagged, r other.floatrange, m good_mood);
+            INSERT INTO person VALUES (ROW('Prabesh','Dangi'), ROW(ROW('Mustergasse','42a'), ROW('Musterdorf','01234'), 'Saxony'),
+                                       'p@example.com', 123, '2000-01-01', ROW(ARRAY['a@b','c@d']::email_type[], 'ok', 'Hi'), '[1.5,2.5)', 'ok');
+        "#;
+        let Some((src, dst, dump, errors)) = pg_round_trip("types", setup, ExportOptions::default(), None).await else { return };
+        assert!(errors.is_empty(), "restore errors: {errors:?}\n{dump}");
+        assert!(!dump.contains("CREATE TYPE \"public\".\"citext\""), "an extension's type was dumped");
+        for q in [
+            "SELECT * FROM person",
+            "SELECT n.nspname, t.typname, t.typtype, pg_get_expr(t.typdefaultbin, 0), t.typnotnull FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname IN ('public', 'other') AND t.typtype IN ('c','d','e','r') AND t.typname NOT LIKE '\\_%' AND t.typrelid = 0 OR t.typrelid IN (SELECT oid FROM pg_class WHERE relkind = 'c' AND relnamespace IN ('public'::regnamespace, 'other'::regnamespace)) ORDER BY 1, 2",
+            "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE contypid <> 0 ORDER BY 1",
+            "SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'person'::regclass AND attnum > 0 ORDER BY attnum",
+        ] {
+            assert_eq!(pg_rows(&dst, q).await, pg_rows(&src, q).await, "{q}\n{dump}");
+        }
+        assert!(sqlx::query("INSERT INTO person (email) VALUES ('nope')").execute(&dst).await.is_err(), "domain CHECK lost");
         src.close().await;
         dst.close().await;
     }

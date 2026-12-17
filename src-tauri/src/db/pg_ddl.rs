@@ -295,6 +295,181 @@ pub(crate) fn comments_sql(t: &PgTable) -> String {
     out
 }
 
+// ── Types ───────────────────────────────────────────────────────────────────
+
+/// A user-defined enum, composite, domain or range type.
+#[derive(Debug, Clone)]
+pub(crate) struct PgType {
+    pub oid: i64,
+    pub schema: String,
+    pub name: String,
+    /// `e`, `c`, `d` or `r`.
+    pub kind: String,
+    labels: Vec<String>,
+    attrs: Vec<String>,
+    base: Option<String>,
+    default: Option<String>,
+    not_null: bool,
+    collation: Option<String>,
+    /// `CONSTRAINT name CHECK (…)` of a domain.
+    checks: Vec<String>,
+    range_opts: Option<String>,
+    /// Types this one is built from (array element types resolved).
+    deps: Vec<i64>,
+}
+
+const TYPES_SQL: &str = r#"
+    SELECT t.oid::int8, n.nspname::text, t.typname::text, t.typtype::text,
+           CASE WHEN t.typtype = 'e' THEN ARRAY(
+               SELECT e.enumlabel::text FROM pg_catalog.pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder) END,
+           CASE WHEN t.typtype = 'c' THEN ARRAY(
+               SELECT pg_catalog.quote_ident(a.attname) || ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod)
+                      || CASE WHEN a.attcollation <> 0 AND a.attcollation <> at.typcollation
+                              THEN ' COLLATE ' || pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(co.collname)
+                              ELSE '' END
+               FROM pg_catalog.pg_attribute a
+               JOIN pg_catalog.pg_type at ON at.oid = a.atttypid
+               LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation
+               LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
+               WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped
+               ORDER BY a.attnum) END,
+           CASE WHEN t.typtype = 'd' THEN pg_catalog.format_type(t.typbasetype, t.typtypmod) END,
+           pg_catalog.pg_get_expr(t.typdefaultbin, 0),
+           t.typnotnull,
+           CASE WHEN t.typtype = 'd' AND t.typcollation <> 0 AND t.typcollation <> bt.typcollation THEN (
+               SELECT pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(co.collname)
+               FROM pg_catalog.pg_collation co JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
+               WHERE co.oid = t.typcollation) END,
+           ARRAY(SELECT pg_catalog.format('CONSTRAINT %I %s', c.conname, pg_catalog.pg_get_constraintdef(c.oid))
+                 FROM pg_catalog.pg_constraint c WHERE c.contypid = t.oid AND c.contype = 'c' ORDER BY c.conname),
+           CASE WHEN t.typtype = 'r' THEN (
+               SELECT pg_catalog.concat_ws(', ',
+                   'SUBTYPE = ' || pg_catalog.format_type(r.rngsubtype, NULL),
+                   CASE WHEN NOT opc.opcdefault THEN 'SUBTYPE_OPCLASS = ' || pg_catalog.quote_ident(opn.nspname) || '.' || pg_catalog.quote_ident(opc.opcname) END,
+                   CASE WHEN r.rngcollation <> 0 AND r.rngcollation <> st.typcollation
+                        THEN 'COLLATION = ' || pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(co.collname) END,
+                   CASE WHEN r.rngcanonical <> 0 THEN 'CANONICAL = ' || r.rngcanonical::regproc::text END,
+                   CASE WHEN r.rngsubdiff <> 0 THEN 'SUBTYPE_DIFF = ' || r.rngsubdiff::regproc::text END)
+               FROM pg_catalog.pg_range r
+               JOIN pg_catalog.pg_type st ON st.oid = r.rngsubtype
+               JOIN pg_catalog.pg_opclass opc ON opc.oid = r.rngsubopc
+               JOIN pg_catalog.pg_namespace opn ON opn.oid = opc.opcnamespace
+               LEFT JOIN pg_catalog.pg_collation co ON co.oid = r.rngcollation
+               LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
+               WHERE r.rngtypid = t.oid) END,
+           ARRAY(SELECT DISTINCT (CASE WHEN dt.typelem <> 0 AND dt.typlen = -1 THEN dt.typelem ELSE dt.oid END)::int8
+                 FROM pg_catalog.pg_type dt
+                 WHERE dt.oid IN (SELECT a.atttypid FROM pg_catalog.pg_attribute a
+                                  WHERE t.typtype = 'c' AND a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped
+                                  UNION ALL SELECT t.typbasetype WHERE t.typtype = 'd'
+                                  UNION ALL SELECT r.rngsubtype FROM pg_catalog.pg_range r WHERE r.rngtypid = t.oid))
+    FROM pg_catalog.pg_type t
+    JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+    LEFT JOIN pg_catalog.pg_type bt ON bt.oid = t.typbasetype
+    WHERE t.typtype IN ('e', 'c', 'd', 'r')
+      AND (n.nspname = ANY($1) OR t.oid = ANY($2::int8[]::oid[]))
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+      -- a table's row type comes with its table
+      AND (t.typtype <> 'c' OR EXISTS (SELECT 1 FROM pg_catalog.pg_class rc WHERE rc.oid = t.typrelid AND rc.relkind = 'c'))
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
+                      WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+    ORDER BY 2, 3
+"#;
+
+async fn fetch_types(conn: &mut PgConnection, schemas: &[String], oids: &[i64]) -> Result<Vec<PgType>, String> {
+    let rows = sqlx::query(TYPES_SQL).bind(schemas).bind(oids).fetch_all(&mut *conn).await.map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|r| PgType {
+        oid: r.try_get(0).unwrap_or_default(),
+        schema: r.try_get(1).unwrap_or_default(),
+        name: r.try_get(2).unwrap_or_default(),
+        kind: r.try_get(3).unwrap_or_default(),
+        labels: r.try_get::<Option<Vec<String>>, _>(4).ok().flatten().unwrap_or_default(),
+        attrs: r.try_get::<Option<Vec<String>>, _>(5).ok().flatten().unwrap_or_default(),
+        base: r.try_get(6).ok().flatten(),
+        default: r.try_get(7).ok().flatten(),
+        not_null: r.try_get(8).unwrap_or(false),
+        collation: r.try_get(9).ok().flatten(),
+        checks: r.try_get(10).unwrap_or_default(),
+        range_opts: r.try_get(11).ok().flatten(),
+        deps: r.try_get(12).unwrap_or_default(),
+    }).collect())
+}
+
+/// Every user-defined type in `schemas`, each after the types it's built from.
+pub(crate) async fn load_types(conn: &mut PgConnection, schemas: &[String]) -> Result<Vec<PgType>, String> {
+    Ok(order_types(fetch_types(conn, schemas, &[]).await?))
+}
+
+/// The user-defined types among `roots` and everything they're built from,
+/// in creation order. Built-in and extension types are left out.
+pub(crate) async fn type_closure(conn: &mut PgConnection, roots: &[i64]) -> Result<Vec<PgType>, String> {
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut found: Vec<PgType> = Vec::new();
+    let mut pending: Vec<i64> = roots.to_vec();
+    for _ in 0..32 {
+        pending.retain(|o| seen.insert(*o));
+        if pending.is_empty() { break; }
+        let batch = fetch_types(conn, &[], &pending).await?;
+        pending = batch.iter().flat_map(|t| t.deps.iter().copied()).collect();
+        found.extend(batch);
+    }
+    Ok(order_types(found))
+}
+
+/// Stable order with every type after the ones it depends on.
+fn order_types(types: Vec<PgType>) -> Vec<PgType> {
+    let pos: HashMap<i64, usize> = types.iter().enumerate().map(|(i, t)| (t.oid, i)).collect();
+    let mut done = vec![false; types.len()];
+    let mut order = Vec::with_capacity(types.len());
+    fn visit(i: usize, types: &[PgType], pos: &HashMap<i64, usize>, done: &mut [bool], order: &mut Vec<usize>, depth: usize) {
+        if done[i] || depth > 64 { return; }
+        done[i] = true;
+        for d in &types[i].deps {
+            if let Some(&j) = pos.get(d) { visit(j, types, pos, done, order, depth + 1); }
+        }
+        order.push(i);
+    }
+    for i in 0..types.len() { visit(i, &types, &pos, &mut done, &mut order, 0); }
+    let mut slots: Vec<Option<PgType>> = types.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+impl PgType {
+    pub fn qname(&self) -> String { qn(&self.schema, &self.name) }
+
+    /// `CREATE TYPE` / `CREATE DOMAIN`, without a domain's CHECK constraints
+    /// when `with_checks` is false (they may call functions created later).
+    pub fn create_sql(&self, with_checks: bool) -> String {
+        match self.kind.as_str() {
+            "e" => format!("CREATE TYPE {} AS ENUM ({})", self.qname(), self.labels.iter().map(|l| ql(l)).collect::<Vec<_>>().join(", ")),
+            "c" => {
+                if self.attrs.is_empty() { return format!("CREATE TYPE {} AS ()", self.qname()); }
+                format!("CREATE TYPE {} AS (\n    {}\n)", self.qname(), self.attrs.join(",\n    "))
+            }
+            "r" => format!("CREATE TYPE {} AS RANGE ({})", self.qname(), self.range_opts.clone().unwrap_or_default()),
+            _ => {
+                let mut s = format!("CREATE DOMAIN {} AS {}", self.qname(), self.base.clone().unwrap_or_else(|| "text".into()));
+                if let Some(c) = &self.collation { s.push_str(&format!(" COLLATE {c}")); }
+                if let Some(d) = &self.default { s.push_str(&format!(" DEFAULT {d}")); }
+                if self.not_null { s.push_str(" NOT NULL"); }
+                if with_checks { for c in &self.checks { s.push_str(&format!("\n    {c}")); } }
+                s
+            }
+        }
+    }
+
+    /// A domain's CHECK constraints as `ALTER DOMAIN … ADD`.
+    pub fn checks_sql(&self) -> Vec<String> {
+        self.checks.iter().map(|c| format!("ALTER DOMAIN {} ADD {c}", self.qname())).collect()
+    }
+}
+
+/// `stmt` wrapped so that an object that already exists is skipped instead
+/// of failing the restore.
+pub(crate) fn if_absent(stmt: &str) -> String {
+    format!("DO $stroke$ BEGIN\n  {stmt};\nEXCEPTION WHEN duplicate_object THEN NULL;\nEND $stroke$;\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,6 +534,46 @@ mod tests {
             create_table_sql(&part, true, |_| true, &[]),
             "CREATE TABLE IF NOT EXISTS \"public\".\"events_2026\" PARTITION OF \"public\".\"events\"\n    FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n"
         );
+    }
+
+    fn ty(oid: i64, name: &str, kind: &str, deps: Vec<i64>) -> PgType {
+        PgType {
+            oid, schema: "public".into(), name: name.into(), kind: kind.into(), labels: vec![], attrs: vec![], base: None,
+            default: None, not_null: false, collation: None, checks: vec![], range_opts: None, deps,
+        }
+    }
+
+    #[test]
+    fn types_come_after_what_they_use() {
+        // address uses street and city; a domain over the enum; an unrelated builtin dep.
+        let names: Vec<String> = order_types(vec![
+            ty(1, "address_type", "c", vec![2, 3, 25]),
+            ty(4, "email_type", "d", vec![25]),
+            ty(5, "mood_d", "d", vec![6]),
+            ty(6, "mood", "e", vec![]),
+            ty(3, "street_type", "c", vec![]),
+            ty(2, "city_type", "c", vec![]),
+        ]).into_iter().map(|t| t.name).collect();
+        let pos = |n: &str| names.iter().position(|x| x == n).unwrap();
+        assert!(pos("street_type") < pos("address_type") && pos("city_type") < pos("address_type"));
+        assert!(pos("mood") < pos("mood_d"));
+        assert_eq!(names.len(), 6);
+    }
+
+    #[test]
+    fn type_ddl_reads_like_the_source() {
+        let mut d = ty(1, "email_type", "d", vec![]);
+        d.base = Some("text".into());
+        d.not_null = true;
+        d.checks = vec!["CONSTRAINT email_type_check CHECK ((VALUE ~ '@'::text))".into()];
+        assert_eq!(d.create_sql(false), r#"CREATE DOMAIN "public"."email_type" AS text NOT NULL"#);
+        assert_eq!(d.checks_sql(), [r#"ALTER DOMAIN "public"."email_type" ADD CONSTRAINT email_type_check CHECK ((VALUE ~ '@'::text))"#]);
+        let mut c = ty(2, "name_type", "c", vec![]);
+        c.attrs = vec!["first_name character varying".into(), "last_name character varying".into()];
+        assert_eq!(c.create_sql(true), "CREATE TYPE \"public\".\"name_type\" AS (\n    first_name character varying,\n    last_name character varying\n)");
+        let mut e = ty(3, "mood", "e", vec![]);
+        e.labels = vec!["ok".into(), "it's".into()];
+        assert_eq!(e.create_sql(true), r#"CREATE TYPE "public"."mood" AS ENUM ('ok', 'it''s')"#);
     }
 
     #[test]

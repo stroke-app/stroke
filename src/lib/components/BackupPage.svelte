@@ -210,7 +210,7 @@
     { id: 'functions', label: 'Functions and procedures', get: () => optIncludeFunctions, set: (v) => (optIncludeFunctions = v), show: !isSqliteFamily },
     { id: 'triggers', label: 'Triggers', get: () => optIncludeTriggers, set: (v) => (optIncludeTriggers = v), show: true },
     { id: 'sequences', label: 'Sequences', get: () => optIncludeSequences, set: (v) => (optIncludeSequences = v), show: isPostgres },
-    { id: 'enums', label: 'Enum types', get: () => optIncludeEnums, set: (v) => (optIncludeEnums = v), show: isPostgres },
+    { id: 'enums', label: 'Types (enums, composites, domains, ranges)', get: () => optIncludeEnums, set: (v) => (optIncludeEnums = v), show: isPostgres },
     { id: 'drop', label: 'Drop existing tables first', get: () => optDropExisting, set: (v) => (optDropExisting = v), show: dbType === 'mysql' || isSqliteFamily },
   ].filter((o) => o.show))
 
