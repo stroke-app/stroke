@@ -2401,10 +2401,13 @@ async fn export_mysql(
     // Rows go in with plain INSERTs, so strict mode reports a value that does
     // not fit instead of truncating it. Zero dates are allowed (the source
     // held them), and an explicit 0 in an AUTO_INCREMENT column stays 0.
+    // TIMESTAMP values below are in UTC (as mysqldump writes them).
+    out.push_str("SET time_zone = '+00:00';\n");
     out.push_str("SET SESSION sql_mode = CONCAT_WS(',', REPLACE(REPLACE(@@sql_mode, 'NO_ZERO_IN_DATE', ''), 'NO_ZERO_DATE', ''), 'NO_AUTO_VALUE_ON_ZERO');\n\n");
     // SHOW CREATE for views, routines and triggers on a connection with
     // ANSI_QUOTES off, so the dump uses backticks (see backtick_conn).
     let mut ddl_conn = super::mysql::backtick_conn(pool).await?;
+    (&mut ddl_conn).execute("SET time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
 
     // Every table up front, for the progress plan.
     let mut by_schema: Vec<(String, Vec<(String, Option<i64>)>)> = Vec::new();
@@ -2608,8 +2611,10 @@ async fn my_dump_table(
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
 
     if opts.include_schema {
-        // Backticks, whatever the pool's ANSI_QUOTES (see backtick_conn).
+        // Backticks, whatever the pool's ANSI_QUOTES (see backtick_conn),
+        // and TIMESTAMP defaults in UTC, like the rows.
         let mut ddl = super::mysql::backtick_conn(pool).await?;
+        (&mut ddl).execute("SET time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
         let row = sqlx::query(&format!("SHOW CREATE TABLE {}.{}", qb(schema), qb(table)))
             .fetch_one(&mut ddl).await
             .map_err(|e| format!("SHOW CREATE TABLE failed: {e}"))?;
@@ -2639,6 +2644,11 @@ async fn my_dump_table(
         .filter(|(_, extra)| !extra.to_ascii_uppercase().contains("GENERATED"))
         .map(|(c, _)| c).collect();
     if cols.is_empty() { return Ok((chunk, 0)); }
+
+    // TIMESTAMPs are read in UTC, which the dump's own `SET time_zone` says,
+    // so they land on the same instant whatever zone restores them. The
+    // connection's zone is put back before it returns to the pool.
+    (&mut *conn).execute("SET @stroke_tz = @@session.time_zone, time_zone = '+00:00'").await.map_err(|e| e.to_string())?;
     let q = format!("SELECT {} FROM {}.{}", cols.iter().map(|c| qb(c)).collect::<Vec<_>>().join(", "), qb(schema), qb(table));
     let mut n = 0u64;
     let mut last = Instant::now();
@@ -2693,6 +2703,7 @@ async fn my_dump_table(
         conn.close_on_drop();
         return Err(e);
     }
+    if (&mut *conn).execute("SET time_zone = @stroke_tz").await.is_err() { conn.close_on_drop(); }
     chunk.put_str("\n");
     Ok((chunk, n))
 }
@@ -4870,6 +4881,50 @@ mod tests {
         src.close().await;
         dst.close().await;
         for db in ["stroke_bk_gen_src", "stroke_bk_gen_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
+        }
+    }
+
+    /// TIMESTAMPs keep their instant when the backup and the restore run in
+    /// different session time zones; the pool's own zone is left as it was.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_mysql_timestamps_keep_their_instant() {
+        let Ok(base) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let admin = sqlx::mysql::MySqlPoolOptions::new().max_connections(2).connect(&base).await.unwrap();
+        for db in ["stroke_bk_tz_src", "stroke_bk_tz_dst"] {
+            sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.unwrap();
+            sqlx::query(&format!("CREATE DATABASE {db}")).execute(&admin).await.unwrap();
+        }
+        let zoned = |db: &'static str, tz: &'static str| {
+            let url = format!("{base}/{db}");
+            async move {
+                sqlx::mysql::MySqlPoolOptions::new().max_connections(2)
+                    .after_connect(move |c, _| Box::pin(async move { sqlx::query(&format!("SET time_zone = '{tz}'")).execute(c).await?; Ok(()) }))
+                    .connect(&url).await.unwrap()
+            }
+        };
+        let src = zoned("stroke_bk_tz_src", "+05:30").await;
+        sqlx::raw_sql("CREATE TABLE t (id int PRIMARY KEY, at TIMESTAMP NULL DEFAULT '2026-01-01 00:00:00', d DATETIME);
+                       SET time_zone = '+00:00'; INSERT INTO t (id, at, d) VALUES (1, '2026-06-01 12:00:00', '2026-06-01 12:00:00');")
+            .execute(&src).await.unwrap();
+        let rep = Reporter::silent();
+        let mut out = Out::memory();
+        export_mysql(&rep, &src, Some("stroke_bk_tz_src"), None, &ExportOptions::default(), &mut out).await.unwrap();
+        let dump = String::from_utf8(out.finish().unwrap().0).unwrap().replace("USE `stroke_bk_tz_src`;", "USE `stroke_bk_tz_dst`;");
+        let dst = zoned("stroke_bk_tz_dst", "-08:00").await;
+        let res = import_mysql(&rep, &dst, &dump).await.unwrap();
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let q = "SELECT CAST(CONCAT_WS('|', UNIX_TIMESTAMP(at), d) AS CHAR) FROM t";
+        let got: String = sqlx::query_scalar(q).fetch_one(&dst).await.unwrap();
+        let want: String = sqlx::query_scalar(q).fetch_one(&src).await.unwrap();
+        assert_eq!(got, want, "{dump}");
+        assert_eq!(want, "1780315200|2026-06-01 12:00:00");
+        let tz: String = sqlx::query_scalar("SELECT @@session.time_zone").fetch_one(&src).await.unwrap();
+        assert_eq!(tz, "+05:30", "the backup left its zone on a pooled connection");
+        src.close().await;
+        dst.close().await;
+        for db in ["stroke_bk_tz_src", "stroke_bk_tz_dst"] {
             sqlx::query(&format!("DROP DATABASE IF EXISTS {db}")).execute(&admin).await.ok();
         }
     }
