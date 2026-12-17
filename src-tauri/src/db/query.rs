@@ -5831,23 +5831,24 @@ async fn dispatch_stats_sql(conn: &ActiveConnection, sql: &str) -> Result<SqlRes
 }
 
 /// Lightweight connection health check - runs `SELECT 1` against the active
-/// connection. HTTP-based engines (D1, LibSQL, Clickhouse) are stateless so we
-/// return Ok immediately; a real request would validate their tokens but also
-/// incur network cost every 30 s.
-pub async fn ping_connection(state: Db<'_>) -> Result<(), String> {
+/// connection and returns `"verified"`, `"skipped"` (pool busy), or
+/// `"unsupported"` (stateless HTTP engines with no persistent TCP pool to
+/// sweep). Distinguishing these ensures skipped/unsupported checks never
+/// falsely claim a lost connection has recovered.
+pub async fn ping_connection(state: Db<'_>) -> Result<String, String> {
     let conn = require_conn(&state)?;
     match conn {
         // Remote pools: touch every idle connection, not just one (see keepalive_idle).
-        ActiveConnection::Postgres(pool) => super::connection::keepalive_idle(&pool).await,
+        ActiveConnection::Postgres(pool) => super::connection::keepalive_idle(&pool).await.map(str::to_string),
         ActiveConnection::Sqlite(pool) => {
-            sqlx::query("SELECT 1").execute(&pool).await.map(|_| ()).map_err(|e| e.to_string())
+            sqlx::query("SELECT 1").execute(&pool).await.map(|_| "verified".to_string()).map_err(|e| e.to_string())
         }
-        ActiveConnection::Mysql(pool) => super::connection::keepalive_idle(&pool).await,
-        // HTTP-based: stateless, no persistent TCP connection to validate
-        ActiveConnection::D1(_) | ActiveConnection::LibSql(_) | ActiveConnection::Clickhouse(_) | ActiveConnection::Redis(_) | ActiveConnection::Posthog(_) | ActiveConnection::Dynamodb(_) | ActiveConnection::Doc(_) | ActiveConnection::Spanner(_) | ActiveConnection::Bigquery(_) | ActiveConnection::Snowflake(_) | ActiveConnection::Odbc(_) => Ok(()),
-        ActiveConnection::Duckdb(h) => super::duckdb::execute_sql(&h, "SELECT 1").await.map(|_| ()),
-        ActiveConnection::Mssql(h) => super::mssql::execute_sql(&h, "SELECT 1").await.map(|_| ()),
-        ActiveConnection::Oracle(h) => super::oracle::ping(&h).await,
+        ActiveConnection::Mysql(pool) => super::connection::keepalive_idle(&pool).await.map(str::to_string),
+        // HTTP-based / stateless: no persistent TCP connection to validate
+        ActiveConnection::D1(_) | ActiveConnection::LibSql(_) | ActiveConnection::Clickhouse(_) | ActiveConnection::Redis(_) | ActiveConnection::Posthog(_) | ActiveConnection::Dynamodb(_) | ActiveConnection::Doc(_) | ActiveConnection::Spanner(_) | ActiveConnection::Bigquery(_) | ActiveConnection::Snowflake(_) | ActiveConnection::Odbc(_) => Ok("unsupported".to_string()),
+        ActiveConnection::Duckdb(h) => super::duckdb::execute_sql(&h, "SELECT 1").await.map(|_| "verified".to_string()),
+        ActiveConnection::Mssql(h) => super::mssql::execute_sql(&h, "SELECT 1").await.map(|_| "verified".to_string()),
+        ActiveConnection::Oracle(h) => super::oracle::ping(&h).await.map(|_| "verified".to_string()),
     }
 }
 

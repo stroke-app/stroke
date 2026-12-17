@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  windowRows, patchChangedRows, residentRows,
+  windowRows, patchChangedRows, residentRows, shrinkWindowRows,
   WINDOW_ROWS_DEFAULT,
   pickMirrorPage,
   WINDOW_ROWS_MAX,
@@ -288,4 +288,23 @@ it('projects loaded records in display order without enumerating the selection',
   rows[8] = undefined
   expect(residentRows(rows)).toEqual([[1], [null], [3]])
   expect(residentRows(rows, { has: i => i > 0 })).toEqual([[null], [3]])
+})
+
+it('shrinks sparse windows cleanly after concurrent deletes without losing earlier resident rows', () => {
+  const rows = windowRows(1_000)
+  rows[0] = [1]
+  rows[4] = [5]
+  rows[105] = [106]
+  rows[999] = [1000]
+  const loaded = new Set([0, 1, 9])
+  const shrunk = shrinkWindowRows(rows, loaded, 5, 100)
+  expect(shrunk.length).toBe(5)
+  expect(shrunk[0]).toEqual([1])
+  expect(shrunk[4]).toEqual([5])
+  expect(Object.keys(shrunk)).toEqual(['0', '4'])
+  expect([...loaded]).toEqual([0])
+
+  const empty = shrinkWindowRows(shrunk, loaded, 0, 100)
+  expect(empty.length).toBe(0)
+  expect([...loaded]).toEqual([])
 })

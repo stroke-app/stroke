@@ -1,5 +1,6 @@
 <script>
   import { editKey, fillColumn, setStagedValue } from '$lib/column-fill.js'
+  import { rowPrimaryKey, findStagedRowConflict } from '$lib/staged-row-keys.js'
   import { selectAllRows, extendSelection, toggleSelection, sortedIndices, rowsAreLoaded } from '$lib/row-selection.js'
   import Kbd from './Kbd.svelte'
   import { isReadOnly, guardWrite } from '$lib/stores/read-only.js';
@@ -488,6 +489,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @type {Set<number>}
    */
   let pendingDeletes = $state(_restoredPending.deletes);
+  /** Primary key captured when each row was staged for deletion, so a refresh
+   *  that shifts positions can never delete a different record.
+   *  @type {Map<number, Record<string, unknown>>} */
+  let pendingDeleteKeys = _restoredPending.deleteKeys;
   const hasPendingDeletes = $derived(pendingDeletes.size > 0);
   /** Any unsaved change (edit or delete) - drives the tab/close guards. */
   const hasPendingChanges = $derived(pendingEdits.size > 0 || pendingDeletes.size > 0);
@@ -619,9 +624,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         await onexecutesql(dmlEditedSql.trim());
         pendingEdits = new Map();
         pendingDeletes = new Set();
+        pendingDeleteKeys = new Map();
         pastEdits = [];
         futureEdits = [];
-        savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+        savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
         cancelNewRow();
       } else {
         await dmlPreview.run();
@@ -2008,7 +2014,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       return;
     }
     const next = new Map(pendingEdits);
-    setStagedValue(next, { rowIdx, colIdx, value, original: rows[rowIdx]?.[colIdx] });
+    const prior = next.get(editKey(rowIdx, colIdx));
+    setStagedValue(next, {
+      rowIdx,
+      colIdx,
+      value,
+      original: rows[rowIdx]?.[colIdx],
+      primaryKey: prior?.primaryKey ?? rowPrimaryKey(rows[rowIdx], columns, primaryKey),
+    });
     pendingEdits = next;
   }
 
@@ -2087,12 +2100,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // nothing typed is lost: Apply retries it, Reset drops it.
     const key = editKey(rowIdx, colIdx);
     // (A parent that stages through oncellcommit gets the write alone.)
+    const expectedPk = rowPrimaryKey(rows[rowIdx], columns, primaryKey);
     if (!oncellcommit) stageEdit(rowIdx, colIdx, parsed.value);
     editingCell = null;
     if (afterAction) navigateAfterEdit(rowIdx, colIdx, afterAction);
     else tick().then(() => tableContainer?.focus({ preventScroll: true }));
     try {
-      await onsave({ rowIdx, colIdx, value: parsed.value });
+      await onsave({ rowIdx, colIdx, value: parsed.value, primaryKey: expectedPk });
       // Persisted: the staged copy goes, unless the cell was edited again meanwhile.
       const staged = pendingEdits.get(key);
       if (staged && Object.is(staged.value, parsed.value)) {
@@ -2161,6 +2175,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * migration you want to paste into a review is not a write you want to run.
    */
   async function copyPendingChangeSql() {
+    const conflict = findStagedRowConflict(rows, columns, primaryKey, pendingEdits.values(), pendingDeletes, pendingDeleteKeys);
+    if (conflict) { toast.error("Cannot build SQL", { description: conflict }); return; }
     const { statements, editEntries, deleteIndices, insertValues } = pendingChangeSql();
     if (!statements.length) return;
     const raw = statements.join("\n");
@@ -2179,6 +2195,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   /** Open the DML review for all staged changes (edits + deletes + a pending insert). */
   function applyPendingEdits() {
     if ((!hasPendingChanges && !pendingInsertValues()) || saving) return;
+    const conflict = findStagedRowConflict(rows, columns, primaryKey, pendingEdits.values(), pendingDeletes, pendingDeleteKeys);
+    if (conflict) { toast.error("Cannot apply staged changes", { description: conflict }); return; }
     const one = singleCellEdit();
     if (one) { void applyOneCell(one); return; }
     const review = pendingChangesReview();
@@ -2218,7 +2236,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     offerUndo(`Saved ${name}`, tableName || "", async () => {
       const idx = rows.findIndex((r) => pkIdx.every((i, k) => String(r?.[i]) === String(pkVals[k])));
       if (idx < 0 || pendingEdits.size || pendingDeletes.size || newRowDrafts) return false;
-      pendingEdits = new Map([[editKey(idx, col), { rowIdx: idx, colIdx: col, value: before, original: rows[idx]?.[col] }]]);
+      pendingEdits = new Map([[editKey(idx, col), {
+        rowIdx: idx,
+        colIdx: col,
+        value: before,
+        original: rows[idx]?.[col],
+        primaryKey: rowPrimaryKey(rows[idx], columns, primaryKey),
+      }]]);
       _quietApply = true;
       try { await executePendingChanges(); } finally { _quietApply = false; }
       if (!pendingEdits.size) toast.message(`Put back ${name}`);
@@ -2230,6 +2254,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @returns {DmlReview | null}
    */
   function pendingChangesReview() {
+    if (findStagedRowConflict(rows, columns, primaryKey, pendingEdits.values(), pendingDeletes, pendingDeleteKeys)) return null;
     const { insertValues, editEntries, deleteIndices, statements } = pendingChangeSql();
     if (!statements.length) return null;
     const parts = [];
@@ -2259,11 +2284,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!onapplychanges) return false;
     const edits = [...pendingEdits.values()]
       .filter((e) => !pendingDeletes.has(e.rowIdx))
-      .map(({ rowIdx, colIdx, value }) => ({ rowIdx, colIdx, value }));
+      .map(({ rowIdx, colIdx, value, primaryKey: pk }) => ({ rowIdx, colIdx, value, primaryKey: pk ?? null }));
     const deleteRowIndices = [...pendingDeletes].sort((a, b) => a - b);
+    const deletePrimaryKeys = new Map();
+    for (const ri of deleteRowIndices) {
+      const pk = pendingDeleteKeys.get(ri);
+      if (pk) deletePrimaryKeys.set(ri, pk);
+    }
     const editedRows = new Set(edits.map((e) => e.rowIdx)).size;
     try {
-      if (!(await onapplychanges({ edits, deleteRowIndices, insertValues }))) {
+      if (!(await onapplychanges({ edits, deleteRowIndices, deletePrimaryKeys, insertValues }))) {
         toast.message("Writing changes one at a time", {
           description: "This table's storage engine can't roll back, so they can't be applied as one transaction.",
         });
@@ -2277,10 +2307,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
     pendingEdits = new Map();
     pendingDeletes = new Set();
+    pendingDeleteKeys = new Map();
     pastEdits = [];
     futureEdits = [];
     if (insertValues) cancelNewRow();
-    savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+    savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
     const parts = [];
     if (editedRows) parts.push(`${editedRows} row${editedRows === 1 ? "" : "s"} updated`);
     if (deleteRowIndices.length) parts.push(`${deleteRowIndices.length} row${deleteRowIndices.length === 1 ? "" : "s"} deleted`);
@@ -2303,7 +2334,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     let okCount = 0;
     for (const edit of entries) {
       try {
-        await onsave({ rowIdx: edit.rowIdx, colIdx: edit.colIdx, value: edit.value });
+        await onsave({ rowIdx: edit.rowIdx, colIdx: edit.colIdx, value: edit.value, primaryKey: edit.primaryKey ?? null });
         okCount++;
       } catch (err) {
         failed.push(edit);
@@ -2314,10 +2345,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     let deletedCount = 0;
     const deleteIndices = [...pendingDeletes].sort((a, b) => a - b);
     if (deleteIndices.length) {
+      const deletePrimaryKeys = new Map();
+      for (const ri of deleteIndices) {
+        const pk = pendingDeleteKeys.get(ri);
+        if (pk) deletePrimaryKeys.set(ri, pk);
+      }
       try {
-        await ondelete({ rowIndices: deleteIndices });
+        await ondelete({ rowIndices: deleteIndices, deletePrimaryKeys });
         deletedCount = deleteIndices.length;
         pendingDeletes = new Set();
+        pendingDeleteKeys = new Map();
       } catch {
         // error toast already shown by ondelete
       }
@@ -2345,7 +2382,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     pastEdits = [];
     futureEdits = [];
     // Sync the cross-unmount cache to the post-apply state (clears it when empty).
-    savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+    savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
     // One toast for every failed edit, not one per edit, and it says where the
     // edits went. A few distinct reasons are enough to act on.
     if (failed.length > 0) {
@@ -2368,6 +2405,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!hasPendingChanges) return;
     pendingEdits = new Map();
     pendingDeletes = new Set();
+    pendingDeleteKeys = new Map();
     pastEdits = [];
     futureEdits = [];
     clearPendingChanges(_persistKey);
@@ -2407,18 +2445,74 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     return String(v);
   }
 
+  /** Soft ceiling for clipboard copies so Select All + Cmd+C on huge tables
+   *  refuses cleanly instead of freezing the WebView building a giant string. */
+  const CLIPBOARD_MAX_BYTES = 16 * 1024 * 1024;
+
+  /**
+   * Estimate the byte size of copying `indices` across `colIdxs` (or all
+   * columns when omitted) by sampling up to 5 rows.
+   * @param {number[]} indices @param {number[] | null} [colIdxs]
+   */
+  function estimateClipboardBytes(indices, colIdxs = null) {
+    const n = indices.length;
+    if (n === 0) return 0;
+    const samples = Math.min(5, n);
+    const step = Math.max(1, Math.floor(n / samples));
+    let sum = 0;
+    let counted = 0;
+    for (let i = 0; i < n && counted < samples; i += step) {
+      const r = indices[i];
+      const row = rows[r];
+      if (!row) continue;
+      let bytes = 1;
+      if (colIdxs) {
+        for (const ai of colIdxs) {
+          const v = effectiveCellValue(r, ai);
+          bytes += (v === null || v === undefined ? 0 : typeof v === 'object' ? cellJsonString(v).length : String(v).length) + 2;
+        }
+      } else {
+        for (let j = 0; j < row.length; j++) {
+          const v = effectiveCellValue(r, j);
+          bytes += (v === null || v === undefined ? 0 : typeof v === 'object' ? cellJsonString(v).length : String(v).length) + 2;
+        }
+      }
+      sum += bytes;
+      counted++;
+    }
+    return counted ? Math.round((sum / counted) * n) : 0;
+  }
+
   /** Copy the current rectangular range to the clipboard as TSV (paste-ready for Sheets/Excel). */
   async function copyCellRange() {
     const range = computeCellRange();
     if (!range) return false;
     const cols = navigableColumns.slice(range.c0, range.c1 + 1);
     const actualIdxs = cols.map((col) => _nameToActualIdx.get(col.name) ?? -1);
+    const rowCount = range.r1 - range.r0 + 1;
+    /** @type {number[]} */
+    const sampleIdx = [];
+    for (let r = range.r0; r <= range.r1; r++) {
+      if (!rows[r]) {
+        toast.error("Cannot copy unloaded rows", { description: "Select loaded rows or use Export for the full result." });
+        return false;
+      }
+      if (sampleIdx.length < 5 || r === range.r1) sampleIdx.push(r);
+    }
+    const estPerRow = sampleIdx.length ? estimateClipboardBytes(sampleIdx, actualIdxs) / sampleIdx.length : 0;
+    const estTotal = Math.round(estPerRow * rowCount);
+    if (estTotal > CLIPBOARD_MAX_BYTES) {
+      toast.error("Selection too large for clipboard", {
+        description: `Estimated ~${formatByteSize(estTotal)} (${rowCount.toLocaleString()} rows). Use Export to write large selections directly to a file.`,
+      });
+      return false;
+    }
     /** @type {string[]} */
     const lines = [];
     for (let r = range.r0; r <= range.r1; r++) {
       lines.push(actualIdxs.map((ai) => cellCopyText(r, ai).replace(/\t/g, ' ').replace(/\r?\n/g, ' ')).join('\t'));
     }
-    const nCells = (range.r1 - range.r0 + 1) * (range.c1 - range.c0 + 1);
+    const nCells = rowCount * (range.c1 - range.c0 + 1);
     if (await writeClipboard(lines.join('\n'))) {
       toast.success(`Copied ${nCells} cell${nCells === 1 ? '' : 's'}`);
       return true;
@@ -2448,6 +2542,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // edits point at row positions, so after a refetch they cannot.
       const edits = new Map(pendingEdits);
       const deletes = new Set(pendingDeletes);
+      const deleteKeys = new Map(pendingDeleteKeys);
       const n = edits.size + deletes.size;
       const rowsAt = rows;
       resetPendingEdits();
@@ -2456,7 +2551,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
           if (rows !== rowsAt || pendingEdits.size || pendingDeletes.size) return false;
           pendingEdits = edits;
           pendingDeletes = deletes;
-          savePendingChanges(_persistKey, pendingEdits, pendingDeletes);
+          pendingDeleteKeys = deleteKeys;
+          savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys);
           scheduleDraw();
         });
       }
@@ -2925,15 +3021,23 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   // ── Copy row as … ──────────────────────────────────────────────────────────
 
-  /** @param {number} [contextRow] */
-  function copyTargetIndices(contextRow) {
+  /** @param {number} [contextRow] @param {number[] | null} [colIdxs] */
+  function copyTargetIndices(contextRow, colIdxs = null) {
     const targets = contextRow !== undefined && !selected.has(contextRow)
       ? [contextRow] : selected.size ? selected : selectAllRows(rows.length);
     if (!rowsAreLoaded(rows, targets)) {
       toast.error("Cannot copy unloaded rows", { description: "Select loaded rows or use Export for the full result." });
       return null;
     }
-    return Array.isArray(targets) ? targets : sortedIndices(targets);
+    const indices = Array.isArray(targets) ? targets : sortedIndices(targets);
+    const est = estimateClipboardBytes(indices, colIdxs);
+    if (est > CLIPBOARD_MAX_BYTES) {
+      toast.error("Selection too large for clipboard", {
+        description: `Estimated ~${formatByteSize(est)} (${indices.length.toLocaleString()} rows). Use Export to write large selections directly to a file.`,
+      });
+      return null;
+    }
+    return indices;
   }
 
   /**
@@ -2947,7 +3051,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColumnValues(colName) {
     const ai = _nameToActualIdx.get(colName) ?? -1
     if (ai < 0) return
-    const idx = copyTargetIndices()
+    const idx = copyTargetIndices(undefined, [ai])
     if (!idx) return
     const text = idx.map((r) => cellCopyText(r, ai)).join('\n')
     if (await writeClipboard(text)) {
@@ -2968,7 +3072,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   async function copyColumnAsInList(colName) {
     const ai = _nameToActualIdx.get(colName) ?? -1
     if (ai < 0) return
-    const idx = copyTargetIndices()
+    const idx = copyTargetIndices(undefined, [ai])
     if (!idx) return
     const { text, count, nulls } = sqlInList(idx.map((r) => {
       const v = rows[r]?.[ai]
@@ -3102,7 +3206,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
     let batch;
     try {
-      batch = fillColumn(rows, selected, pendingEdits, colIdx, value, oncellcommit, cellEditBlock);
+      batch = fillColumn(
+        rows,
+        selected,
+        pendingEdits,
+        colIdx,
+        value,
+        oncellcommit,
+        cellEditBlock,
+        (ri) => rowPrimaryKey(rows[ri], columns, primaryKey),
+      );
     } catch (err) {
       toast.error("Cannot fill these rows", { description: err instanceof Error ? err.message : String(err) });
       return;
@@ -3574,7 +3687,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       return;
     }
     const next = new Set(pendingDeletes);
-    for (const ri of targets) next.add(ri);
+    for (const ri of targets) {
+      next.add(ri);
+      if (!pendingDeleteKeys.has(ri)) {
+        const pk = rowPrimaryKey(rows[ri], columns, primaryKey);
+        if (pk) pendingDeleteKeys.set(ri, pk);
+      }
+    }
     pendingDeletes = next;
     scheduleDraw();
   }
@@ -3584,6 +3703,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (!pendingDeletes.has(rowIdx)) return;
     const next = new Set(pendingDeletes);
     next.delete(rowIdx);
+    pendingDeleteKeys.delete(rowIdx);
     pendingDeletes = next;
     scheduleDraw();
   }
@@ -4041,6 +4161,10 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   let _imgQueue = [];
   /** Urls painted in the frame being drawn; everything else is off-screen. @type {Set<string>} */
   const _imgWanted = new Set();
+  /** Visible row index -> urls painted on that row, so blit frames can drop
+   *  off-screen thumbnails without waiting for scrolling to stop.
+   *  @type {Map<number, Set<string>>} */
+  const _imgByRow = new Map();
   const _IMG_CACHE_MAX = 300;
   const _IMG_MAX_RETRY = 3;
   const _IMG_THUMB = 128;
@@ -4108,7 +4232,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       img.onload = null; img.onerror = null;
       _imgLoading.delete(url);
       img.src = '';
-      scheduleDraw();
+      if (_imgWanted.has(url)) scheduleDraw();
       pumpCellImages();
     };
     img.onload = () => {
@@ -4147,7 +4271,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       } else {
         setCellImage(url, 'error');
       }
-      scheduleDraw();
+      if (_imgWanted.has(url)) scheduleDraw();
       pumpCellImages();
     };
     _imgLoading.set(url, img);
@@ -4167,6 +4291,32 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
   }
 
+  /** Drop thumbnail interest for rows that scrolled out of [first, last] so
+   *  blit frames never accumulate stale urls, cache protections, or decodes.
+   *  @param {number} first @param {number} last */
+  function pruneCellImages(first, last) {
+    if (_imgByRow.size === 0) return;
+    let removed = false;
+    for (const r of [..._imgByRow.keys()]) {
+      if (r < first || r > last) {
+        _imgByRow.delete(r);
+        removed = true;
+      }
+    }
+    if (!removed) return;
+    _imgWanted.clear();
+    for (const urls of _imgByRow.values()) {
+      for (const u of urls) _imgWanted.add(u);
+    }
+    // Abort off-screen in-flight decodes so visible thumbnails get the slots.
+    for (const [u, img] of [..._imgLoading.entries()]) {
+      if (!_imgWanted.has(u)) {
+        img.onload = null; img.onerror = null; img.src = '';
+        _imgLoading.delete(u);
+      }
+    }
+  }
+
   /** Drop every cached/in-flight image. Called on teardown. */
   function releaseCellImages() {
     for (const v of _imgCache.values()) {
@@ -4181,16 +4331,23 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     _imgBackoff.clear();
     _imgQueue = [];
     _imgWanted.clear();
+    _imgByRow.clear();
   }
 
   /**
    * Thumbnail for a url if one is ready. Never starts a decode itself - the draw
    * path only registers interest, and pumpCellImages decides what actually runs.
    * @param {string} url
+   * @param {number} [rowIdx]
    * @returns {ImageBitmap | HTMLCanvasElement | 'error' | null}
    */
-  function getCellImage(url) {
+  function getCellImage(url, rowIdx = -1) {
     _imgWanted.add(url);
+    if (rowIdx >= 0) {
+      let set = _imgByRow.get(rowIdx);
+      if (!set) _imgByRow.set(rowIdx, (set = new Set()));
+      set.add(url);
+    }
     const hit = _imgCache.get(url);
     if (hit !== undefined) return hit;
     if (!_imgLoading.has(url) && !_imgBackoff.has(url) && !_imgQueue.includes(url)) _imgQueue.push(url);
@@ -4198,12 +4355,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   }
 
   /** Draw an image/avatar thumbnail (center-cropped) with a filename beside it. */
-  function drawCellImage(ctx, url, cellX, ry, w, rh, cy, round, c) {
+  function drawCellImage(ctx, url, cellX, ry, w, rh, cy, round, c, rowIdx = -1) {
     const size = Math.min(rh - Math.round(6 * canvasZoom), Math.round(26 * canvasZoom));
     const ix = cellX + CELL_PAD_X;
     const iy = Math.round(cy - size / 2);
     const radius = round ? size / 2 : Math.round(4 * canvasZoom);
-    const thumb = getCellImage(url);
+    const thumb = getCellImage(url, rowIdx);
     const ready = thumb !== null && thumb !== 'error';
     roundRect(ctx, ix, iy, size, size, radius);
     ctx.fillStyle = withAlpha(c.cMutedBg, 0.5); ctx.fill();
@@ -4572,6 +4729,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // target the wrong rows.
       if (pendingEdits.size) pendingEdits = new Map()
       if (pendingDeletes.size) pendingDeletes = new Set()
+      pendingDeleteKeys = new Map()
       clearPendingChanges(_persistKey)
       lastSelectAnchor = null
       // A fresh row set also invalidates the row-index-keyed cell range.
@@ -4597,7 +4755,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   // Persist staged changes when the component tears down (switching to a SQL/AI
   // tab unmounts DataTable) so they survive until the user returns to the table.
   onDestroy(() => {
-    savePendingChanges(_persistKey, pendingEdits, pendingDeletes)
+    savePendingChanges(_persistKey, pendingEdits, pendingDeletes, pendingDeleteKeys)
   })
 
   const allSelected = $derived(
@@ -5148,7 +5306,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         }
         // Preserve unsaved edits/deletes for the table we're leaving so they're
         // restored when the user returns instead of being silently discarded.
-        savePendingChanges(_lastTabKey, pendingEdits, pendingDeletes)
+        savePendingChanges(_lastTabKey, pendingEdits, pendingDeletes, pendingDeleteKeys)
       }
       // Restore state for the tab we're entering (fresh Set/null if first visit)
       const saved = _tabExpandCache.get(newKey)
@@ -5162,6 +5320,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       const restored = loadPendingChanges(newKey)
       pendingEdits = restored.edits
       pendingDeletes = restored.deletes
+      pendingDeleteKeys = restored.deleteKeys
       lastSelectAnchor = null
       // Always reset non-content states
       focusedRow = null
@@ -6573,7 +6732,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       !_sawSkeleton &&
       !newRowDrafts &&
       visibleColumns.length > 0
-    if (!canBlit && !canBlitX && !partial) _imgWanted.clear()
+    if (!canBlit && !canBlitX && !partial) { _imgWanted.clear(); _imgByRow.clear() }
     // Font sizes and the layout constants (ROW_HEIGHT, HEADER_H, …) are both
     // `<base px> * canvasZoom`, so text and geometry cannot land on different
     // zoom rungs however this cache is invalidated. Do NOT re-source either one
@@ -6891,7 +7050,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         }
         lastVis = i
       }
-      if (n > 0) emitVisibleRange(firstVis, Math.min(lastVis, n - 1))
+      if (n > 0) {
+        const clampedLast = Math.min(lastVis, n - 1)
+        emitVisibleRange(firstVis, clampedLast)
+        pruneCellImages(firstVis, clampedLast)
+      } else {
+        _imgWanted.clear()
+        _imgByRow.clear()
+      }
     }
     ctx.restore()
 
@@ -7509,7 +7675,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const colTf = (!staged && c.rows[idx]) ? c.colTransformFns[col.name] : undefined
     // Avatar / image thumbnail transform - draw the image itself, not text.
     if (colTf && _IMG_TF.has(colTf.id) && !isNull && _imagePreviewOn && isImageUrl(value)) {
-      drawCellImage(ctx, cellLinkHref(String(value)) ?? String(value), cellX, ry, w, rh, cy, colTf.id === 'avatar', c)
+      drawCellImage(ctx, cellLinkHref(String(value)) ?? String(value), cellX, ry, w, rh, cy, colTf.id === 'avatar', c, idx)
       return
     }
 

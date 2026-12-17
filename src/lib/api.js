@@ -1607,9 +1607,9 @@ export async function listObjectComments(schema) {
   return inv('list_object_comments', { schema })
 }
 
-/** @returns {Promise<void>} */
+/** @returns {Promise<'verified' | 'skipped' | 'unsupported'>} */
 export async function pingConnection() {
-  await inv('ping_db_connection')
+  return /** @type {'verified' | 'skipped' | 'unsupported'} */ (await inv('ping_db_connection'))
 }
 
 /**

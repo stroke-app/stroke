@@ -2,6 +2,8 @@
   import { formatApiCall } from '$lib/dynamo-json.js'
   import { Button } from '$lib/components/ui/button/index.js'
   import { isNightly } from '$lib/build-track.js'
+  import { rowPrimaryKey, samePrimaryKey, requireMatchingPrimaryKey, patchCommittedRows } from '$lib/staged-row-keys.js'
+  import { valuesEqual } from '$lib/cell-format.js'
   import { sqlFamily, SQL_SNIPPETS } from '$lib/sql-complete-data.js'
   import { spannerIsPg } from '$lib/sql-ident.js'
   import ArrowLeft from '@lucide/svelte/icons/arrow-left'
@@ -282,7 +284,6 @@
   } from '$lib/table-query.js'
   import {
     windowRows,
-    patchChangedRows,
     residentRows,
     WINDOW_PROBE,
     WINDOW_ROWS_DEFAULT,
@@ -298,6 +299,7 @@
     viewportRead,
     fillMissingRows,
     requireFullWindow,
+    shrinkWindowRows,
     windowsFullyCovered,
   } from '$lib/row-window.js'
   import { readExportRows } from '$lib/table-export-rows.js'
@@ -1389,39 +1391,75 @@
   // disconnected, etc.) so the toggle never lingers in an impossible state.
   $effect(() => { if (!liveSupported && liveEnabled) liveEnabled = false })
 
+  /**
+   * Compare two fetched pages cell-by-cell so live polling stops at the first
+   * difference instead of stringifying two 25k-row pages.
+   * @param {any[][]} a @param {any[][]} b
+   */
+  function pagesDiffer(a, b) {
+    if (a.length !== b.length) return true
+    for (let i = 0; i < a.length; i++) {
+      const ra = a[i], rb = b[i]
+      if (!ra || !rb || ra.length !== rb.length) return true
+      for (let j = 0; j < ra.length; j++) {
+        if (!valuesEqual(ra[j], rb[j])) return true
+      }
+    }
+    return false
+  }
+
   // The poll for engines without a native watcher: every LIVE_POLL_MS, fetch
-  // the visible page with the same search, sort and filters and compare it to
-  // what is on screen. Only a real difference refreshes (once), so a quiet
-  // table costs one small query every few seconds and never flickers.
+  // the visible page with the same search, sort and filters and apply it in
+  // place when anything changed (no second transfer of the same page).
   const LIVE_POLL_MS = 3000
   $effect(() => {
     const key = liveTableKey
     if (!key || liveNative) return
     const [schema, table] = JSON.parse(key)
     let busy = false
+    let cancelled = false
     const timer = setInterval(async () => {
-      if (busy || document.hidden || loadingRows || editingCell || hasAnyUnsavedChanges()) return
+      if (busy || document.hidden || loadingRows || editingCell || savingCell || hasAnyUnsavedChanges()) return
       if (activeTab?.kind !== 'table' || activeSchema !== schema || activeTable !== table) return
       // A windowed view (very large page) is assembled from many fetches; the
       // poll covers ordinary pages only.
-      if (effectivePageSize > WINDOW_THRESHOLD || !columns.length) return
+      if (windowed || effectivePageSize > WINDOW_THRESHOLD || !columns.length) return
+      const ownerTabId = activeTabId
+      const ownerRows = rows
+      const ownerOffset = currentOffset
+      const ownerLimit = effectivePageSize
+      const ownerSort = sortForApi(rowSort, rowSortMore)
+      const ownerSig = `${predicateSig(apiSearch(rowSearch), rowFilters)}|${JSON.stringify(ownerSort)}`
       busy = true
       try {
-        const { sortColumn, sortDirection, sorts } = sortForApi(rowSort, rowSortMore)
-        const data = await getTableRows(schema, table, effectivePageSize, currentOffset, {
+        const { sortColumn, sortDirection, sorts } = ownerSort
+        const data = await getTableRows(schema, table, ownerLimit, ownerOffset, {
           ...apiSearch(rowSearch),
           sortColumn, sortDirection, sorts,
           filters: filtersForApi(rowFilters, columns),
           includeMeta: false,
           includeCount: false,
         })
-        if (!liveEnabled || liveTableKey !== key || loadingRows || editingCell) return
+        const nowSig = `${predicateSig(apiSearch(rowSearch), rowFilters)}|${JSON.stringify(sortForApi(rowSort, rowSortMore))}`
+        if (
+          cancelled || !liveEnabled || liveTableKey !== key
+          || activeTabId !== ownerTabId || activeSchema !== schema || activeTable !== table
+          || rows !== ownerRows || loadingRows || editingCell || savingCell || hasAnyUnsavedChanges()
+          || currentOffset !== ownerOffset || nowSig !== ownerSig
+        ) return
         const next = data.rows ?? []
-        if (next.length !== rows.length || JSON.stringify(next) !== JSON.stringify(rows)) onLiveChange({ schema, table })
+        if (pagesDiffer(next, rows)) {
+          // Apply the already-fetched page directly instead of requesting it a second time.
+          rows = next
+          _infiniteRows = next
+          rowsChanged()
+          invalidateRowCount()
+          saveActiveTabState()
+        }
       } catch { /* a failed poll is retried next tick */ }
       finally { busy = false }
     }, LIVE_POLL_MS)
-    return () => clearInterval(timer)
+    return () => { cancelled = true; clearInterval(timer) }
   })
 
   /** Refetch the active table (throttled) when the backend reports a change. */
@@ -1432,14 +1470,24 @@
     if (t?.kind !== 'table') return
     const s = /** @type {TableTabState} */ (t.state)
     if (!s || s.schema !== payload.schema || s.table !== payload.table) return
-    if (editingCell) return // never clobber an in-progress edit
+    if (editingCell || pendingEditCount > 0) return // never clobber an in-progress or staged edit
     if (_liveRefetchTimer) return // coalesce bursts
+    const ownerTabId = activeTabId
+    const { schema, table } = payload
     _liveRefetchTimer = setTimeout(() => {
       _liveRefetchTimer = null
-      // loadRows() (not fetchRowsForTab) so the refresh honours the CURRENT
-      // filters/sort/search/page held in global state; keepScroll avoids the
-      // grid jumping to the top on every change.
-      if (liveEnabled && activeTabId && !editingCell && activeTab?.kind === 'table') {
+      // Guard against switching tabs/tables or staging edits during the coalesce delay.
+      if (
+        liveEnabled
+        && activeTabId === ownerTabId
+        && activeTab?.kind === 'table'
+        && activeSchema === schema
+        && activeTable === table
+        && !editingCell
+        && !savingCell
+        && pendingEditCount === 0
+        && !(typeof document !== 'undefined' && document.hidden)
+      ) {
         void loadRows({ keepScroll: true })
       }
     }, 350)
@@ -2564,15 +2612,36 @@ let rowSearch = $state('')
     const tabId = activeTabId
     if (!ms || !tabId) return
     if (activeTab?.kind !== 'table') return
-    const timer = setInterval(() => {
-      // Never stack a refresh on a load still running, and never pull rows out
-      // from under an open cell editor or an in-flight save.
-      if (!activeTable || isTabBusy(tabId) || editingCell || savingCell) return
+    let missedWhileHidden = false
+    const tryRefresh = () => {
+      // Never stack a refresh on a load still running, never overlap live mode
+      // polling on the same table, and never pull rows out from under staged or
+      // active edits.
+      if (liveEnabled) return
+      if (!activeTable || isTabBusy(tabId) || editingCell || savingCell || pendingEditCount > 0) return
       // keepScroll: this is a background update, not navigation - it must not jump
       // the grid to the top or close the row inspector.
       void loadRows({ keepScroll: true })
+    }
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        missedWhileHidden = true
+        return
+      }
+      missedWhileHidden = false
+      tryRefresh()
     }, ms)
-    return () => clearInterval(timer)
+    const onVisibility = () => {
+      if (!document.hidden && missedWhileHidden) {
+        missedWhileHidden = false
+        tryRefresh()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+    }
   })
   /** Cancel handle of the run in flight per tab (`Stop` targets just that query). @type {Map<string, string>} */
   const _sqlQueryIdByTab = new Map()
@@ -7764,7 +7833,6 @@ let rowSearch = $state('')
       : { column: seek.column, value: String(anchor), sqlType: seek.sqlType, after: true, desc: seek.desc }
     const pending = requests
     pending.fetching.add(w)
-    const t0 = performance.now()
     try {
       // From the mirror when it already holds these rows: a local file read in
       // place of a remote OFFSET. Short (still streaming) or failed, the
@@ -7789,17 +7857,23 @@ let rowSearch = $state('')
       // view waited for a ~2 MB window, 4 s at 5 Mbit, while a screenful is a
       // tenth of a second. Worth it whenever the window is heavy or the link slow.
       const heavyWindow = limit * (_windowBytesPerRow || 0) > SCREENFUL_FIRST_BYTES || _windowSlow
+      /** Prefix already fetched from `start` by the screenful preview, so the
+       *  main query only fetches the remaining tail instead of reading the same
+       *  rows twice. */
+      let previewPrefix = 0
       if (!local && (limit > VIEWPORT_FIRST_MIN || heavyWindow) && _visStart >= start && _visStart < start + limit && rows[_visStart] === undefined) {
         pending.screenfuls++
         const { start: from, count } = viewportRead(
           _visStart, Math.max(_visEnd, _visStart), start, start + limit, 20, 59, _windowBytesPerRow,
         )
+        const tPreview = performance.now()
         try {
           const head = await getTableRows(activeSchema, activeTable, count, _windowBase + from, { ...currentRowQuery(false), fetchTag: windowFetchTag() })
           if (seq !== _windowSeq) return
           const got = head.rows ?? []
           if (fillMissingRows(rows, from, got)) rowsChanged(from, got.length)
-          tracePoint(`window ${start} screenful ${got.length} rows ${Math.round(performance.now() - t0)}ms`)
+          if (from === start && got.length === count && !keyset) previewPrefix = got.length
+          tracePoint(`window ${start} screenful ${got.length} rows ${Math.round(performance.now() - tPreview)}ms`)
         } catch { /* the full window below still runs */ }
         finally {
           pending.screenfuls--
@@ -7808,27 +7882,69 @@ let rowSearch = $state('')
         }
       }
       if (seq !== _windowSeq) return
-      const data = local ? { rows: local } : await getTableRows(activeSchema, activeTable, limit, _windowBase + start, { ...currentRowQuery(false), keyset, fetchTag: windowFetchTag() })
-      if (seq !== _windowSeq) return
-      // Rolling, so the measure tracks the connection rather than latching on the
-      // first deep page. Local reads say nothing about the connection.
-      if (!local) {
-        const ms = performance.now() - t0
+      // Measure the main request alone so mirror misses and screenful previews
+      // don't artificially inflate `_windowMs` and drop concurrency to 1.
+      const tMain = performance.now()
+      let fetched
+      let expected = limit
+      let writeStart = start
+      if (local) {
+        fetched = local
+      } else if (previewPrefix >= limit) {
+        fetched = []
+        expected = 0
+        writeStart = start + limit
+      } else if (previewPrefix > 0 && !keyset) {
+        writeStart = start + previewPrefix
+        expected = limit - previewPrefix
+        const data = await getTableRows(activeSchema, activeTable, expected, _windowBase + writeStart, { ...currentRowQuery(false), fetchTag: windowFetchTag() })
+        if (seq !== _windowSeq) return
+        const ms = performance.now() - tMain
         _windowMs = _windowMs ? _windowMs * 0.65 + ms * 0.35 : ms
         _windowSlow = _windowMs > WINDOW_SLOW_MS
+        tracePoint(`window ${start} remainder ${expected} ${Math.round(ms)}ms`)
+        fetched = data.rows ?? []
+      } else {
+        const data = await getTableRows(activeSchema, activeTable, limit, _windowBase + start, { ...currentRowQuery(false), keyset, fetchTag: windowFetchTag() })
+        if (seq !== _windowSeq) return
+        // Rolling, so the measure tracks the connection rather than latching on the
+        // first deep page. Local reads say nothing about the connection.
+        const ms = performance.now() - tMain
+        _windowMs = _windowMs ? _windowMs * 0.65 + ms * 0.35 : ms
+        _windowSlow = _windowMs > WINDOW_SLOW_MS
+        tracePoint(`window ${start} ${keyset ? 'seek' : 'offset'} ${Math.round(ms)}ms`)
+        fetched = data.rows ?? []
       }
-      tracePoint(`window ${start} ${local ? 'local' : keyset ? 'seek' : 'offset'} ${Math.round(performance.now() - t0)}ms`)
-      const fetched = data.rows ?? []
-      // OFFSET still gives a usable prefix after deletions. A short seek
-      // may have started at the wrong anchor, so wait for its OFFSET retry.
-      if (!keyset && fetched.length < limit && fillMissingRows(rows, start, fetched)) {
-        rowsChanged(start, fetched.length)
+      // OFFSET returning fewer rows than asked means concurrent deletes shrank
+      // the table. When no staged edits are pinned to old positions, reconcile
+      // the count in place (preserving scroll and resident rows) instead of
+      // retrying an impossible length forever.
+      if (!keyset && fetched.length < expected) {
+        if (fillMissingRows(rows, writeStart, fetched)) rowsChanged(writeStart, fetched.length)
+        if (pendingEditCount === 0) {
+          const newCount = writeStart + fetched.length
+          if (newCount < _windowCount) {
+            rows = shrinkWindowRows(rows, _windowLoaded, newCount, _windowRows)
+            _windowCount = newCount
+            total = _windowBase + newCount
+            const maxW = Math.ceil(newCount / _windowRows)
+            for (const qIdx of [..._windowAttempts.keys()]) if (qIdx >= maxW) _windowAttempts.delete(qIdx)
+            for (const fIdx of [...pending.failed]) if (fIdx >= maxW) pending.failed.delete(fIdx)
+            _windowQueue = _windowQueue.filter((qW) => qW < maxW)
+            if (newCount > start) _windowLoaded.add(w)
+            _windowAttempts.delete(w)
+            rowsChanged(start, Math.max(0, newCount - start))
+            saveActiveTabState()
+            return
+          }
+        }
+        requireFullWindow(fetched, expected)
       }
-      requireFullWindow(fetched, limit)
-      for (let i = 0; i < fetched.length; i++) rows[start + i] = fetched[i]
+      if (keyset) requireFullWindow(fetched, expected)
+      for (let i = 0; i < fetched.length; i++) rows[writeStart + i] = fetched[i]
       _windowLoaded.add(w)
       _windowAttempts.delete(w)
-      rowsChanged(start, fetched.length)
+      rowsChanged(start, limit)
     } catch {
       if (seq !== _windowSeq) return
       if (keyset) {
@@ -10736,51 +10852,54 @@ let rowSearch = $state('')
     return pk
   }
 
-  /** @param {number[]} rowIndices */
-  async function handleDeleteRows(rowIndices) {
+  /** @param {number[]} rowIndices @param {Map<number, Record<string, unknown>>} [deletePrimaryKeys] */
+  async function handleDeleteRows(rowIndices, deletePrimaryKeys) {
     // The table is about to change under its local copy.
     dropActiveMirror()
     if (!activeTable || !primaryKey.length || rowIndices.length === 0) return
 
+    const ownerTab = activeTabId
+    const ownerSchema = activeSchema
+    const ownerTable = activeTable
+    const ownerRows = rows
     const removed = [...new Set(rowIndices)].sort((a, b) => a - b)
-    const primaryKeys = removed
-      .map((idx) => primaryKeyForRow(idx))
-      .filter((pk) => pk !== null)
+    const primaryKeys = removed.map((idx) =>
+      requireMatchingPrimaryKey(rows[idx], columns, primaryKey, deletePrimaryKeys?.get(idx), 'A row staged for deletion')
+    )
 
     if (primaryKeys.length === 0) return
 
     deletingRows = true
     const _deleteStart = Date.now()
     try {
-      const deleted = await deleteTableRows(activeSchema, activeTable, primaryKeys)
+      const deleted = await deleteTableRows(ownerSchema, ownerTable, primaryKeys)
       if (deleted === 0) {
         throw new Error('No rows deleted (they may have changed)')
       }
+      recordActivity({ type: 'row_delete', title: `Deleted ${deleted} row${deleted === 1 ? '' : 's'} from ${ownerTable}`, schema: ownerSchema, table: ownerTable, rowCount: deleted, durationMs: Date.now() - _deleteStart, success: true })
+      if (activeTabId !== ownerTab || activeSchema !== ownerSchema || activeTable !== ownerTable) return
       announceShareChange()
-      recordActivity({ type: 'row_delete', title: `Deleted ${deleted} row${deleted === 1 ? '' : 's'} from ${activeTable}`, schema: activeSchema, table: activeTable, rowCount: deleted, durationMs: Date.now() - _deleteStart, success: true })
       bumpActiveTableCount(-deleted)
 
-      const removedSet = new Set(removed)
-      rows = rows.filter((_, i) => !removedSet.has(i))
-      total = Math.max(0, total - deleted)
+      if (rows === ownerRows) {
+        const removedSet = new Set(removed)
+        rows = rows.filter((_, i) => !removedSet.has(i))
+        total = Math.max(0, total - deleted)
 
-      selected = remapRowIndexSet(selected, removed)
-      focusedRow = remapNullableRowIndex(focusedRow, removed)
-      inspectorRow = remapNullableRowIndex(inspectorRow, removed)
+        selected = remapRowIndexSet(selected, removed)
+        focusedRow = remapNullableRowIndex(focusedRow, removed)
+        inspectorRow = remapNullableRowIndex(inspectorRow, removed)
 
-      if (editingCell && removedSet.has(editingCell.rowIdx)) {
-        editingCell = null
-      } else if (editingCell) {
-        editingCell = {
-          ...editingCell,
-          rowIdx: remapNullableRowIndex(editingCell.rowIdx, removed) ?? editingCell.rowIdx,
+        if (editingCell && removedSet.has(editingCell.rowIdx)) {
+          editingCell = null
+        } else if (editingCell) {
+          editingCell = {
+            ...editingCell,
+            rowIdx: remapNullableRowIndex(editingCell.rowIdx, removed) ?? editingCell.rowIdx,
+          }
         }
       }
 
-      // The splice above only removes rows already resident on the client. On a
-      // paginated/windowed table that leaves the view empty (or showing a stale
-      // total) while thousands of rows remain server-side, so refetch the current
-      // page - this also refreshes the true COUNT(*).
       if (pageSize !== PAGE_SIZE_ALL && total > 0 && (page - 1) * pageSize >= total) {
         // The current page fell past the end after the deletion - step back.
         page = Math.max(1, Math.ceil(total / pageSize))
@@ -10796,9 +10915,9 @@ let rowSearch = $state('')
     }
   }
 
-  /** @param {{ rowIndices: number[] }} detail */
+  /** @param {{ rowIndices: number[], deletePrimaryKeys?: Map<number, Record<string, unknown>> }} detail */
   async function handleDeleteRow(detail) {
-    await handleDeleteRows(detail.rowIndices)
+    await handleDeleteRows(detail.rowIndices, detail.deletePrimaryKeys)
   }
 
   /** Engines whose grid Apply runs as one transaction (`pg_apply_table_changes`). */
@@ -10809,59 +10928,70 @@ let rowSearch = $state('')
    * case the database holds none of them and the grid keeps them staged.
    * Returns false, having written nothing, when the table can't roll back
    * (a MySQL MyISAM/MEMORY table): the grid then writes change by change.
-   * @param {{ edits: { rowIdx: number, colIdx: number, value: unknown }[], deleteRowIndices: number[], insertValues: Record<string, unknown> | null }} detail
+   * @param {{ edits: { rowIdx: number, colIdx: number, value: unknown, primaryKey?: Record<string, unknown> | null }[], deleteRowIndices: number[], deletePrimaryKeys?: Map<number, Record<string, unknown>>, insertValues: Record<string, unknown> | null }} detail
    * @returns {Promise<boolean>}
    */
-  async function handleApplyChanges({ edits, deleteRowIndices, insertValues }) {
+  async function handleApplyChanges({ edits, deleteRowIndices, deletePrimaryKeys, insertValues }) {
     // The table is about to change under its local copy.
     dropActiveMirror()
     if (!activeTable) return true
-    /** @type {Map<number, Record<string, unknown>>} */
+    const ownerTab = activeTabId
+    const ownerSchema = activeSchema
+    const ownerTable = activeTable
+    const ownerRows = rows
+    const ownerCols = columns
+    const ownerPk = primaryKey
+
+    /** @type {Map<number, { values: Record<string, unknown>, expectedPk: Record<string, unknown> | null }>} */
     const valuesByRow = new Map()
     for (const e of edits) {
-      const col = columns[e.colIdx]
+      const col = ownerCols[e.colIdx]
       if (!col) continue
-      let values = valuesByRow.get(e.rowIdx)
-      if (!values) valuesByRow.set(e.rowIdx, (values = {}))
-      values[col.name] = e.value
+      let entry = valuesByRow.get(e.rowIdx)
+      if (!entry) valuesByRow.set(e.rowIdx, (entry = { values: {}, expectedPk: e.primaryKey ?? null }))
+      else if (!entry.expectedPk && e.primaryKey) entry.expectedPk = e.primaryKey
+      entry.values[col.name] = e.value
     }
-    const ownerRows = rows
     const updates = []
-    for (const [rowIdx, values] of valuesByRow) {
-      const pk = primaryKeyForRow(rowIdx)
-      if (!pk) throw new Error('A staged row is no longer loaded. Refresh and try again.')
+    /** @type {Array<{ rowIdx: number, primaryKey: Record<string, unknown>, values: Record<string, unknown> }>} */
+    const applied = []
+    for (const [rowIdx, { values, expectedPk }] of valuesByRow) {
+      const pk = requireMatchingPrimaryKey(ownerRows[rowIdx], ownerCols, ownerPk, expectedPk, 'A staged row')
       updates.push({ primaryKey: pk, values })
+      applied.push({ rowIdx, primaryKey: pk, values })
     }
     const deletes = []
     for (const rowIdx of deleteRowIndices) {
-      const pk = primaryKeyForRow(rowIdx)
-      if (!pk) throw new Error('A row staged for deletion is no longer loaded. Refresh and try again.')
+      const pk = requireMatchingPrimaryKey(ownerRows[rowIdx], ownerCols, ownerPk, deletePrimaryKeys?.get(rowIdx), 'A row staged for deletion')
       deletes.push(pk)
     }
 
     savingCell = true
     const started = Date.now()
     try {
-      const res = await applyTableChanges(activeSchema, activeTable, updates, deletes, insertValues)
-      announceShareChange()
+      const res = await applyTableChanges(ownerSchema, ownerTable, updates, deletes, insertValues)
       recordActivity({
         type: 'row_save',
-        title: `Applied ${res.updated + res.deleted + (res.inserted ? 1 : 0)} change(s) to ${activeTable}`,
-        schema: activeSchema, table: activeTable, durationMs: Date.now() - started, success: true,
+        title: `Applied ${res.updated + res.deleted + (res.inserted ? 1 : 0)} change(s) to ${ownerTable}`,
+        schema: ownerSchema, table: ownerTable, durationMs: Date.now() - started, success: true,
       })
+      const sameView = activeTabId === ownerTab && activeSchema === ownerSchema && activeTable === ownerTable
+      if (!sameView) return true
+      announceShareChange()
       if (!res.deleted && !res.inserted) {
         if (rows !== ownerRows) return true
-        // Keep the sparse cache live like a single-cell save. For ordinary
-        // pages preserve the fresh array identity used by other views.
+        // Keep the sparse cache live like a single-cell save. Only patch rows
+        // still resident with matching primary keys; evicted slots are left
+        // alone so the next read fetches the committed row without throwing.
         const target = windowed ? rows : rows.slice()
-        patchChangedRows(target, columns, valuesByRow)
+        patchCommittedRows(target, ownerCols, ownerPk, applied)
         rows = target
         rowsChanged()
         if (rowSearch.trim() !== '' || activeFilters(rowFilters).length > 0) invalidateRowCount()
         saveActiveTabState()
         return true
       }
-      if (deleteRowIndices.length) {
+      if (deleteRowIndices.length && rows === ownerRows) {
         const removed = [...deleteRowIndices].sort((a, b) => a - b)
         selected = remapRowIndexSet(selected, removed)
         focusedRow = remapNullableRowIndex(focusedRow, removed)
@@ -10877,7 +11007,7 @@ let rowSearch = $state('')
       // Refused before anything ran: the engine can't roll back. Matches
       // `NOT_TRANSACTIONAL` in src-tauri/src/db/query.rs.
       if (String(err).includes('does not support transactions')) return false
-      recordActivity({ type: 'row_save', title: `Failed to apply changes to ${activeTable}`, schema: activeSchema, table: activeTable, success: false, error: String(err) })
+      recordActivity({ type: 'row_save', title: `Failed to apply changes to ${ownerTable}`, schema: ownerSchema, table: ownerTable, success: false, error: String(err) })
       throw err
     } finally {
       savingCell = false
@@ -11025,23 +11155,29 @@ let rowSearch = $state('')
    * @param {{ rowIdx: number, colIdx: number }} detail
    */
   async function handleLoadCellValue(detail) {
-    const col = columns[detail.colIdx]
+    const ownerTab = activeTabId
+    const ownerSchema = activeSchema
+    const ownerTable = activeTable
+    const ownerRows = rows
+    const ownerCols = columns
+    const ownerPk = primaryKey
+    const col = ownerCols[detail.colIdx]
     if (!col) return
+    const pk = rowPrimaryKey(ownerRows[detail.rowIdx], ownerCols, ownerPk)
+    if (!pk) return
     const res = await handleFetchCellValue(detail, CELL_VALUE_MAX)
+    if (
+      activeTabId !== ownerTab
+      || activeSchema !== ownerSchema
+      || activeTable !== ownerTable
+      || rows !== ownerRows
+      || !rows[detail.rowIdx]
+      || !samePrimaryKey(rowPrimaryKey(rows[detail.rowIdx], ownerCols, ownerPk), pk)
+    ) return
     if (res.truncated) {
-      // A cut value in a cell is worse than the size it replaces: it reads as
-      // the value and is not one. Past this size nothing loads whole anywhere,
-      // so the dock is the honest answer - it pages through what it has.
-      //
-      // It opens it, rather than printing a message telling you to press a key.
-      // Load is a request to see the value, and the answer to a request you can
-      // satisfy is not a notification.
       dataTable?.openCellDock?.(detail.rowIdx, detail.colIdx)
       return
     }
-    // A JSON column renders from a parsed value, the way an under-cap row in the
-    // same column already arrives; anything else is text. Past CELL_PARSE_MAX it
-    // stays text too - see the constant.
     const type = String(col.dataType ?? col.data_type ?? '').toLowerCase()
     /** @type {unknown} */
     let next = res.text
@@ -11053,37 +11189,43 @@ let rowSearch = $state('')
     rowsChanged()
   }
 
-  /** @param {{ rowIdx: number, colIdx: number, value: unknown }} detail */
+  /** @param {{ rowIdx: number, colIdx: number, value: unknown, primaryKey?: Record<string, unknown> | null }} detail */
   async function handleSaveCell(detail) {
     // The table is about to change under its local copy.
     dropActiveMirror()
     if (!activeTable || !primaryKey.length) return
 
-    const col = columns[detail.colIdx]
+    const ownerTab = activeTabId
+    const ownerSchema = activeSchema
+    const ownerTable = activeTable
+    const ownerRows = rows
+    const ownerCols = columns
+    const ownerPk = primaryKey
+    const col = ownerCols[detail.colIdx]
     if (!col) return
 
-    const pk = primaryKeyForRow(detail.rowIdx)
-    if (!pk) return
+    const pk = requireMatchingPrimaryKey(ownerRows[detail.rowIdx], ownerCols, ownerPk, detail.primaryKey, 'A staged cell')
 
     savingCell = true
     const _saveStart = Date.now()
     try {
-      await updateTableCell(activeSchema, activeTable, pk, col.name, detail.value)
-      rows[detail.rowIdx] = rows[detail.rowIdx].map(
-        (cell, j) => (j === detail.colIdx ? detail.value : cell),
-      )
-      // rows is $state.raw, so the in-place assignment above doesn't notify the
-      // canvas; bump dataVersion to force the grid to repaint the edited cell.
-      rowsChanged()
+      await updateTableCell(ownerSchema, ownerTable, pk, col.name, detail.value)
+      recordActivity({ type: 'row_save', title: `Updated ${col.name} in ${ownerTable}`, schema: ownerSchema, table: ownerTable, durationMs: Date.now() - _saveStart, success: true })
+      if (activeTabId !== ownerTab || activeSchema !== ownerSchema || activeTable !== ownerTable) return
+      if (rows === ownerRows) {
+        patchCommittedRows(rows, ownerCols, ownerPk, [{ rowIdx: detail.rowIdx, primaryKey: pk, values: { [col.name]: detail.value } }])
+        // rows is $state.raw, so the in-place assignment above doesn't notify the
+        // canvas; bump dataVersion to force the grid to repaint the edited cell.
+        rowsChanged()
+      }
       // With a filter or search active, the edited value may have moved this row
       // in or out of the result - so the total is no longer known to be right.
       // Unfiltered, editing a cell cannot change how many rows there are.
       if (rowSearch.trim() !== '' || activeFilters(rowFilters).length > 0) invalidateRowCount()
       saveActiveTabState()
       announceShareChange()
-      recordActivity({ type: 'row_save', title: `Updated ${col.name} in ${activeTable}`, schema: activeSchema, table: activeTable, durationMs: Date.now() - _saveStart, success: true })
     } catch (e) {
-      recordActivity({ type: 'row_save', title: `Failed to update ${col.name} in ${activeTable}`, schema: activeSchema, table: activeTable, success: false, error: String(e) })
+      recordActivity({ type: 'row_save', title: `Failed to update ${col.name} in ${ownerTable}`, schema: ownerSchema, table: ownerTable, success: false, error: String(e) })
       throw e
     } finally {
       savingCell = false
@@ -12705,7 +12847,7 @@ let rowSearch = $state('')
             onvisiblerange={(start, end) => sqlViewOf(activeTabId)?.visible(start, end)}
             onretrywindows={() => sqlViewOf(activeTabId)?.retry()}
             onstoredsort={(sort) => void sortStoredSqlResult(sort)}
-            onloadallrows={(onprogress) => sqlViewOf(activeTabId)?.readAll(onprogress) ?? Promise.resolve(sqlRows)}
+            onloadallrows={(onprogress, opts) => sqlViewOf(activeTabId)?.readAll(onprogress, opts) ?? Promise.resolve(sqlRows)}
             queryMs={sqlQueryMs}
             message={sqlMessage}
             loading={sqlLoading}

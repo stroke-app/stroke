@@ -224,13 +224,31 @@ export class StoredResultView {
     this.visible(this.lastRange[0], this.lastRange[1])
   }
 
-  /** Every row, window by window, for export and copy. @param {(n: number) => void} [onprogress] */
-  async readAll(onprogress) {
+  /**
+   * Every row, window by window, for export and copy.
+   * Rejects if the view is re-sorted, re-run, disposed, cancelled, or returns
+   * fewer rows than requested so an export can never silently mix two sort
+   * orders or truncate the result.
+   * @param {(n: number) => void} [onprogress]
+   * @param {{ signal?: AbortSignal }} [opts]
+   */
+  async readAll(onprogress, opts) {
+    const signal = opts?.signal
+    if (signal?.aborted) throw new Error('Read cancelled')
+    if (this.disposed) throw new Error('Result is no longer available')
+    const seq = this.seq
+    const total = this.count
     /** @type {any[][]} */
     const out = []
     const step = Math.max(this.windowRows, 20_000)
-    for (let start = 0; start < this.count; start += step) {
-      const rows = await resultWindow(this.id, start, Math.min(step, this.count - start))
+    for (let start = 0; start < total; start += step) {
+      if (signal?.aborted) throw new Error('Read cancelled')
+      if (this.disposed || this.seq !== seq) throw new Error('Result changed while reading')
+      const want = Math.min(step, total - start)
+      const rows = await resultWindow(this.id, start, want)
+      if (signal?.aborted) throw new Error('Read cancelled')
+      if (this.disposed || this.seq !== seq) throw new Error('Result changed while reading')
+      if (!Array.isArray(rows) || rows.length !== want) throw new Error('Incomplete result read')
       for (const r of rows) out.push(r)
       onprogress?.(out.length)
     }

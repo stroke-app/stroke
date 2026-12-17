@@ -132,3 +132,79 @@ it('grows sparse results without losing the probe or retaining evicted slots', a
   expect(view.rows.length).toBe(3_000_000)
   expect(Object.keys(view.rows)).toEqual([])
 })
+
+it('rejects readAll when reordered, rerun, disposed, short-read, or aborted mid-export', async () => {
+  const mk = () => {
+    const v = new StoredResultView({ id: 'exp', onrows: vi.fn(), onchange: vi.fn() })
+    v.begin([], 40_000)
+    v.windowRows = 1000
+    return v
+  }
+  // 1. Reorder mid-export rejects instead of mixing two sort orders.
+  {
+    const v = mk()
+    reads.length = 0
+    const p = v.readAll()
+    await flush()
+    expect(reads).toHaveLength(1)
+    v.reorder()
+    reads[0].finish()
+    await expect(p).rejects.toThrow(/changed while reading/i)
+  }
+  // 2. Rerun (begin) mid-export rejects.
+  {
+    const v = mk()
+    reads.length = 0
+    const p = v.readAll()
+    await flush()
+    v.begin([], 10)
+    reads[0].finish()
+    await expect(p).rejects.toThrow(/changed while reading/i)
+  }
+  // 3. Dispose mid-export rejects.
+  {
+    const v = mk()
+    reads.length = 0
+    const p = v.readAll()
+    await flush()
+    v.dispose()
+    reads[0].finish()
+    await expect(p).rejects.toThrow(/changed while reading/i)
+  }
+  // 4. Short read rejects instead of silently truncating.
+  {
+    const v = mk()
+    reads.length = 0
+    const p = v.readAll()
+    await flush()
+    reads[0].finish(100)
+    await expect(p).rejects.toThrow(/incomplete/i)
+  }
+  // 5. AbortSignal stops reading after the current chunk without issuing another batch.
+  {
+    const v = mk()
+    reads.length = 0
+    const controller = new AbortController()
+    const p = v.readAll(undefined, { signal: controller.signal })
+    await flush()
+    expect(reads).toHaveLength(1)
+    controller.abort()
+    reads[0].finish()
+    await expect(p).rejects.toThrow(/cancelled/i)
+    expect(reads).toHaveLength(1)
+  }
+  // 6. Clean multi-chunk read succeeds when order stays stable.
+  {
+    const v = mk()
+    reads.length = 0
+    const progress = []
+    const p = v.readAll((n) => progress.push(n))
+    await flush()
+    reads[0].finish()
+    await flush()
+    reads[1].finish()
+    const all = await p
+    expect(all).toHaveLength(40_000)
+    expect(progress).toEqual([20_000, 40_000])
+  }
+})

@@ -22,8 +22,9 @@ export function setStagedValue(edits, edit) {
  * @param {number} colIdx @param {unknown} value
  * @param {null | ((edit: {rowIdx: number, colIdx: number, value: unknown}) => void)} [commit]
  * @param {null | ((row: number, column: number) => string | null)} [blocked]
+ * @param {null | ((row: number) => Record<string, unknown> | null)} [primaryKeyFor]
  */
-export function fillColumn(rows, selected, pending, colIdx, value, commit = null, blocked = null) {
+export function fillColumn(rows, selected, pending, colIdx, value, commit = null, blocked = null, primaryKeyFor = null) {
   const targets = inDisplayOrder(selected)
   if (!rowsAreLoaded(rows, targets)) return null
   if (blocked) {
@@ -45,7 +46,9 @@ export function fillColumn(rows, selected, pending, colIdx, value, commit = null
       if (!valuesEqual(value, original)) commit({ rowIdx, colIdx, value })
     } else {
       if (edits === pending) edits = new Map(pending)
-      setStagedValue(edits, { rowIdx, colIdx, value, original })
+      const primaryKey = prior?.primaryKey ?? primaryKeyFor?.(rowIdx) ?? null
+      const nextEdit = primaryKey ? { rowIdx, colIdx, value, original, primaryKey } : { rowIdx, colIdx, value, original }
+      setStagedValue(edits, nextEdit)
     }
     undo[count++ % 50] = { rowIdx, colIdx, oldValue, newValue: value }
   }

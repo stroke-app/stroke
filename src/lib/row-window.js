@@ -302,3 +302,29 @@ export function residentRows(rows, selection = null) {
   }
   return result
 }
+
+/**
+ * Reconcile a sparse windowed row array after concurrent deletes shrink the
+ * table below the previously counted length. Preserves every resident row
+ * below `newCount`, drops tail windows at/past the new end, and returns a new
+ * sparse array of length `newCount` so the grid updates its height without
+ * resetting scroll position.
+ * @param {any[][]} rows
+ * @param {Set<number>} loaded
+ * @param {number} newCount
+ * @param {number} rowsPerWindow
+ * @returns {any[][]}
+ */
+export function shrinkWindowRows(rows, loaded, newCount, rowsPerWindow) {
+  const clamped = Math.max(0, Math.floor(newCount))
+  const next = windowRows(clamped)
+  for (const key of Object.keys(rows)) {
+    const i = Number(key)
+    if (i < clamped && rows[i] !== undefined) next[i] = rows[i]
+  }
+  const maxWindows = rowsPerWindow > 0 ? Math.ceil(clamped / rowsPerWindow) : 0
+  for (const w of [...loaded]) {
+    if (w >= maxWindows) loaded.delete(w)
+  }
+  return next
+}

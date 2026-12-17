@@ -2,12 +2,12 @@
 // the next scheduled check, including the delayed first reading after login.
 /** @param {{ping: () => Promise<unknown>, current: () => boolean,
  * hidden: () => boolean, lost: () => boolean, latency: (ms: number | null) => void,
- * failed: () => void}} options */
-export function connectionHealth({ ping, current, hidden, lost, latency, failed }) {
+ * failed: () => void, timeoutMs?: number}} options */
+export function connectionHealth({ ping, current, hidden, lost, latency, failed, timeoutMs = 10_000 }) {
   let stopped = false
   let generation = 0
   /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let timer, stale
+  let timer, stale, expire
   /** @type {Promise<void> | undefined} */
   let pending
 
@@ -27,12 +27,34 @@ export function connectionHealth({ ping, current, hidden, lost, latency, failed 
     const active = () => !stopped && generation === id && current()
     const start = performance.now()
     stale = setTimeout(() => { if (active()) latency(null) }, 3000)
+    expire = timeoutMs > 0
+      ? setTimeout(() => {
+        if (!active()) return
+        // Bound a wedged driver/probe: invalidate its generation so a late
+        // reply is ignored, free `pending` for future checks, and trigger
+        // recovery on the normal retry cadence.
+        generation++
+        clearTimeout(stale)
+        clearTimeout(expire)
+        pending = undefined
+        failed()
+        schedule()
+      }, timeoutMs)
+      : undefined
     pending = Promise.resolve().then(() => active() ? ping() : undefined).then(
-      () => { if (active()) latency(Math.round(performance.now() - start)) },
+      (result) => {
+        if (!active()) return
+        // Only a verified round trip proves the connection is healthy or
+        // recovered. A skipped (busy pool) or unsupported (stateless HTTP)
+        // check must not report fake latency or clear a lost-connection state.
+        if (result === 'skipped' || result === 'unsupported') return
+        latency(Math.round(performance.now() - start))
+      },
       () => { if (active()) failed() },
     ).finally(() => {
       if (!active()) return
       clearTimeout(stale)
+      clearTimeout(expire)
       pending = undefined
       schedule()
     })
@@ -43,6 +65,7 @@ export function connectionHealth({ ping, current, hidden, lost, latency, failed 
     generation++
     clearTimeout(timer)
     clearTimeout(stale)
+    clearTimeout(expire)
     pending = undefined
     if (!stopped) schedule(2500)
   }

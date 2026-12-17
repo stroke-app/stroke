@@ -1611,7 +1611,7 @@ pub async fn list_object_comments(
 }
 
 #[tauri::command]
-pub async fn ping_db_connection(state: Db<'_>) -> Result<(), String> {
+pub async fn ping_db_connection(state: Db<'_>) -> Result<String, String> {
     ping_connection(state).await
 }
 

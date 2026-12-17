@@ -170,7 +170,7 @@
     /** @type {(sort: { column: string, direction: 'asc' | 'desc' } | null) => void} */
     onstoredsort = () => {},
     /** Every row of the result, read from the store for a windowed one.
-     *  @type {(onprogress?: (n: number) => void) => Promise<any[][]>} */
+     *  @type {(onprogress?: (n: number) => void, opts?: { signal?: AbortSignal }) => Promise<any[][]>} */
     onloadallrows = async () => rows,
     /** Each statement of the last run: its text, and its error and where it
      *  failed (a 1-based position into that text) when it failed; its time and
@@ -662,9 +662,10 @@
     // During a stream, paint loaded shapes. Reading every growing prefix
     // repeatedly can transfer the same records dozens of times.
     if (!showMap || !windowed || loading || sorting || of.length > MAP_ALL_ROWS || !partialMap) return
+    const controller = new AbortController()
     let live = true
-    onloadallrows().then((rows) => { if (live) mapAll = { of, rows } }, () => {})
-    return () => { live = false }
+    onloadallrows(undefined, { signal: controller.signal }).then((rows) => { if (live) mapAll = { of, rows } }, () => {})
+    return () => { live = false; controller.abort() }
   })
   /** @param {boolean} open */
   function setMapOpen(open) {
@@ -778,9 +779,9 @@
    * @param {import('$lib/export.js').ExportFormat} format */
   async function exportAs(format) {
     const columns = currentDisplay.columns.map((c) => ({ name: c.name ?? String(c) }))
-    // A windowed result holds only the rows near the viewport here.
-    const rows = /** @type {any[][]} */ (windowed ? await onloadallrows() : currentDisplay.rows)
     try {
+      // A windowed result holds only the rows near the viewport here.
+      const rows = /** @type {any[][]} */ (windowed ? await onloadallrows() : currentDisplay.rows)
       await exportRows(format, columns, rows, 'query_result')
     } catch (e) {
       toast.error('Export failed', { description: String(/** @type {any} */ (e)?.message ?? e) })
