@@ -54,6 +54,21 @@ export function isTrackpadWheel(e) {
 }
 
 /**
+ * Keep a precision gesture native through its faster, whole-pixel ticks.
+ * A pause or line/page event starts a fresh classification per scroll area.
+ */
+export function trackpadGesture() {
+  let last = -Infinity
+  return (/** @type {WheelEvent} */ event) => {
+    const now = event.timeStamp
+    if (event.deltaMode !== 0 || now < last || now - last > 120) last = -Infinity
+    if (!isTrackpadWheel(event) && last === -Infinity) return false
+    last = now
+    return true
+  }
+}
+
+/**
  * Wheel delta in CSS pixels. Wheel events arrive in pixels, lines or pages
  * depending on the browser and device; a scroller that assumes pixels moves by a
  * few pixels per notch on the ones that don't.
@@ -216,6 +231,7 @@ export function smoothScroll(node, params = {}) {
   let enabled = params.enabled !== false
   let axis = params.axis ?? 'y'
   let scroller = createSmoothScroll(node)
+  const nativeGesture = trackpadGesture()
 
   /** @param {WheelEvent} e */
   function onWheel(e) {
@@ -223,7 +239,7 @@ export function smoothScroll(node, params = {}) {
     if (e.ctrlKey || e.metaKey) return
     // Trackpads / Precision Touchpads already have native OS momentum; never
     // double-ease them in JS.
-    if (isTrackpadWheel(e)) {
+    if (nativeGesture(e)) {
       scroller.stop()
       scroller.sync()
       return

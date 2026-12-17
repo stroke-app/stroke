@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  windowRows, patchChangedRows, residentRows,
   WINDOW_ROWS_DEFAULT,
   pickMirrorPage,
   WINDOW_ROWS_MAX,
@@ -262,4 +263,29 @@ describe('viewport reads', () => {
     expect(windowKeepCount(100, 200_000, 4)).toBe(4)
     expect(windowKeepCount(10_000, 100, 4)).toBe(8)
   })
+})
+
+it('keeps holes and patches only loaded edits in a multi-million-row view', () => {
+  const rows = windowRows(5_000_000)
+  expect(Array.isArray(rows)).toBe(true)
+  expect(rows.length).toBe(5_000_000)
+  expect(Object.keys(rows)).toEqual([])
+  const first = [0, 'original']
+  rows[0] = first
+  rows[4999999] = [42, 'old']
+  patchChangedRows(rows, [{ name: 'constructor' }, { name: 'value' }],
+    new Map([[4999999, { value: null }], [200, { value: 'evicted' }]]))
+  expect(rows[0]).toBe(first)
+  expect(rows[4999999]).toEqual([42, null])
+  expect(Object.keys(rows)).toEqual(['0', '4999999'])
+})
+
+it('projects loaded records in display order without enumerating the selection', () => {
+  const rows = windowRows(5_000_000)
+  rows[4500000] = [3]
+  rows[1] = [null]
+  rows[0] = [1]
+  rows[8] = undefined
+  expect(residentRows(rows)).toEqual([[1], [null], [3]])
+  expect(residentRows(rows, { has: i => i > 0 })).toEqual([[null], [3]])
 })

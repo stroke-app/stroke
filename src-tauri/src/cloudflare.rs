@@ -28,7 +28,7 @@ const CF_REVOKE_URL: &str = "https://dash.cloudflare.com/oauth2/revoke";
 // Scopes: account listing + D1 read/write + offline refresh tokens
 const CF_SCOPES: &str = "account:read user:read d1:write offline_access";
 // How long to wait for the user to authorize before giving up
-const AUTH_TIMEOUT_SECS: u64 = 300;
+const AUTH_TIMEOUT_SECS: u64 = 600;
 // Cloudflare registered exactly one redirect for this client ID, the one
 // Wrangler uses: http://localhost:8976/oauth/callback. Any other port fails on
 // Cloudflare's side with "redirect_uri does not match", so when 8976 is busy
@@ -208,6 +208,9 @@ async fn refresh_access_token(refresh_token: &str) -> Result<TokenResponse, Stri
         .map_err(|e| format!("Failed to parse refresh response: {e}"))?;
 
     if status != 200 {
+        if body["error"].as_str() == Some("invalid_grant") {
+            return Err("Cloudflare session expired. Please sign in again.".to_string());
+        }
         let msg = body["error_description"]
             .as_str()
             .or_else(|| body["error"].as_str())
@@ -434,7 +437,15 @@ pub async fn refreshed_token() -> Option<String> {
 
 /// Return a valid access token, transparently refreshing via the refresh token if needed.
 #[tauri::command]
-pub async fn cloudflare_get_valid_token(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn cloudflare_get_valid_token(
+    app: tauri::AppHandle,
+    rejected_token: Option<String>,
+) -> Result<String, String> {
+    // A 401 overrides the expiry estimate. Recheck under the rotation lock so
+    // concurrent account and database reads can share a single renewal.
+    let usable = |token: &str, expires_at: u64| {
+        rejected_token.as_deref() != Some(token) && now_secs() < expires_at
+    };
     let mut map = crate::secrets::read_all_async(&app).await;
     if map.get(KEY_ACCESS).map_or(true, |a| a.is_empty()) {
         // Not in this app's copy: the other app may have signed in since launch.
@@ -451,7 +462,7 @@ pub async fn cloudflare_get_valid_token(app: tauri::AppHandle) -> Result<String,
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(u64::MAX);
 
-    if now_secs() < expires_at {
+    if usable(&access, expires_at) {
         return Ok(access);
     }
 
@@ -463,7 +474,7 @@ pub async fn cloudflare_get_valid_token(app: tauri::AppHandle) -> Result<String,
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(u64::MAX);
     if let Some(access) = map.get(KEY_ACCESS).filter(|a| !a.is_empty()) {
-        if now_secs() < expires_at {
+        if usable(access, expires_at) {
             return Ok(access.clone());
         }
     }
@@ -521,13 +532,16 @@ pub async fn cloudflare_list_accounts(api_token: String) -> Result<Vec<CfAccount
         .map_err(|e| describe_request_error("Cloudflare API", &e))?;
 
     let status = resp.status().as_u16();
+    if status == 401 {
+        return Err("Cloudflare authentication failed (401).".to_string());
+    }
     let body: serde_json::Value = resp
         .json()
         .await
         .map_err(|e| format!("Failed to parse response: {e}"))?;
 
-    if status == 401 || status == 403 {
-        return Err("Invalid or expired token.".to_string());
+    if status == 403 {
+        return Err("Cloudflare denied access to the account list. Check account permissions.".to_string());
     }
     if status != 200 {
         let msg = body["errors"]
@@ -576,12 +590,15 @@ pub async fn cloudflare_list_d1_databases(
         .map_err(|e| describe_request_error("Cloudflare API", &e))?;
 
     let status = resp.status().as_u16();
+    if status == 401 {
+        return Err("Cloudflare authentication failed (401).".to_string());
+    }
     let body: serde_json::Value = resp
         .json()
         .await
         .map_err(|e| format!("Failed to parse response: {e}"))?;
 
-    if status == 401 || status == 403 {
+    if status == 403 {
         return Err("Token lacks D1:Read permission for this account.".to_string());
     }
     if status != 200 {

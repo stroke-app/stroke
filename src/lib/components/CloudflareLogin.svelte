@@ -15,7 +15,7 @@
   import ProviderAuthPanel from './ProviderAuthPanel.svelte'
   import { Button } from '$lib/components/ui/button/index.js'
   import ConfirmDialog from './ConfirmDialog.svelte'
-  import { cfStartOAuth, cfOAuthStatus, cfLogout, cfGetValidToken } from '$lib/cloudflare.js'
+  import { cfStartOAuth, cfOAuthStatus, cfLogout, cfGetValidToken, cfRead, cfSessionEnded } from '$lib/cloudflare.js'
   import { providerCancelOAuth } from '$lib/providers.js'
   import { readProviderList, writeProviderList, clearProviderLists } from '$lib/provider-list-cache.js'
   import { cloudflareListAccounts, cloudflareListD1Databases, cloudflareCreateD1Database } from '$lib/api.js'
@@ -108,16 +108,20 @@
     ]).finally(() => clearTimeout(timer))
   }
 
-  // What the backend says when there is no sign-in left to use: no token
-  // stored ("Not connected to Cloudflare - please authorize first.") or none
-  // it can renew ("Cloudflare session expired.").
-  const SESSION_ENDED = /not signed in|not connected|authorize first|session expired|no.*token|unauthor/i
+  // Cloudflare can omit the email even when OAuth succeeded.
+  let canRetry = $state(false)
 
   /** Turn a raw backend error into a calm title + one-line explanation. */
   function friendlyError(msg) {
     const m = String(msg ?? '')
-    if (SESSION_ENDED.test(m))
-      return { title: 'Session expired', detail: 'Your Cloudflare sign-in is no longer valid. Sign in again to continue.' }
+    if (cfSessionEnded(m))
+      return { title: 'Reconnect Cloudflare', detail: 'Sign in again to access your D1 databases.' }
+    if (/no Cloudflare accounts/i.test(m))
+      return { title: 'No accounts available', detail: 'Check that this Cloudflare login has access to an account.' }
+    if (/denied access|lacks D1/i.test(m))
+      return { title: 'Permission required', detail: m.replace(/^Error: /, '') }
+    if (/timed out/i.test(m) && canRetry)
+      return { title: 'Cloudflare took too long to respond', detail: 'Check your connection and try again.' }
     if (/timed out/i.test(m))
       return { title: 'Authorization timed out', detail: 'The browser sign-in took too long. Start again when you are ready.' }
     if (/cancel|denied/i.test(m))
@@ -193,6 +197,7 @@
 
   async function startAuth() {
     cancelled = false
+    canRetry = false
     phase = 'authorizing'
     errorMsg = ''
     authUrl = ''
@@ -235,7 +240,8 @@
    */
   function fail(e, quiet) {
     const msg = String(e)
-    const ended = SESSION_ENDED.test(msg)
+    const ended = cfSessionEnded(msg)
+    canRetry = !ended
     if (ended) {
       clearProviderLists(CACHE)
       // The cached email is not a sign-in: show "Sign in", not a retry of a
@@ -252,17 +258,20 @@
     if (!quiet) phase = 'fetching'
     errorMsg = ''
     try {
-      const token = await withTimeout(cfGetValidToken(), 20_000, 'reading your Cloudflare session')
+      let token = await withTimeout(cfGetValidToken(), 20_000, 'reading your Cloudflare session')
       // Start the D1 list for the account we expect to land on alongside the
       // account list, instead of waiting for one to finish before the other.
       /** @type {string} */
       const guess = accounts.length
         ? pickAccount(accounts)
         : initialAccountId || readProviderList(`${CACHE}lastAccount`) || ''
-      const early = guess ? cloudflareListD1Databases(token, guess) : null
+      const early = guess ? cfRead(token, t => cloudflareListD1Databases(t, guess)) : null
       early?.catch(() => {}) // settled below or abandoned; never an unhandled rejection
       accounts = await withTimeout(
-        cloudflareListAccounts(token),
+        cfRead(token, current => {
+          token = current
+          return cloudflareListAccounts(current)
+        }),
         20_000,
         'listing your Cloudflare accounts',
       )
@@ -294,7 +303,7 @@
     try {
       const tok = token ?? (await withTimeout(cfGetValidToken(), 20_000, 'reading your Cloudflare session'))
       const list = await withTimeout(
-        pending ?? cloudflareListD1Databases(tok, id),
+        pending ?? cfRead(tok, t => cloudflareListD1Databases(t, id)),
         20_000,
         'listing D1 databases for this account',
       )
@@ -324,8 +333,7 @@
         token,
       })
     } catch (e) {
-      phase = 'error'
-      errorMsg = String(e)
+      fail(e, false)
     }
   }
 
@@ -388,8 +396,7 @@
   {#if phase === 'idle'}
     <ProviderAuthPanel
       title="Sign in with Cloudflare"
-      subtitle="Opens your browser to authorize. Stroke gets a scoped token for D1 - your Cloudflare password never passes through it."
-      hint="Cloudflare's own sign-in, the one Wrangler uses"
+      subtitle="Authorize Stroke in your browser to choose a D1 database."
     >
       {#snippet mark()}<DbIcon id="d1" class="size-5 shrink-0" />{/snippet}
       {#snippet action()}
@@ -405,8 +412,8 @@
       tone="busy"
       progress
       title="Waiting for Cloudflare"
-      subtitle="Approve Stroke in the Cloudflare tab in your browser. This page carries on by itself."
-      timeout={300}
+      subtitle="Approve access in your browser. Stroke will continue automatically."
+      timeout={600}
     >
       {#snippet mark()}<DbIcon id="d1" class="size-5 shrink-0" />{/snippet}
       {#snippet action()}
@@ -442,21 +449,23 @@
     <!-- Retry the step that failed. When the sign-in is still good and only the
          account or database list fell over, sending the user back through the
          browser is a five-click answer to a one-click problem. -->
-    {@const signedIn = !!email}
     <ProviderAuthPanel
       tone="error"
       title={shownError.title}
       subtitle={shownError.detail}
-      hint={signedIn ? email : 'Nothing was saved'}
+      hint={canRetry ? email : ''}
     >
       {#snippet mark()}<AlertTriangle class="size-5 shrink-0 text-destructive" />{/snippet}
       {#snippet action()}
-        <div class="flex shrink-0 items-center gap-2">
-          <Button variant="outline" class="group" onclick={() => (signedIn ? loadAccounts() : startAuth())}>
-            <RefreshCw class="size-3.5 shrink-0" />
-            {signedIn ? 'Try again' : 'Sign in'}
+        <div class="flex flex-wrap items-center gap-2">
+          <Button size="sm" onclick={() => (canRetry ? loadAccounts() : startAuth())}>
+            {#if canRetry}
+              <RefreshCw class="size-3.5 shrink-0" aria-hidden="true" /> Try again
+            {:else}
+              Sign in <ArrowRight class="size-3.5 shrink-0" aria-hidden="true" />
+            {/if}
           </Button>
-          {#if signedIn}
+          {#if canRetry}
             <Button variant="ghost" class="text-muted-foreground" onclick={() => (confirmSignOut = true)}>
               <LogOut class="size-3.5 shrink-0" aria-hidden="true" />
               Sign out
@@ -468,8 +477,8 @@
 
   {:else if phase === 'selecting'}
     <!-- Connected account: brand mark, who you are, sign out. -->
-    <div class="flex items-center gap-3 rounded-lg border border-border/60 bg-muted/20 px-3.5 py-3">
-      <div class="grid size-9 shrink-0 place-items-center rounded-lg border border-border/60 bg-background">
+    <div class="flex items-center gap-3 rounded-lg border border-border/60 bg-muted/15 p-3">
+      <div class="grid size-8 shrink-0 place-items-center">
         <DbIcon id="d1" class={cn('size-4.5 shrink-0', engineTint("d1"))} />
       </div>
       <div class="min-w-0 flex-1">

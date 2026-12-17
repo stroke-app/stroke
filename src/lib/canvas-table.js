@@ -528,3 +528,20 @@ export function rowAtContentY(tops, rowCount, rowHeight, y) {
   const idx = rowIndexAtY(tops, rowCount, y);
   return { idx, inRowBody: y < rowTopOf(tops, idx, rowHeight) + rowHeight };
 }
+
+/** Keep handle DOM order, including pinned columns before the scroll range. */
+export function resizeColumns(geom, scrollLeft, width) {
+  const first = firstColumnIndex(geom.cols, scrollLeft - 6, true)
+  const visible = []
+  for (const col of geom.pinnedCols) {
+    if (col.index >= first) break
+    if (colDrawnX(col, geom, scrollLeft) + col.w <= width + 6) visible.push(col)
+  }
+  for (let i = first; i < geom.cols.length; i++) {
+    const col = geom.cols[i]
+    if (col.contentX + col.w - scrollLeft > width + 6) break
+    const edge = colDrawnX(col, geom, scrollLeft) + col.w
+    if (col.pinned ? edge <= width + 6 : edge >= geom.frozenWidth - 6) visible.push(col)
+  }
+  return visible
+}

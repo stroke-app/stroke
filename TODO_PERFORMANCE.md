@@ -162,3 +162,20 @@ Verification on Node 22.23.2 passed 2,159 unit tests, 26 DOM tests and the produ
 - [ ] **P1 · Resize handles rebuild after scrolling.** [The handle list](src/lib/components/DataTable.svelte#L4479) scans every column when the 200 ms grace period expires. Profile repeated stops at column 9,900 with sticky columns and verify the last resize target stays reachable.
 - [ ] **P1 · Virtual columns still scale with total width.** [Expression and relationship cells](src/lib/components/DataTable.svelte#L7261) traverse both layouts per painted row even before they enter view. Compare 0, 100 and 1,000 virtual columns. Track layout entries visited per frame, including diagonal scroll and pinned boundaries.
 - [ ] **P1 · Stream growth still allocates by total row count.** [grow](src/lib/stored-result-view.js#L85) creates a fresh array on each increase, including background tabs. Profile heap, long tasks and cache resets during two concurrent multi-million-row streams. Verify foreground scrolling remains responsive as the background result grows.
+
+## Large grid and input follow-up
+
+Run `node --expose-gc scripts/bench-grid-windows.mjs` to compare the prior loops with the current helpers. Node 22.23.5 on Linux, medians of nine samples after three warmups. The script measures JavaScript only. Database latency, IPC, WebKit rendering and end-to-end interaction times remain unmeasured.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Allocate a five-million-row view and seed 100 rows | 26.60 ms | 0.0132 ms |
+| Patch one edit in that view with 10,000 rows loaded | 36.33 ms | 0.00068 ms |
+| Locate resize handles at the right edge of 10,000 columns | 0.042 ms | 0.00019 ms |
+
+- [x] Large tables and stored SQL results use sparse arrays. Growth copies the loaded part of each window. Eviction removes index keys.
+- [x] Updates-only Apply patches changed records. Shared cursors and alternate views enumerate loaded records, including partial previews. JSON, text and chart previews identify incomplete results.
+- [x] Throttle eviction during sustained scrolling and discard distant retries. Keep native precision scrolling through accelerated wheel ticks.
+- [x] Limit resize and virtual-column work to the viewport and pinned columns.
+- [ ] Profile two simultaneous streams in the desktop app. Measure sparse indexing and allocation on each WebView engine, including time to first frame.
+- [ ] Measure long scrolling sessions with failed preview reads, staged edits and active collaborators. Verify trackpad momentum and Shift pan on hardware.

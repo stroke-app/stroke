@@ -281,6 +281,9 @@
     readRowsResponse,
   } from '$lib/table-query.js'
   import {
+    windowRows,
+    patchChangedRows,
+    residentRows,
     WINDOW_PROBE,
     WINDOW_ROWS_DEFAULT,
     WINDOW_THRESHOLD,
@@ -974,12 +977,16 @@
     if (!row) return null
     return sharePkIdx.length ? shareRowKeyOf(sharePkIdx.map((i) => row[i])) : `#${(infiniteScroll ? 0 : currentOffset) + rowIdx}`
   }
+  const hasTablePeers = $derived(sharePeersHere.length > 0)
   /** Row keys to indexes, built only while someone is on this table. */
   const shareRowIndex = $derived.by(() => {
-    if (!sharePeersHere.length) return null
+    if (!hasTablePeers) return null
+    // Track in-place window arrivals and eviction, independently of cursor motion.
+    void dataVersion
     /** @type {Map<string, number>} */
     const m = new Map()
-    for (let i = 0; i < rows.length; i++) {
+    for (const index of Object.keys(rows)) {
+      const i = Number(index)
       const k = shareRowKey(i)
       if (k !== null) m.set(k, i)
     }
@@ -3319,9 +3326,13 @@ let rowSearch = $state('')
   const dataViewColumns = $derived(columns.filter((c) => !hiddenColumns.has(c.name)))
   const dataViewRows = $derived.by(() => {
     if (dataViewMode !== 'json' && dataViewMode !== 'text' && dataViewMode !== 'chart') return []
-    if (dataViewColumns.length === columns.length) return rows
+    // Alternate views consume dense records. Sparse holes would become JSON
+    // nulls, and projecting hidden columns would allocate a table-sized array.
+    if (windowed) void dataVersion
+    const source = windowed ? residentRows(rows) : rows
+    if (dataViewColumns.length === columns.length) return source
     const idxs = columns.map((_, i) => i).filter((i) => !hiddenColumns.has(columns[i].name))
-    return rows.map((r) => idxs.map((i) => r[i]))
+    return source.map((r) => idxs.map((i) => r[i]))
   })
 
   const activeTabIndex = $derived(
@@ -7838,6 +7849,13 @@ let rowSearch = $state('')
       } else {
         pending.retry(w, tries, () => {
           if (!windowed || seq !== _windowSeq || _windowLoaded.has(w)) return
+          // A fast jump can leave a retry many pages behind the viewport.
+          const first = Math.floor(_visStart / _windowRows)
+          const last = Math.floor(_visEnd / _windowRows)
+          if (w < first - WINDOW_PREFETCH || w > last + WINDOW_PREFETCH) {
+            _windowAttempts.delete(w)
+            return
+          }
           _windowQueue.unshift(w)
           pumpWindowQueue()
         })
@@ -7935,7 +7953,7 @@ let rowSearch = $state('')
       if (w < firstW - keep || w > lastW + keep) {
         const start = w * _windowRows
         const endI = Math.min(start + _windowRows, _windowCount)
-        for (let i = start; i < endI; i++) rows[i] = undefined
+        for (let i = start; i < endI; i++) delete rows[i]
         _windowLoaded.delete(w)
         evicted = true
       }
@@ -7949,8 +7967,7 @@ let rowSearch = $state('')
    *
    * The windows under the viewport are requested immediately: those are the rows
    * being drawn as skeletons right now, and the old 100ms debounce added that
-   * delay to every one of them. Only eviction waits for the scroll to settle -
-   * dropping windows mid-flick just re-fetches them a moment later.
+   * delay to every one of them. Eviction runs at most once per 300 ms and keeps a buffer on both sides.
    */
   function handleVisibleRange(start, end) {
     if (!windowed) return
@@ -7979,11 +7996,14 @@ let rowSearch = $state('')
     )
     pumpWindowQueue()
     fillVisibleGap(start, end)
-    if (_visRangeTimer) clearTimeout(_visRangeTimer)
-    _visRangeTimer = setTimeout(() => {
-      _visRangeTimer = null
-      if (windowed) evictFarWindows(firstW, lastW)
-    }, 300)
+    // Throttle instead of restarting the timer every frame. A long gesture
+    // must still release distant windows. Read the latest viewport at fire time.
+    if (!_visRangeTimer) {
+      _visRangeTimer = setTimeout(() => {
+        _visRangeTimer = null
+        if (windowed) evictFarWindows(Math.floor(_visStart / _windowRows), Math.floor(_visEnd / _windowRows))
+      }, 300)
+    }
   }
 
   /**
@@ -8227,7 +8247,7 @@ let rowSearch = $state('')
           // (raw, outside the reactive tree) plus the window bookkeeping. Switching
           // back then shows the rows immediately instead of re-running the fetch and
           // the count - which is the whole point of leaving a huge table loading.
-          const arr = new Array(viewCount)
+          const arr = windowRows(viewCount)
           if (probeUsable) {
             for (let i = 0; i < fetched.length && i < viewCount; i++) arr[i] = fetched[i]
           }
@@ -8285,7 +8305,7 @@ let rowSearch = $state('')
         // Sparse windowed array: one slot per row of this view, holding only the
         // probe's rows so far. Window size came from measuring those rows.
         beginWindowing(viewBase, viewCount, probeRows, bytesPerRow, windowOrder)
-        const arr = new Array(viewCount)
+        const arr = windowRows(viewCount)
         // Only rows that came from the view's own ordering may stay - see probeUsable.
         if (probeUsable) {
           for (let i = 0; i < fetched.length && i < viewCount; i++) arr[i] = fetched[i]
@@ -8589,9 +8609,10 @@ let rowSearch = $state('')
   /** Share the open table's rows, or its chart, as an encrypted link. @param {string} mode */
   function shareTableView(mode) {
     const visibleIdxs = columns.map((_, i) => i).filter((i) => !hiddenColumns.has(columns[i].name))
-    const picked = (selected.size > 0 && selected.size < rows.length)
-      ? sortedIndices(selected).map((i) => rows[i]).filter(Boolean)
-      : rows.filter(Boolean)
+    const subset = selected.size > 0 && selected.size < rows.length
+    const picked = windowed
+      ? residentRows(rows, subset ? selected : null)
+      : subset ? sortedIndices(selected).map((i) => rows[i]).filter(Boolean) : rows.filter(Boolean)
     const cols = visibleIdxs.map((i) => ({ name: columns[i].name, type: columns[i].dataType ?? columns[i].data_type }))
     const cells = picked.map((r) => visibleIdxs.map((i) => r[i]))
     const source = connection?.name ? `${connection.name} · ${activeSchema ? activeSchema + '.' : ''}${activeTable}` : String(activeTable ?? '')
@@ -10804,6 +10825,7 @@ let rowSearch = $state('')
       if (!values) valuesByRow.set(e.rowIdx, (values = {}))
       values[col.name] = e.value
     }
+    const ownerRows = rows
     const updates = []
     for (const [rowIdx, values] of valuesByRow) {
       const pk = primaryKeyForRow(rowIdx)
@@ -10828,12 +10850,12 @@ let rowSearch = $state('')
         schema: activeSchema, table: activeTable, durationMs: Date.now() - started, success: true,
       })
       if (!res.deleted && !res.inserted) {
-        // Updates only: the page already holds every row, so patch them in place
-        // like a single-cell save does instead of refetching.
-        rows = rows.map((row, i) => {
-          const values = valuesByRow.get(i)
-          return values ? columns.map((c, j) => (c.name in values ? values[c.name] : row[j])) : row
-        })
+        if (rows !== ownerRows) return true
+        // Keep the sparse cache live like a single-cell save. For ordinary
+        // pages preserve the fresh array identity used by other views.
+        const target = windowed ? rows : rows.slice()
+        patchChangedRows(target, columns, valuesByRow)
+        rows = target
         rowsChanged()
         if (rowSearch.trim() !== '' || activeFilters(rowFilters).length > 0) invalidateRowCount()
         saveActiveTabState()
@@ -12897,6 +12919,12 @@ let rowSearch = $state('')
           />
           {/if}
 
+          {#if windowed && ['json', 'text', 'chart'].includes(dataViewMode) && dataViewRows.length < rows.length}
+            <p class="shrink-0 border-b border-border/60 px-3 py-1 text-ui-xs text-muted-foreground">
+              Previewing {dataViewRows.length.toLocaleString()} loaded rows of {rows.length.toLocaleString()}.
+              {selected.size ? 'Clear the selection before exporting the full result.' : 'Use Export for the full result.'}
+            </p>
+          {/if}
           <div class="flex min-h-0 min-w-0 flex-1">
             <svelte:boundary failed={tabError}>
               <!-- The grid stays mounted (hidden) in other view modes so staged

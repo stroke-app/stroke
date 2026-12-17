@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSmoothScroll, isTrackpadWheel, wheelPixels } from './smooth-scroll.js'
+import { createSmoothScroll, isTrackpadWheel, trackpadGesture, wheelPixels } from './smooth-scroll.js'
 
 /**
  * A scroll container that QUANTIZES its offset, the way a real element does.
@@ -199,4 +199,14 @@ it('reverses wheel direction on the next frame without losing the other axis', (
   expect(el.scrollTop).toBeLessThan(before)
   runFrames()
   expect([el.scrollLeft, el.scrollTop]).toEqual([500, before - 100])
+})
+
+it('keeps accelerated trackpad ticks native until a pause or a discrete wheel', () => {
+  const native = trackpadGesture()
+  expect(native(wheel({ timeStamp: 0, deltaY: 2.5 }))).toBe(true)
+  expect(native(wheel({ timeStamp: 10, deltaY: 100 }))).toBe(true)
+  expect(native(wheel({ timeStamp: 20, deltaY: -70 }))).toBe(true)
+  expect(native(wheel({ timeStamp: 240, deltaY: 100 }))).toBe(false)
+  expect(native(wheel({ timeStamp: 250, deltaY: 4 }))).toBe(true)
+  expect(native(wheel({ timeStamp: 260, deltaMode: 1, deltaY: 3 }))).toBe(false)
 })

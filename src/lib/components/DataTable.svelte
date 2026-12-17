@@ -14,7 +14,7 @@
   // with the rest of the UI (applySettings mirrors the app zoom into zoomState).
   import { increaseZoom, decreaseZoom, resetZoom, appPreviewDml, appTableStyle, TABLE_STYLES, normalizeTableStyle, appVimMode, appTableAlign, appNativeScroll, appRowSpacing, appZebraRows, rowSpacingHeight, appNumberGrouping, appHighlightActiveRow, appGridFontSize, appImagePreview, appOpenUrlsOnClick, appRowNumbers, appDisplayTimezone } from '$lib/stores/settings.js'
   import { instantIn, resolveZone } from '$lib/timezone.js'
-  import { createSmoothScroll, isTrackpadWheel, wheelPixels } from '$lib/smooth-scroll.js'
+  import { createSmoothScroll, trackpadGesture, wheelPixels } from '$lib/smooth-scroll.js'
   import { isJsonColumnType } from '$lib/cell-expand.js'
   import { readClipboardText } from '$lib/clipboard.js'
   import { setVimSubMode } from '$lib/vim/vim.js'
@@ -171,6 +171,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     drawCheckbox,
     computeColumnGeometry,
     firstColumnIndex,
+    resizeColumns,
     skeletonColumns,
     colDrawnX,
     colAtX,
@@ -4285,7 +4286,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       const w = Math.round((_vexprWidths[vc.id] ?? VEXPR_COL_DEFAULT_W) * canvasZoom)
       // hoverKey is precomputed here so the per-row draw loop never builds the
       // `__vcol__${id}` string per cell per frame (GC churn on the scroll path).
-      const pos = { id: vc.id, name: vc.name, x, w, fnIdx: i, hoverKey: `__vcol__${vc.id}` }
+      const pos = { id: vc.id, name: vc.name, contentX: x, x, w, fnIdx: i, hoverKey: `__vcol__${vc.id}` }
       x += w
       return pos
     })
@@ -4303,7 +4304,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     let x = geom.totalWidth + vexprTotalW
     return virtualRelCols.map((vc, i) => {
       const w = Math.round((_vrelWidths[vc.label] ?? _vrelBaseW) * canvasZoom)
-      const pos = { i, label: vc.label, x, w, hoverKey: _vrelHoverKeys[i] }
+      const pos = { i, label: vc.label, contentX: x, x, w, hoverKey: _vrelHoverKeys[i] }
       x += w
       return pos
     })
@@ -4476,22 +4477,18 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // the grab zone still overlaps the edge it resizes.
     const maxX = _viewportWidth - 7
     const place = (/** @type {number} */ x) => Math.min(x, maxX)
-    for (const col of geom.cols) {
+    for (const col of resizeColumns(geom, _scrollLeft, _viewportWidth)) {
       const x = colDrawnX(col, geom, _scrollLeft) + col.w
-      if ((!col.pinned && x < occludeLeft - 6) || x > _viewportWidth + 6) continue
       out.push({ name: col.name, x: place(x) })
     }
-    // Virtual expr column resize handles
-    for (const vc of _vexprLayout) {
-      const x = vc.x + vc.w - _scrollLeft
-      if (x < occludeLeft - 6 || x > _viewportWidth + 6) continue
-      out.push({ name: `__vcol__${vc.id}`, x: place(x) })
-    }
-    // Virtual rel column resize handles (right edge of each virtual col)
-    for (const vp of _vrelLayout) {
-      const x = vp.x + vp.w - _scrollLeft
-      if (x < occludeLeft - 6 || x > _viewportWidth + 6) continue
-      out.push({ name: `__vrel__${vp.i}`, x: place(x) })
+    for (const layout of [_vexprLayout, _vrelLayout]) {
+      const first = firstColumnIndex(layout, _scrollLeft + occludeLeft - 6, true)
+      for (let i = first; i < layout.length; i++) {
+        const vc = layout[i]
+        const x = vc.x + vc.w - _scrollLeft
+        if (x > _viewportWidth + 6) break
+        out.push({ name: vc.hoverKey, x: place(x) })
+      }
     }
     return out
   })
@@ -6781,6 +6778,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     vSeps.length = 0
     const { cols, pinnedCols } = geom
     const firstColIdx = firstColumnIndex(cols, _scrollLeft)
+    const firstExpr = firstColumnIndex(_vexprLayout, _scrollLeft)
+    const firstRel = firstColumnIndex(_vrelLayout, _scrollLeft)
     for (let ci = firstColIdx; ci < cols.length; ci++) {
       const col = cols[ci]
       if (col.pinned) continue
@@ -6791,7 +6790,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       if (ex <= frozenW) continue
       vSeps.push(ex)
     }
-    for (const vp of _vrelLayout) {
+    for (let i = firstRel; i < _vrelLayout.length; i++) {
+      const vp = _vrelLayout[i]
+      if (vp.x - _scrollLeft >= W) break
       const ex = vp.x + vp.w - _scrollLeft - 0.5
       if (ex <= frozenW || ex >= W) continue
       vSeps.push(ex)
@@ -6814,7 +6815,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       loadingCells: _loadingCells,
       skeletonCols: null,
       spinAngle: (performance.now() / 1000) * Math.PI * 1.6,
-      AMBER, BLUE_FG, RED, cPrimary, frozenW, tableStyle, dotSize, vSeps, firstColIdx,
+      AMBER, BLUE_FG, RED, cPrimary, frozenW, tableStyle, dotSize, vSeps, firstColIdx, firstExpr, firstRel,
       rangeColNames, rangeFirstCol, rangeLastCol, rangeR0, rangeR1,
       // Checked rows, so the cell cursor can drop its side strokes on a row that
       // is already tinted end to end.
@@ -6902,7 +6903,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (visibleColumns.length > 0 && !partial && !canBlit) {
       drawHeaderRow(ctx, {
         W, cPanel, cFg, cMuted, cGrid, cBorder, cMutedBg, cAccent, cPrimary, cRing,
-        AMBER, AMBER_FG, BLUE_FG, RED, usedW, firstColIdx,
+        AMBER, AMBER_FG, BLUE_FG, RED, usedW, firstColIdx, firstExpr, firstRel,
         // The header's own `#` label reads `c.fonts.type`, exactly as the row
         // numbers under it do. Without this the row-number gutter threw
         // `undefined is not an object` on the first frame it was drawn - the
@@ -7258,10 +7259,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // ── Virtual expression column cells ──────────────────────────────────────
     if (_vexprLayout.length > 0 && _fonts) {
-      for (let vi = 0; vi < _vexprLayout.length; vi++) {
+      for (let vi = c.firstExpr; vi < _vexprLayout.length; vi++) {
         const vc = _vexprLayout[vi]
         const cellX = vc.x - _scrollLeft
-        if (cellX + vc.w <= left || cellX >= right) continue
+        if (cellX >= right) break
+        if (cellX + vc.w <= left) continue
         fillPanel(ctx, c.cPanel, cellX, ry, vc.w, rh)
         const isVHov = hoveredRow === idx && hoveredColName === vc.hoverKey
         if (isVHov) { ctx.fillStyle = withAlpha(c.cMutedBg, 0.15); ctx.fillRect(cellX, ry, vc.w, rh) }
@@ -7284,11 +7286,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // ── Virtual relationship column cells ─────────────────────────────────────
     // Drawn BEFORE the bottom grid line so the line renders on top of cell fills.
-    for (let vi = 0; vi < virtualRelCols.length; vi++) {
+    for (let vi = c.firstRel; vi < virtualRelCols.length; vi++) {
       const vc = virtualRelCols[vi]
       const cw = _vrelLayout[vi].w
       const cellX = _vrelLayout[vi].x - _scrollLeft
-      if (cellX + cw <= left || cellX >= right) continue
+      if (cellX >= right) break
+      if (cellX + cw <= left) continue
       // Panel base, then the row's own tint on top: painting only the panel left
       // the relationship columns dark while the rest of a selected row lit up,
       // so the highlight stopped mid-row.
@@ -7860,11 +7863,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // Virtual expression column headers
     if (_vexprLayout.length > 0 && _fonts) {
-      for (let vi = 0; vi < _vexprLayout.length; vi++) {
+      for (let vi = c.firstExpr; vi < _vexprLayout.length; vi++) {
         const vc = _vexprLayout[vi]
         const vcKey = `__vcol__${vc.id}`
         const x = vc.x - _scrollLeft
-        if (x + vc.w <= 0 || x >= c.W) continue
+        if (x >= c.W) break
         // Header bg - slightly tinted to distinguish from real cols
         ctx.fillStyle = withAlpha(c.cMutedBg, resizingColName === vcKey ? 0.25 : 0.12)
         ctx.fillRect(x, 0, vc.w, HEADER_H)
@@ -7894,12 +7897,12 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     }
 
     // Virtual relationship column headers
-    for (let vi = 0; vi < virtualRelCols.length; vi++) {
+    for (let vi = c.firstRel; vi < virtualRelCols.length; vi++) {
       const vc = virtualRelCols[vi]
       const vrelKey = `__vrel__${vi}`
       const cw = _vrelLayout[vi].w
       const x = _vrelLayout[vi].x - _scrollLeft
-      if (x + cw <= 0 || x >= c.W) continue
+      if (x >= c.W) break
       ctx.fillStyle = withAlpha(c.cMutedBg, resizingColName === vrelKey ? 0.25 : 0.1)
       ctx.fillRect(x, 0, cw, HEADER_H)
       if (vi === 0) {
@@ -8324,6 +8327,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // app-zoom steps instead of one step per event.
     let _zoomAccum = 0
     let _activeAttached = false
+    const nativeGesture = trackpadGesture()
     const scroller = easedScroll ? createSmoothScroll(el) : null
 
     function doZoom(/** @type {number} */ deltaY) {
@@ -8436,7 +8440,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       // Plain wheel, eased: animate notched mouse wheels only. Trackpads and
       // Precision Touchpads already carry native OS inertia and pass straight
       // through to the compositor.
-      if (isTrackpadWheel(e)) {
+      if (nativeGesture(e)) {
         scroller.stop()
         scroller.sync()
         return

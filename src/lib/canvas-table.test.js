@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { colAtX, colDrawnX, computeColumnGeometry, firstColumnIndex, skeletonColumns, resizeColAtX } from './canvas-table.js'
+import { colAtX, resizeColumns, colDrawnX, computeColumnGeometry, firstColumnIndex, skeletonColumns, resizeColAtX } from './canvas-table.js'
 
 it('matches paint order and resize priority across pinned, narrow and scrolled columns', () => {
   const geom = computeColumnGeometry({
@@ -58,4 +58,22 @@ it('limits loading bars to visible slots and preserves pinned positions on a dee
   expect(slots.map(({ index, x }) => [index, x])).toEqual([
     [9900, 48], [9901, 148], [9903, 348], [0, 0], [9902, 248],
   ])
+})
+
+it('keeps resize handles in original order across pinned edges and fractional pans', () => {
+  const geom = computeColumnGeometry({
+    columns: Array.from({ length: 2000 }, (_, i) => ({ name: String(i) })),
+    widthOf: name => 20 + Number(name) % 123,
+    isPinned: name => ['0', '5', '90', '1999'].includes(name),
+    gutterWidth: 48,
+  })
+  for (const scroll of [0, 74, 100.5, 8000, geom.totalWidth - 500]) {
+    for (const width of [100, 500, 1280]) {
+      const expected = geom.cols.filter(col => {
+        const x = colDrawnX(col, geom, scroll) + col.w
+        return (col.pinned || x >= geom.frozenWidth - 6) && x <= width + 6
+      })
+      expect(resizeColumns(geom, scroll, width)).toEqual(expected)
+    }
+  }
 })

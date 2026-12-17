@@ -101,7 +101,9 @@ async function inv(command, args = {}) {
   } catch (err) {
     traceIpc(command, performance.now() - t0, false)
     const msg = formatInvokeError(err)
-    if (await healD1Auth(msg)) {
+    // Picker calls supply their own token. Reconnecting the active database
+    // cannot repair that request and could interrupt a different connection.
+    if (!command.startsWith('cloudflare_') && await healD1Auth(msg)) {
       try {
         return await invoke(command, args)
       } catch (retryErr) {

@@ -259,3 +259,46 @@ export function pickMirrorPage(bytesPerRow) {
   if (!bytesPerRow || bytesPerRow <= 0) return 2_000
   return Math.max(200, Math.min(5_000, Math.round(MIRROR_PAGE_BYTES / bytesPerRow)))
 }
+
+/**
+ * Keep native array indexing, holes and length for the grid. Growing via a
+ * distant index lets engines use sparse storage instead of reserving every
+ * slot up front. Remove the sentinel so iteration skips the unloaded tail.
+ * @param {number} count
+ * @returns {any[][]}
+ */
+export function windowRows(count) {
+  if (count < 100_000 || !Number.isInteger(count) || count > 0xffffffff) return new Array(count)
+  const rows = []
+  rows[count - 1] = undefined
+  delete rows[count - 1]
+  return rows
+}
+
+/**
+ * Apply only the records that were written. A window can be evicted while
+ * saving. Leave holes alone so the next read supplies the committed row.
+ * @param {any[][]} rows
+ * @param {{name:string}[]} columns
+ * @param {Map<number, Record<string, unknown>>} changes
+ */
+export function patchChangedRows(rows, columns, changes) {
+  for (const [i, values] of changes) {
+    const row = rows[i]
+    if (!row) continue
+    rows[i] = columns.map((c, j) => Object.hasOwn(values, c.name) ? values[c.name] : row[j])
+  }
+}
+
+/** Array index keys enumerate in display order, including partial previews.
+ * @param {any[][]} rows
+ * @param {{has: (index: number) => boolean} | null} [selection]
+ */
+export function residentRows(rows, selection = null) {
+  const result = []
+  for (const key of Object.keys(rows)) {
+    const i = Number(key)
+    if (rows[i] && (!selection || selection.has(i))) result.push(rows[i])
+  }
+  return result
+}

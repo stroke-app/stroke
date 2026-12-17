@@ -6252,7 +6252,7 @@
                       {@render readOnlyRow()}
                     </div>
                   {:else if dbType === "d1"}
-                    <div class="mt-6 flex flex-col gap-4">
+                    <div class="mt-3 flex flex-col gap-3">
                       {#key dbType}
                         <CloudflareLogin
                           onselect={connectD1Selection}
@@ -6269,13 +6269,13 @@
 
                       <details class="group">
                         <summary
-                          class="flex cursor-pointer list-none select-none items-center gap-1 text-ui-2xs text-muted-foreground transition-colors hover:text-foreground"
+                          class="flex min-h-7 w-fit cursor-pointer list-none select-none items-center gap-1 rounded-md text-ui-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <Icon
                             name="chevron-right"
-                            class="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90"
+                            class="size-3 shrink-0 motion-safe:transition-transform duration-150 group-open:rotate-90"
                           />
-                          Enter account &amp; token manually
+                          Enter account and token manually
                         </summary>
                         <div class="mt-3 flex flex-col gap-2.5">
                           <div class="grid grid-cols-2 gap-2">

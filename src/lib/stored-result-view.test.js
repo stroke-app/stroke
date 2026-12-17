@@ -116,3 +116,19 @@ it('offers a retry for a short read without marking the window complete', async 
   expect(view.failed).toBe(false)
   expect(view.rows[554]).toEqual([554])
 })
+
+it('grows sparse results without losing the probe or retaining evicted slots', async () => {
+  const view = new StoredResultView({ id: 'q', onrows: vi.fn(), onchange: vi.fn() })
+  view.begin([[1], [2]], 2_000_000)
+  const prior = view.rows
+  view.grow(3_000_000)
+  expect(view.rows).not.toBe(prior)
+  expect(view.rows.length).toBe(3_000_000)
+  expect(view.rows[1]).toEqual([2])
+  expect(Object.keys(view.rows)).toEqual(['0', '1'])
+  view.visible(2_900_000, 2_900_020)
+  expect(Object.keys(view.rows)).toEqual([])
+  view.reorder()
+  expect(view.rows.length).toBe(3_000_000)
+  expect(Object.keys(view.rows)).toEqual([])
+})

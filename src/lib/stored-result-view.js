@@ -15,7 +15,7 @@
  * grid's `dataVersion` on `onchange` (rows spliced in place).
  */
 import { resultWindow, resultDrop } from '$lib/api.js'
-import { measureRowBytes, pickWindowRows } from '$lib/row-window.js'
+import { measureRowBytes, pickWindowRows, windowRows } from '$lib/row-window.js'
 
 const MAX_INFLIGHT = 2
 const PREFETCH = 2
@@ -74,7 +74,7 @@ export class StoredResultView {
     this.queue = []
     this.windowRows = pickWindowRows(measureRowBytes(firstRows, 4))
     this.count = count
-    this.rows = new Array(count)
+    this.rows = windowRows(count)
     for (let i = 0; i < firstRows.length && i < count; i++) this.rows[i] = firstRows[i]
     for (let start = 0; start < Math.min(count, firstRows.length); start += this.windowRows) {
       this.loaded.set(start / this.windowRows, Math.min(this.windowRows, firstRows.length - start, count - start))
@@ -89,8 +89,11 @@ export class StoredResultView {
     // what tells it. Only resident rows are copied, never the whole length.
     // In-flight fetches write into whatever `this.rows` is when they land, so
     // only what is resident needs carrying: whole windows, and the old tail.
-    const next = new Array(count)
-    for (const w of this.loaded.keys()) this.copyWindow(this.rows, next, w)
+    const next = windowRows(count)
+    for (const [w, size] of this.loaded) {
+      const start = w * this.windowRows
+      for (let i = start; i < start + size; i++) next[i] = this.rows[i]
+    }
     this.rows = next
     this.count = count
     this.onrows(this.rows)
@@ -108,13 +111,6 @@ export class StoredResultView {
     if (this.failed === failed) return
     this.failed = failed
     this.onstatus({ slow: false, failed })
-  }
-
-  /** @param {any[]} from @param {any[]} to @param {number} w */
-  copyWindow(from, to, w) {
-    const start = w * this.windowRows
-    const end = Math.min(start + this.windowRows, from.length, to.length)
-    for (let i = start; i < end; i++) if (from[i] !== undefined) to[i] = from[i]
   }
 
   /**
@@ -199,7 +195,7 @@ export class StoredResultView {
       if (w >= firstW - keep && w <= lastW + keep) continue
       const start = w * this.windowRows
       const end = Math.min(start + this.windowRows, this.rows.length)
-      for (let i = start; i < end; i++) this.rows[i] = undefined
+      for (let i = start; i < end; i++) delete this.rows[i]
       this.loaded.delete(w)
     }
   }
@@ -223,7 +219,7 @@ export class StoredResultView {
     this.publishFailure(false)
     this.fetching.clear()
     this.queue = []
-    this.rows = new Array(this.count)
+    this.rows = windowRows(this.count)
     this.onrows(this.rows)
     this.visible(this.lastRange[0], this.lastRange[1])
   }
