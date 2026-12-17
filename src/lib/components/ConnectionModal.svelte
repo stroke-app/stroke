@@ -91,7 +91,6 @@
   import { workspaces, activeWorkspaceId, inWorkspace, DEFAULT_WORKSPACE_ID, colorOf } from "$lib/stores/workspaces.js";
   import { get as getStore } from "svelte/store";
   import { uriHost } from "$lib/doc-adapters.js";
-  import { ScrollArea } from "$lib/components/ui/scroll-area/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Dialog as DialogPrimitive } from "bits-ui";
   import { beginDialogOpen, endDialogOpen } from "$lib/dialog-open.js";
@@ -4196,7 +4195,7 @@
               {:else if saved.length > 0 && savedInWs.length === 0}
                 <p class="px-4 py-3 text-ui-2xs text-muted-foreground">No connections in this workspace yet. Create one, or move one here from its menu in the sidebar.</p>
               {:else if saved.length > 0}
-                <ScrollArea type="auto" class="h-full scroll-smooth">
+                <div class="h-full overflow-y-auto overscroll-contain">
                   <div class="px-2 pb-2 flex flex-col gap-px">
                     {#each railItems as item, i (item.key)}
                       {#if item.header}
@@ -4352,7 +4351,7 @@
                       {/if}
                     {/each}
                   </div>
-                </ScrollArea>
+                </div>
               {:else}
                 <!-- At the top, where the first saved one will appear, not
                      floating halfway down an empty rail. -->
@@ -4642,7 +4641,7 @@
              blurbs turned this into a wall of prose to read before the first
              decision, and the mark is what people actually recognise. -->
           {#if step === "pick"}
-            <ScrollArea type="auto" class="min-h-0 flex-1 scroll-smooth">
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <!-- A connection is a form, and a form has a width. Everything
                    here used to span the panel: on a 2000px window the paste bar
                    was 1900px long, the five provider marks sat in an eight-column
@@ -4949,11 +4948,11 @@
 
 
               </div>
-            </ScrollArea>
+            </div>
 
             <!-- ── Step 2 · details for the chosen database ── -->
           {:else}
-            <ScrollArea type="auto" class="min-h-0 flex-1 scroll-smooth">
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <!-- No column cap on this step. It had one, at 42rem and then at
                    64rem, because the fields used to invent their own widths and
                    a wide window strung five of them out with nothing lining up.
@@ -6327,7 +6326,7 @@
                   {/if}
                 </div>
               </div>
-            </ScrollArea>
+            </div>
           {/if}
 
           <!-- ── URL bar, above the footer and under the control that opens it ──

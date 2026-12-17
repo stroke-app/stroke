@@ -53,18 +53,29 @@ export function isTrackpadWheel(e) {
   return false
 }
 
+/** A pause longer than this ends a wheel gesture. */
+const GESTURE_GAP_MS = 150
+
 /**
- * Keep a precision gesture native through its faster, whole-pixel ticks.
- * A pause or line/page event starts a fresh classification per scroll area.
+ * `isTrackpadWheel`, decided once per gesture. The first event of a gesture
+ * says whose it is, and every event after it follows until the wheel pauses.
+ * Classified event by event, both ends went wrong: a trackpad flick's momentum
+ * ticks grow past the notch size and were eased on top of the OS's own
+ * inertia, and a smoothed wheel stream (Smooly, Mos) was eased at its head and
+ * handed to the OS at its tail, which threw away the distance still queued.
+ * A line or page event is always a real notched wheel and is always eased.
+ * @returns {(e: WheelEvent) => boolean} true when this event should pass to the OS
  */
-export function trackpadGesture() {
-  let last = -Infinity
-  return (/** @type {WheelEvent} */ event) => {
-    const now = event.timeStamp
-    if (event.deltaMode !== 0 || now < last || now - last > 120) last = -Infinity
-    if (!isTrackpadWheel(event) && last === -Infinity) return false
-    last = now
-    return true
+export function createWheelClassifier() {
+  let lastAt = -Infinity
+  let native = false
+  return (e) => {
+    const now = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : Date.now()
+    const sameGesture = now >= lastAt && now - lastAt < GESTURE_GAP_MS
+    lastAt = now
+    if (e.deltaMode !== 0) native = false
+    else if (!sameGesture) native = isTrackpadWheel(e)
+    return native
   }
 }
 
@@ -231,7 +242,7 @@ export function smoothScroll(node, params = {}) {
   let enabled = params.enabled !== false
   let axis = params.axis ?? 'y'
   let scroller = createSmoothScroll(node)
-  const nativeGesture = trackpadGesture()
+  const passesToOs = createWheelClassifier()
 
   /** @param {WheelEvent} e */
   function onWheel(e) {
@@ -239,7 +250,7 @@ export function smoothScroll(node, params = {}) {
     if (e.ctrlKey || e.metaKey) return
     // Trackpads / Precision Touchpads already have native OS momentum; never
     // double-ease them in JS.
-    if (nativeGesture(e)) {
+    if (passesToOs(e)) {
       scroller.stop()
       scroller.sync()
       return

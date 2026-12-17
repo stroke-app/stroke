@@ -748,7 +748,7 @@
         </thead>
         <tbody>
           {#if topPad > 0}<tr style="height:{topPad}px"><td colspan={columns.length + 2}></td></tr>{/if}
-          {#each displayRows.slice(vStart, vEnd) as row}
+          {#each displayRows.slice(vStart, vEnd) as row (row)}
             {@const isAdded = row.status === 'added'}
             {@const isRemoved = row.status === 'removed'}
             {@const isModified = row.status === 'modified'}

@@ -46,7 +46,9 @@ export function defaultSlidePanels() {
 }
 
 /** One-shot marker for the migration in `loadSettings` (see there for why). */
-const SCROLL_DEFAULT_KEY = 'stroke:scroll-default-v3'
+// v4: v3 stamped the key without saving the new value, so the second launch
+// read the old `false` back. Bumped so those installs get native scrolling.
+const SCROLL_DEFAULT_KEY = 'stroke:scroll-default-v4'
 const scrollDefaultApplied = () => {
   try { return localStorage.getItem(SCROLL_DEFAULT_KEY) === '1' } catch { return true }
 }
@@ -796,7 +798,7 @@ export const appSidebarRememberGroups = writable(true)
 /** Reactive: use the OS's native scrolling instead of the app's eased scrolling
  *  (off by default). The grid and the sidebar both subscribe, so flipping it
  *  applies without reopening anything. */
-export const appNativeScroll = writable(false)
+export const appNativeScroll = writable(defaultNativeScroll())
 
 /** Reactive: experimental Live mode (auto-refresh) status-bar toggle enabled (off by default). */
 export const appLiveMode = writable(false)
@@ -1035,7 +1037,7 @@ export function loadSettings() {
     // the user picks after that is a real choice and is left alone.
     let nativeScroll = typeof parsed.nativeScroll === 'boolean' ? parsed.nativeScroll : defaultNativeScroll()
     if (!scrollDefaultApplied()) {
-      nativeScroll = defaultNativeScroll()
+      if (nativeScroll !== defaultNativeScroll()) { nativeScroll = defaultNativeScroll(); settingsMigrated = true }
       markScrollDefaultApplied()
     }
     const rowSpacing = normalizeRowSpacing(parsed.rowSpacing)
@@ -1586,14 +1588,57 @@ function handleZoomGesture(e) {
   resetWebviewZoom()
 }
 
+// The wheel blocker is non-passive (it has to preventDefault), and a
+// non-passive wheel listener on the window puts the main thread in front of
+// every wheel tick in every scroll area. So it is attached only while it can
+// matter: while Ctrl/Cmd is held, or during a trackpad pinch (which arrives as
+// ctrl+wheel without a key, and starts with a WebKit gesture event). Native
+// page zoom itself is already off in Rust (zoom_hotkeys_enabled(false) and, on
+// macOS, setAllowsMagnification(false)); this only keeps app surfaces from
+// reacting to it.
+let wheelBlockerAttached = false
+/** @type {ReturnType<typeof setTimeout> | null} */
+let pinchDetachTimer = null
+function attachWheelBlocker() {
+  if (wheelBlockerAttached) return
+  wheelBlockerAttached = true
+  window.addEventListener('wheel', blockNativeScrollZoom, { capture: true, passive: false })
+  // Legacy event - Tauri's zoom polyfill listens on this, not `wheel`.
+  window.addEventListener('mousewheel', blockNativeScrollZoom, { capture: true, passive: false })
+}
+function detachWheelBlocker() {
+  if (pinchDetachTimer) { clearTimeout(pinchDetachTimer); pinchDetachTimer = null }
+  if (!wheelBlockerAttached) return
+  wheelBlockerAttached = false
+  window.removeEventListener('wheel', blockNativeScrollZoom, { capture: true })
+  window.removeEventListener('mousewheel', blockNativeScrollZoom, { capture: true })
+}
+/** @param {KeyboardEvent} e */
+function onZoomModifier(e) {
+  if (e.ctrlKey || e.metaKey) attachWheelBlocker()
+  else if (!pinchDetachTimer) detachWheelBlocker()
+}
+/** A pinch: block for its duration, plus a short tail for trailing wheel events. */
+function onPinchStart() {
+  attachWheelBlocker()
+  if (pinchDetachTimer) clearTimeout(pinchDetachTimer)
+  pinchDetachTimer = setTimeout(detachWheelBlocker, 2000)
+}
+function onPinchEnd() {
+  if (pinchDetachTimer) clearTimeout(pinchDetachTimer)
+  pinchDetachTimer = setTimeout(detachWheelBlocker, 300)
+}
+
 export function installZoomShortcuts() {
   if (zoomListenerInstalled || typeof window === 'undefined') return
   zoomListenerInstalled = true
   window.addEventListener('keydown', handleZoomKeydown, true)
-  window.addEventListener('wheel', blockNativeScrollZoom, { capture: true, passive: false })
-  // Legacy event - Tauri's zoom polyfill listens on this, not `wheel`.
-  window.addEventListener('mousewheel', blockNativeScrollZoom, { capture: true, passive: false })
+  window.addEventListener('keydown', onZoomModifier, true)
+  window.addEventListener('keyup', onZoomModifier, true)
+  window.addEventListener('blur', detachWheelBlocker)
   // WebKit-only pinch magnification (macOS). No-op on Chromium.
+  window.addEventListener('gesturestart', onPinchStart, { capture: true, passive: true })
+  window.addEventListener('gestureend', onPinchEnd, { capture: true, passive: true })
   window.addEventListener('gesturestart', handleZoomGesture, { capture: true, passive: false })
   window.addEventListener('gesturechange', handleZoomGesture, { capture: true, passive: false })
   window.addEventListener('gestureend', handleZoomGesture, { capture: true, passive: false })

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSmoothScroll, isTrackpadWheel, trackpadGesture, wheelPixels } from './smooth-scroll.js'
+import { createSmoothScroll, createWheelClassifier, isTrackpadWheel, wheelPixels } from './smooth-scroll.js'
 
 /**
  * A scroll container that QUANTIZES its offset, the way a real element does.
@@ -201,12 +201,42 @@ it('reverses wheel direction on the next frame without losing the other axis', (
   expect([el.scrollLeft, el.scrollTop]).toEqual([500, before - 100])
 })
 
-it('keeps accelerated trackpad ticks native until a pause or a discrete wheel', () => {
-  const native = trackpadGesture()
-  expect(native(wheel({ timeStamp: 0, deltaY: 2.5 }))).toBe(true)
-  expect(native(wheel({ timeStamp: 10, deltaY: 100 }))).toBe(true)
-  expect(native(wheel({ timeStamp: 20, deltaY: -70 }))).toBe(true)
-  expect(native(wheel({ timeStamp: 240, deltaY: 100 }))).toBe(false)
-  expect(native(wheel({ timeStamp: 250, deltaY: 4 }))).toBe(true)
-  expect(native(wheel({ timeStamp: 260, deltaMode: 1, deltaY: 3 }))).toBe(false)
+describe('createWheelClassifier', () => {
+  /** @param {number} deltaY @param {number} timeStamp @param {number} [deltaMode] */
+  const ev = (deltaY, timeStamp, deltaMode = 0) => /** @type {WheelEvent} */ ({ deltaMode, deltaX: 0, deltaY, timeStamp })
+
+  it('keeps a trackpad flick native through its fast whole-pixel ticks', () => {
+    // Momentum ticks grow past the 40px notch size; easing them in JS from
+    // there doubled the OS inertia.
+    const passes = createWheelClassifier()
+    expect([2.5, 100, -70, 48].map((d, i) => passes(ev(d, 1000 + i * 10))).every(Boolean)).toBe(true)
+  })
+
+  it('keeps a smoothed stream in one hand from its head through its tail', () => {
+    // A Smooly-style flick at 120Hz. Whichever way its first frame goes, the
+    // rest follows: a hand-off mid-gesture threw away the distance still queued.
+    const tail = [62, 56, 48, 42, 36, 30, 25, 20, 16, 12, 9, 7, 5, 4, 3, 2, 2, 1, 1, 1]
+    const fromSmall = createWheelClassifier()
+    expect([24, 48, ...tail].map((d, i) => fromSmall(ev(d, 1000 + i * 8))).every((d) => d === true)).toBe(true)
+    const fromNotch = createWheelClassifier()
+    expect([120, 96, ...tail].map((d, i) => fromNotch(ev(d, 1000 + i * 8))).every((d) => d === false)).toBe(true)
+  })
+
+  it('re-classifies after a pause', () => {
+    const passes = createWheelClassifier()
+    expect(passes(ev(120, 1000))).toBe(false)
+    expect(passes(ev(3, 1010))).toBe(false)
+    expect(passes(ev(3, 1400))).toBe(true)
+  })
+
+  it('eases a line-mode wheel even in the middle of a native gesture', () => {
+    const passes = createWheelClassifier()
+    expect(passes(ev(4, 1000))).toBe(true)
+    expect(passes(ev(3, 1010, 1))).toBe(false)
+  })
+
+  it('leaves a trackpad gesture to the OS throughout', () => {
+    const passes = createWheelClassifier()
+    expect([1.5, 4, 12, 30, 12, 4].map((d, i) => passes(ev(d, 1000 + i * 8))).every(Boolean)).toBe(true)
+  })
 })
