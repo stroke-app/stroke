@@ -58,6 +58,8 @@ export default {
   "settings.extensions.desc": "セルの書式、ID ジェネレーター、変換。",
   "settings.mcpConfig": "MCP の設定",
   "settings.mcpConfig.desc": "データベースを外部の AI ツールに公開します。",
+  "settings.mobileApp": "モバイルアプリ",
+  "settings.mobileApp.desc": "このコンピューターのデータベースをスマートフォンから閲覧します。",
   "settings.aiModels": "AI モデル",
   "settings.aiModels.desc": "AI プロバイダーと API キーを設定します。",
   "settings.aboutStroke": "Stroke について",

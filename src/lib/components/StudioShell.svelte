@@ -881,11 +881,12 @@
     createDb: () => import('./CreateDatabaseDialog.svelte'),
     generateSql: () => import('./GenerateSqlDialog.svelte'),
     mcp: () => import('./McpPanel.svelte'),
+    mobile: () => import('./MobilePanel.svelte'),
     insider: () => import('./InsiderDialog.svelte'),
     about: () => import('./AboutDialog.svelte'),
     report: () => import('./ReportIssueDialog.svelte'),
   }
-  let dialogMounted = $state({ settings: false, aiSettings: false, palette: false, createTable: false, importData: false, share: false, docker: false, connection: false, onboarding: false, createDb: false, generateSql: false, mcp: false, insider: false, about: false, report: false })
+  let dialogMounted = $state({ settings: false, aiSettings: false, palette: false, createTable: false, importData: false, share: false, docker: false, connection: false, onboarding: false, createDb: false, generateSql: false, mcp: false, mobile: false, insider: false, about: false, report: false })
   // Mount on first open; never unmount (closing keeps its animation).
   $effect(() => {
     if (showSettingsModal) dialogMounted.settings = true
@@ -900,6 +901,7 @@
     if (showCreateDbDialog) dialogMounted.createDb = true
     if (generateSqlOpen) dialogMounted.generateSql = true
     if (showMcpPanel) dialogMounted.mcp = true
+    if (showMobilePanel) dialogMounted.mobile = true
     if (showInsiderModal) dialogMounted.insider = true
     if (showAboutModal) dialogMounted.about = true
     if (showReportIssueDialog) dialogMounted.report = true
@@ -2194,6 +2196,7 @@
   /** Bound from DataTable - triggers the inline new-row draft. */
   let dtBeginInsertRow = $state(/** @type {() => void} */ (() => {}))
   let showMcpPanel = $state(false)
+  let showMobilePanel = $state(false)
   let mcpRunning = $state(false)
   /** @type {{ rowIdx: number, colIdx: number, draft: string } | null} */
   let editingCell = $state(null)
@@ -4712,6 +4715,7 @@ let rowSearch = $state('')
     if (showCreateTableDialog) { e.preventDefault(); showCreateTableDialog = false; return }
     if (showDockerModal)       { e.preventDefault(); showDockerModal = false;       return }
     if (showMcpPanel)          { e.preventDefault(); showMcpPanel = false;          return }
+    if (showMobilePanel)       { e.preventDefault(); showMobilePanel = false;       return }
     if (showConnectionModal)   { e.preventDefault(); showConnectionModal = false;   return }
     if (showSettingsModal)     { e.preventDefault(); showSettingsModal = false;     return }
     if (vcolPanelOpen)         { e.preventDefault(); vcolPanelOpen = false;         return }
@@ -11576,12 +11580,19 @@ let rowSearch = $state('')
   {/await}
 {/if}
 
+{#if dialogMounted.mobile}
+  {#await lazyDialogs.mobile() then { default: MobilePanel }}
+<MobilePanel bind:open={showMobilePanel} />
+  {/await}
+{/if}
+
 {#if dialogMounted.settings}
   {#await lazyDialogs.settings() then { default: SettingsDialog }}
 <SettingsDialog
   bind:open={showSettingsModal}
   bind:section={settingsSection}
   onopenmcp={() => (showMcpPanel = true)}
+  onopenmobile={() => (showMobilePanel = true)}
   onopenmodelconfiguration={() => (showAiModelSettings = true)}
   onopenabout={() => (showAboutModal = true)}
   onopenextensions={() => openExtensionsTab()}
