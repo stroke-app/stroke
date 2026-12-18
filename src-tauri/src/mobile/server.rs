@@ -616,4 +616,52 @@ mod tests {
         let (status, _) = h.authed("GET", "/api/v1/session", None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+
+    /// Not a check: serves a fixture on a real port so the phone app (or its
+    /// client run from a script) can be tried against the real API.
+    ///
+    ///   STROKE_MOBILE_FIXTURE_PORT=39851 cargo test --lib fixture_server -- --ignored --nocapture
+    ///
+    /// Prints a pairing code, then serves for STROKE_MOBILE_FIXTURE_SECS (120).
+    /// Data: the 250-row `items` table, a 10,000-row `orders` table and 300
+    /// small tables, the worst realistic case for the lists.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn fixture_server() {
+        let h = harness().await;
+        let file = h._dir.join("shop.db");
+        {
+            let pool = sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&file)).await.unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT NOT NULL, total REAL NOT NULL, paid INTEGER NOT NULL, notes TEXT, placed_at TEXT NOT NULL)").execute(&mut *tx).await.unwrap();
+            for i in 1..=10_000 {
+                sqlx::query("INSERT INTO orders VALUES (?, ?, ?, ?, ?, ?)")
+                    .bind(i)
+                    .bind(format!("customer-{}", i % 997))
+                    .bind((i as f64) * 1.25)
+                    .bind(i % 3 == 0)
+                    .bind(if i % 10 == 0 { None } else { Some(format!("Order {i}\nsecond line")) })
+                    .bind(format!("2026-12-{:02} 10:{:02}:00", 1 + i % 28, i % 60))
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            for t in 0..300 {
+                sqlx::query(&format!("CREATE TABLE t_{t:03} (id INTEGER PRIMARY KEY, v TEXT)")).execute(&mut *tx).await.unwrap();
+            }
+            sqlx::query("CREATE VIEW unpaid AS SELECT * FROM orders WHERE paid = 0").execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+            pool.close().await;
+        }
+        let port: u16 = std::env::var("STROKE_MOBILE_FIXTURE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(39851);
+        let secs: u64 = std::env::var("STROKE_MOBILE_FIXTURE_SECS").ok().and_then(|p| p.parse().ok()).unwrap_or(120);
+        let code = h.registry.lock().unwrap().open_code().unwrap();
+        let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.unwrap();
+        println!("FIXTURE port={port} code={code}");
+        let (tx, rx) = oneshot::channel();
+        let server = tokio::spawn(serve(listener, Ctx::new(h.app.handle().clone(), Arc::clone(&h.registry)), rx));
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+        let _ = tx.send(());
+        let _ = server.await;
+    }
 }
