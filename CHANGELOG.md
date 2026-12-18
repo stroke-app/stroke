@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.1] - 2026-12-18
+
+### Changes
+- Mobile companion: browse your databases from the Stroke phone app (#499)
+
+
 ## [3.10.0] - 2026-12-17
 
 ### Changes
