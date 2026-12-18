@@ -10,11 +10,15 @@
 //! a SHA-256 of each token is kept, in `mobile-devices.json`, so a revoked
 //! phone is cut off on its next request.
 
+pub mod server;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager, State};
+use tokio::sync::oneshot;
 
 /// Port the server tries first, so a paired phone finds it again after a restart.
 pub const PREFERRED_PORT: u16 = 39850;
@@ -191,6 +195,226 @@ impl Registry {
     pub fn infos(&self) -> Vec<DeviceInfo> {
         self.devices.iter().map(DeviceInfo::from).collect()
     }
+}
+
+pub struct MobileState {
+    pub registry: Arc<Mutex<Registry>>,
+    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+    port: Mutex<u16>,
+}
+
+impl Default for MobileState {
+    fn default() -> Self {
+        Self { registry: Arc::new(Mutex::new(Registry::default())), shutdown_tx: Mutex::new(None), port: Mutex::new(0) }
+    }
+}
+
+impl MobileState {
+    /// Called once from `setup()`: reads the paired phones from disk.
+    pub fn init(&self, app: &AppHandle) {
+        let _ = APP.set(app.clone());
+        if let Ok(dir) = app.path().app_data_dir() {
+            if let Ok(mut r) = self.registry.lock() {
+                *r = Registry::load(dir.join(DEVICES_FILE));
+            }
+        }
+    }
+}
+
+static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileStatus {
+    pub running: bool,
+    pub port: u16,
+    /// Addresses a phone on the same network can use, best first.
+    pub addresses: Vec<String>,
+    pub host_name: String,
+    pub devices: Vec<DeviceInfo>,
+}
+
+fn status_of(mobile: &MobileState) -> Result<MobileStatus, String> {
+    let running = mobile.shutdown_tx.lock().map_err(|e| e.to_string())?.is_some();
+    let raw = *mobile.port.lock().map_err(|e| e.to_string())?;
+    let port = if raw > 0 { raw } else { PREFERRED_PORT };
+    let devices = mobile.registry.lock().map_err(|e| e.to_string())?.infos();
+    let addresses = if running { lan_addresses().into_iter().map(|ip| format!("{ip}:{port}")).collect() } else { Vec::new() };
+    Ok(MobileStatus { running, port, addresses, host_name: host_name(), devices })
+}
+
+#[tauri::command]
+pub async fn mobile_start(app: AppHandle, mobile: State<'_, MobileState>) -> Result<MobileStatus, String> {
+    if mobile.shutdown_tx.lock().map_err(|e| e.to_string())?.is_none() {
+        let preferred = match *mobile.port.lock().map_err(|e| e.to_string())? {
+            0 => PREFERRED_PORT,
+            p => p,
+        };
+        let (listener, port) = bind_lan(preferred).await?;
+        let (tx, rx) = oneshot::channel::<()>();
+        let ctx = server::Ctx::new(app.clone(), Arc::clone(&mobile.registry));
+        tokio::spawn(server::serve(listener, ctx, rx));
+        *mobile.port.lock().map_err(|e| e.to_string())? = port;
+        *mobile.shutdown_tx.lock().map_err(|e| e.to_string())? = Some(tx);
+    }
+    status_of(&mobile)
+}
+
+#[tauri::command]
+pub async fn mobile_stop(mobile: State<'_, MobileState>) -> Result<MobileStatus, String> {
+    if let Some(tx) = mobile.shutdown_tx.lock().map_err(|e| e.to_string())?.take() {
+        let _ = tx.send(());
+    }
+    if let Ok(mut r) = mobile.registry.lock() {
+        r.pairing = None;
+    }
+    status_of(&mobile)
+}
+
+#[tauri::command(async)]
+pub fn mobile_status(mobile: State<'_, MobileState>) -> Result<MobileStatus, String> {
+    status_of(&mobile)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingInfo {
+    pub code: String,
+    pub expires_in_secs: u64,
+}
+
+/// Open a new pairing code (replacing any open one).
+#[tauri::command(async)]
+pub fn mobile_pairing_code(mobile: State<'_, MobileState>) -> Result<PairingInfo, String> {
+    let code = mobile.registry.lock().map_err(|e| e.to_string())?.open_code()?;
+    Ok(PairingInfo { code, expires_in_secs: CODE_TTL.as_secs() })
+}
+
+#[tauri::command(async)]
+pub fn mobile_cancel_pairing(mobile: State<'_, MobileState>) -> Result<(), String> {
+    mobile.registry.lock().map_err(|e| e.to_string())?.pairing = None;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn mobile_revoke_device(id: String, mobile: State<'_, MobileState>) -> Result<MobileStatus, String> {
+    mobile.registry.lock().map_err(|e| e.to_string())?.revoke(&id)?;
+    status_of(&mobile)
+}
+
+/// Tell the Settings page a phone paired, so it can close the code.
+pub fn emit_paired(device: &DeviceInfo) {
+    if let Some(app) = APP.get() {
+        use tauri::Emitter;
+        let _ = app.emit("mobile-paired", device.clone());
+    }
+}
+
+// ── Connect requests ─────────────────────────────────────────────────────────
+// Each driver's connect (credentials from the keychain, SSH tunnels, provider
+// token refresh) lives in the window, so a phone's "open this database" is
+// handed to it, and the window answers through `mobile_connect_result`.
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileConnect {
+    pub request_id: u64,
+    pub connection_id: String,
+    pub device: String,
+}
+
+static CONNECT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+type ConnectWaiters = std::collections::HashMap<u64, oneshot::Sender<Option<String>>>;
+static CONNECT_WAIT: std::sync::LazyLock<Mutex<ConnectWaiters>> = std::sync::LazyLock::new(Default::default);
+/// An unreachable host takes ~30 s to fail; leave room for that plus a PIN prompt.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
+
+pub async fn request_connect(connection_id: &str, device: &str) -> Result<(), String> {
+    use tauri::Emitter;
+    let app = APP.get().ok_or("Stroke's window isn't available.")?;
+    let request_id = CONNECT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let (tx, rx) = oneshot::channel();
+    CONNECT_WAIT.lock().map_err(|e| e.to_string())?.insert(request_id, tx);
+    let payload = MobileConnect { request_id, connection_id: connection_id.to_string(), device: device.to_string() };
+    if let Err(e) = app.emit("mobile-connect", payload) {
+        if let Ok(mut w) = CONNECT_WAIT.lock() {
+            w.remove(&request_id);
+        }
+        return Err(e.to_string());
+    }
+    let answer = tokio::time::timeout(CONNECT_TIMEOUT, rx).await;
+    if let Ok(mut w) = CONNECT_WAIT.lock() {
+        w.remove(&request_id);
+    }
+    match answer {
+        Ok(Ok(None)) => Ok(()),
+        Ok(Ok(Some(err))) => Err(err),
+        Ok(Err(_)) => Err("Stroke closed the request.".into()),
+        Err(_) => Err("Stroke on your computer didn't answer. It may be locked or still connecting.".into()),
+    }
+}
+
+/// The window's answer to a `mobile-connect` request: None when connected.
+#[tauri::command]
+pub fn mobile_connect_result(request_id: u64, error: Option<String>) {
+    let tx = CONNECT_WAIT.lock().ok().and_then(|mut w| w.remove(&request_id));
+    if let Some(tx) = tx {
+        let _ = tx.send(error);
+    }
+}
+
+// ── Network ──────────────────────────────────────────────────────────────────
+
+async fn bind_lan(preferred: u16) -> Result<(tokio::net::TcpListener, u16), String> {
+    for port in preferred..preferred.saturating_add(20) {
+        if let Ok(l) = tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+            return Ok((l, port));
+        }
+    }
+    Err(format!("No free port from {preferred} to {}.", preferred.saturating_add(19)))
+}
+
+/// This machine's address on the network its default route uses. A UDP
+/// "connect" only picks a route; no packet is sent.
+fn lan_addresses() -> Vec<std::net::IpAddr> {
+    let mut out = Vec::new();
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("192.0.2.1:9").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                if !addr.ip().is_loopback() && !addr.ip().is_unspecified() {
+                    out.push(addr.ip());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The computer's name as people know it ("Ana's MacBook Pro").
+pub fn host_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let from_cmd = |cmd: &str, args: &[&str]| {
+            std::process::Command::new(cmd)
+                .args(args)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let name = if cfg!(target_os = "macos") {
+            from_cmd("scutil", &["--get", "ComputerName"])
+        } else if cfg!(windows) {
+            std::env::var("COMPUTERNAME").ok()
+        } else {
+            std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                .or_else(|| from_cmd("hostname", &[]))
+        };
+        name.unwrap_or_else(|| "Computer".to_string())
+    })
+    .clone()
 }
 
 #[cfg(test)]
