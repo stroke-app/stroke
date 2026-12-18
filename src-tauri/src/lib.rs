@@ -30,6 +30,7 @@ mod license;
 #[cfg(target_os = "macos")]
 mod mac_chrome;
 mod mcp;
+mod mobile;
 mod oauth_page;
 mod omniroute;
 mod plugins;
