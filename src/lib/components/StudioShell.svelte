@@ -177,6 +177,7 @@
     mcpStart,
     mcpStop,
     mcpUpdateConnections,
+    mobileConnectResult,
     geoOverview,
   } from '$lib/api.js'
   import { StoredResultView } from '$lib/stored-result-view.js'
@@ -9439,6 +9440,38 @@ let rowSearch = $state('')
     return () => off?.()
   })
 
+  // Mobile companion: a paired phone asks to open a saved connection. The
+  // connect itself (keychain, tunnels, provider tokens) only runs here, so
+  // the phone waits on this answer. It goes through the same switch as a
+  // click on the connection, PIN prompt included.
+  onMount(() => {
+    /** @type {(() => void) | null} */
+    let off = null
+    let gone = false
+    void import('@tauri-apps/api/event').then(({ listen }) =>
+      listen('mobile-connect', async (e) => {
+        const m = /** @type {{ requestId: number, connectionId: string, device: string }} */ (e.payload)
+        const answer = (/** @type {string | null} */ err) => void mobileConnectResult(m.requestId, err).catch(() => {})
+        const conn = loadSavedConnections().find((c) => c.id === m.connectionId)
+        if (!conn) { answer("That connection isn't saved in Stroke any more."); return }
+        if (connection && mcpActiveId === conn.id) { answer(null); return }
+        if (switchingToId) { answer(`Stroke is still connecting to ${switchingTo || 'another database'}. Try again in a moment.`); return }
+        try {
+          lastConnectFailure = ''
+          await handleSwitchDatabase(conn)
+          const ok = !!connection && mcpActiveId === conn.id
+          // The phone's next call checks the active id on the Rust side; send
+          // it now rather than when the sync effect next runs.
+          if (ok) await mcpUpdateConnections(savedConnections, mcpActiveId).catch(() => {})
+          answer(ok ? null : lastConnectFailure || `Stroke didn't open ${conn.name || 'that database'}. Check Stroke on your computer: it may be locked.`)
+        } catch (err) {
+          answer(String(err instanceof Error ? err.message : err))
+        }
+      }).then((u) => { if (gone) u(); else off = u }),
+    ).catch(() => {})
+    return () => { gone = true; off?.() }
+  })
+
   // share_link: an agent asks for a link. The share dialog opens prefilled;
   // the person creates it (or closes the dialog) and the answer goes back.
   onMount(() => {
@@ -10386,6 +10419,9 @@ let rowSearch = $state('')
     if (s) void handleSwitchDatabase(s.conn)
   }
 
+  /** Why the last switch failed, as its toast said it; the mobile companion relays it to the phone. */
+  let lastConnectFailure = ''
+
   /**
    * @param {import('$lib/stores/connections.js').SavedConnection} conn
    * @param {{ focusTab?: string | null }} [opts] Labs: the tab to land on
@@ -10490,8 +10526,9 @@ let rowSearch = $state('')
       // The fix is nearly always in the connection's settings (host, port, a
       // password), so the error offers them rather than leaving a hunt for
       // the row and its menu.
+      lastConnectFailure = connectFailureText(/** @type {any} */ (conn), e)
       toast.error(`Could not connect to ${conn.name ?? conn.database ?? conn.host ?? 'the database'}`, {
-        description: connectFailureText(/** @type {any} */ (conn), e),
+        description: lastConnectFailure,
         ...(conn.id ? { action: { label: 'Edit', onClick: () => { connectionModalEditId = conn.id; showConnectionModal = true } } } : {}),
       })
       const back = kept ? _sessions.get(kept) : undefined
