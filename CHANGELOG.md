@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.2] - 2026-12-18
+
+### Changes
+- Fix nightly build: Mobile app panel imported a removed package (#500)
+
+
 ## [3.10.1] - 2026-12-18
 
 ### Changes
