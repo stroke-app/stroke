@@ -389,3 +389,231 @@ async fn rows<R: Runtime>(State(ctx): State<Ctx<R>>, Json(body): Json<RowsBody>)
         truncated,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+    use tower::ServiceExt;
+
+    struct Harness {
+        app: tauri::App<tauri::test::MockRuntime>,
+        registry: Arc<Mutex<Registry>>,
+        token: String,
+        _dir: std::path::PathBuf,
+    }
+
+    /// A mock Stroke with one saved SQLite database holding 250 rows, connected.
+    async fn harness() -> Harness {
+        let dir = std::env::temp_dir().join(format!("stroke-mobile-api-{}-{}", std::process::id(), super::super::new_code().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("shop.db");
+        {
+            let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&file).create_if_missing(true);
+            let pool = sqlx::SqlitePool::connect_with(opts).await.unwrap();
+            sqlx::query("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT)").execute(&pool).await.unwrap();
+            for i in 1..=250 {
+                let note = if i == 7 { "x".repeat(MAX_CELL_CHARS + 50) } else { format!("note {i}") };
+                sqlx::query("INSERT INTO items (id, name, note) VALUES (?, ?, ?)")
+                    .bind(i)
+                    .bind(format!("item {i:03}"))
+                    .bind(note)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            pool.close().await;
+        }
+
+        let conn: Arc<Mutex<Option<crate::db::ActiveConnection>>> = Arc::new(Mutex::new(None));
+        let app = tauri::test::mock_app();
+        app.manage(DbState { conn: Arc::clone(&conn), ..DbState::default() });
+        let mcp = McpState::new(conn);
+        *mcp.connections.lock().unwrap() = vec![crate::mcp::ConnMeta {
+            id: "c1".into(),
+            name: "Shop".into(),
+            conn_type: "sqlite".into(),
+            host: None,
+            port: None,
+            database: None,
+            file_path: Some(file.to_string_lossy().into()),
+        }];
+        *mcp.active_conn_id.lock().unwrap() = Some("c1".into());
+        app.manage(mcp);
+        crate::db::connect_sqlite(
+            Db::front(app.state::<DbState>()),
+            crate::db::SqliteConfig { name: "Shop".into(), file_path: file.to_string_lossy().into() },
+        )
+        .await
+        .unwrap();
+
+        let registry = Arc::new(Mutex::new(Registry::default()));
+        let (_, token) = registry.lock().unwrap().add_device("Test phone").unwrap();
+        Harness { app, registry, token, _dir: dir }
+    }
+
+    impl Harness {
+        fn router(&self) -> Router {
+            router(Ctx::new(self.app.handle().clone(), Arc::clone(&self.registry)))
+        }
+
+        async fn call(&self, method: &str, uri: &str, body: Option<Value>, token: Option<&str>) -> (StatusCode, Value) {
+            let mut req = HttpRequest::builder().method(method).uri(uri);
+            if let Some(t) = token {
+                req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+            }
+            let req = match body {
+                Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(Body::from(b.to_string())),
+                None => req.body(Body::empty()),
+            }
+            .unwrap();
+            let res = self.router().oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), 64 << 20).await.unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        }
+
+        async fn authed(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+            self.call(method, uri, body, Some(&self.token.clone())).await
+        }
+    }
+
+    #[tokio::test]
+    async fn every_data_route_needs_a_paired_device() {
+        let h = harness().await;
+        for (m, uri) in [("GET", "/api/v1/session"), ("GET", "/api/v1/schemas"), ("GET", "/api/v1/tables?schema=main"), ("POST", "/api/v1/rows")] {
+            let (status, body) = h.call(m, uri, Some(json!({})), None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+            assert!(body["error"].as_str().unwrap().contains("Pair it again"));
+            let (status, _) = h.call(m, uri, Some(json!({})), Some("not-a-token")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        }
+        let (status, body) = h.call("GET", "/api/v1/info", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["app"], "stroke");
+    }
+
+    #[tokio::test]
+    async fn browsers_are_refused() {
+        let h = harness().await;
+        let req = HttpRequest::builder()
+            .uri("/api/v1/info")
+            .header(header::ORIGIN, "http://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        let res = h.router().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn pairing_hands_out_a_working_token() {
+        let h = harness().await;
+        let (status, body) = h.call("POST", "/api/v1/pair", Some(json!({ "code": "AAAAAAAA", "deviceName": "x" })), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body["error"].as_str().unwrap().contains("no pairing code"));
+
+        let code = h.registry.lock().unwrap().open_code().unwrap();
+        let (status, body) = h.call("POST", "/api/v1/pair", Some(json!({ "code": code.to_lowercase(), "deviceName": "Ana's iPhone" })), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let token = body["token"].as_str().unwrap().to_string();
+        let (status, session) = h.call("GET", "/api/v1/session", None, Some(&token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(session["deviceName"], "Ana's iPhone");
+
+        // The code is spent.
+        let (status, _) = h.call("POST", "/api/v1/pair", Some(json!({ "code": code, "deviceName": "again" })), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn session_lists_the_saved_connections() {
+        let h = harness().await;
+        let (status, body) = h.authed("GET", "/api/v1/session", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["connected"], true);
+        assert_eq!(body["activeId"], "c1");
+        assert_eq!(body["connections"][0]["name"], "Shop");
+        assert_eq!(body["connections"][0]["type"], "sqlite");
+        assert!(body["connections"][0].get("password").is_none());
+    }
+
+    #[tokio::test]
+    async fn browse_schemas_tables_and_pages_of_rows() {
+        let h = harness().await;
+        let (status, body) = h.authed("GET", "/api/v1/schemas?connectionId=c1", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let schema = body["schemas"][0].as_str().unwrap().to_string();
+
+        let (status, body) = h.authed("GET", &format!("/api/v1/tables?connectionId=c1&schema={schema}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["tables"].as_array().unwrap().iter().find(|t| t["name"] == "items").unwrap().clone();
+        assert_eq!(items["rowCount"], 250);
+
+        let page = |offset: i64| json!({ "connectionId": "c1", "schema": schema, "table": "items", "offset": offset, "limit": 100, "sortColumn": "id", "sortDirection": "asc" });
+        let (status, first) = h.authed("POST", "/api/v1/rows", Some(page(0))).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["total"], 250);
+        assert_eq!(first["rows"].as_array().unwrap().len(), 100);
+        assert_eq!(first["primaryKey"], json!(["id"]));
+        let names: Vec<&str> = first["columns"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["id", "name", "note"]);
+        assert_eq!(first["rows"][0][1], "item 001");
+        // Row 7's note is longer than the cap: cut, and said so.
+        let long = first["rows"][6][2].as_str().unwrap();
+        assert_eq!(long.chars().count(), MAX_CELL_CHARS + 1);
+        assert!(long.ends_with('…'));
+        assert_eq!(first["truncated"], true);
+
+        let (_, last) = h.authed("POST", "/api/v1/rows", Some(page(200))).await;
+        assert_eq!(last["rows"].as_array().unwrap().len(), 50);
+        assert_eq!(last["rows"][49][1], "item 250");
+
+        // Search and descending sort.
+        let (_, found) = h
+            .authed("POST", "/api/v1/rows", Some(json!({ "connectionId": "c1", "schema": schema, "table": "items", "search": "item 24", "sortColumn": "id", "sortDirection": "desc" })))
+            .await;
+        let ids: Vec<i64> = found["rows"].as_array().unwrap().iter().map(|r| r[0].as_i64().unwrap()).collect();
+        assert_eq!(ids, [249, 248, 247, 246, 245, 244, 243, 242, 241, 240], "names are zero-padded, so item 024 does not match");
+
+        // A page never exceeds the cap, whatever the phone asks for.
+        let (_, big) = h.authed("POST", "/api/v1/rows", Some(json!({ "connectionId": "c1", "schema": schema, "table": "items", "limit": 10000 }))).await;
+        assert_eq!(big["rows"].as_array().unwrap().len(), MAX_PAGE as usize);
+
+        let (status, bad) = h.authed("POST", "/api/v1/rows", Some(json!({ "connectionId": "c1", "schema": schema, "table": "items", "sortColumn": "id", "sortDirection": "sideways" }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+        // Filters (which can carry raw SQL) are not part of this API.
+        let (status, _) = h
+            .authed("POST", "/api/v1/rows", Some(json!({ "connectionId": "c1", "schema": schema, "table": "items", "filters": [{ "column": "id", "op": "raw", "value": "1=1" }] })))
+            .await;
+        assert!(status.is_client_error(), "filters must be refused, got {status}");
+    }
+
+    #[tokio::test]
+    async fn a_switch_on_the_computer_is_reported_not_served() {
+        let h = harness().await;
+        *h.app.state::<McpState>().active_conn_id.lock().unwrap() = Some("other".into());
+        let (status, body) = h.authed("GET", "/api/v1/schemas?connectionId=c1", None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body["error"].as_str().unwrap().contains("switched"));
+    }
+
+    #[tokio::test]
+    async fn connecting_to_the_open_database_answers_at_once() {
+        let h = harness().await;
+        let (status, body) = h.authed("POST", "/api/v1/connect", Some(json!({ "id": "c1" }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = h.authed("POST", "/api/v1/connect", Some(json!({ "id": "gone" }))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_phone_is_cut_off() {
+        let h = harness().await;
+        let id = h.registry.lock().unwrap().devices[0].id.clone();
+        h.registry.lock().unwrap().revoke(&id).unwrap();
+        let (status, _) = h.authed("GET", "/api/v1/session", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}

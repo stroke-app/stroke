@@ -130,6 +130,9 @@ gdk = "0.18"
 # `start_paused` in #[tokio::test] - lets the connect-deadline test fire the
 # timeout on a virtual clock instead of waiting CONNECT_DEADLINE for real.
 tokio = { version = "1", features = ["test-util"] }
+# The mobile companion's API tests run the real router against a mock app.
+tauri = { version = "2.11.2", features = ["macos-private-api", "image-png", "test"] }
+tower = { version = "0.5", features = ["util"] }
 # The terminal socket test connects the way the page does.
 tokio-tungstenite = "0.24"
 
