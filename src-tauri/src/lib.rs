@@ -481,6 +481,26 @@ pub fn run() {
         .manage(updates::UpdateState::default())
         .manage(launch::LaunchState::default())
         .setup(move |app| {
+            // First thing in setup, so every line below it is kept: the frame-rate
+            // unclamp and the window setup used to log before the plugin existed,
+            // and those lines were dropped.
+            // Logging is installed in release too, not just dev. Connection
+            // problems get reported from machines we can't attach a debugger to (a
+            // user's Windows PC behind a VPN), and the connect path logs which
+            // phase was slow - name lookup vs TCP vs TLS+auth. Without a release
+            // log there is nothing to go on but "it's slow".
+            //
+            // The plugin's default targets are already [Stdout, LogDir], so dev
+            // gets the terminal and release gets the rotating file in the platform
+            // log dir (%LOCALAPPDATA%\<app>\logs on Windows, ~/.local/share/<app>/logs
+            // on Linux, ~/Library/Logs/<app> on macOS). Don't add a target here -
+            // `target()` appends to that list and every line would be logged twice.
+            // Info level keeps this to phase timings and failures, not query traffic.
+            app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log::LevelFilter::Info)
+                    .build(),
+            )?;
             display_backend::watch(app.handle().clone());
             // Explicit transactions: roll back the ones left idle, on a timer,
             // so a forgotten tab does not hold its locks until someone looks.
@@ -634,23 +654,6 @@ pub fn run() {
                 mac_chrome::install(app.handle())?;
             }
 
-            // Logging is installed in release too, not just dev. Connection
-            // problems get reported from machines we can't attach a debugger to (a
-            // user's Windows PC behind a VPN), and the connect path logs which
-            // phase was slow - name lookup vs TCP vs TLS+auth. Without a release
-            // log there is nothing to go on but "it's slow".
-            //
-            // The plugin's default targets are already [Stdout, LogDir], so dev
-            // gets the terminal and release gets the rotating file in the platform
-            // log dir (%LOCALAPPDATA%\<app>\logs on Windows, ~/.local/share/<app>/logs
-            // on Linux, ~/Library/Logs/<app> on macOS). Don't add a target here -
-            // `target()` appends to that list and every line would be logged twice.
-            // Info level keeps this to phase timings and failures, not query traffic.
-            app.handle().plugin(
-                tauri_plugin_log::Builder::default()
-                    .level(log::LevelFilter::Info)
-                    .build(),
-            )?;
             // No tray and no hide-on-close: closing the last window quits the
             // process. Hiding to the tray left a live instance behind on every
             // close, and each relaunch added another icon next to the old ones.
