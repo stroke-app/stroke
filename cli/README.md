@@ -60,6 +60,42 @@ The desktop app can share an open connection the same way: turn on Settings → 
 
 Everyone on a shared link sees everyone else: the cell each person is on, their pointer, and what they type before saving. A saved change reloads the table for the rest.
 
+## Your phone (Stroke Pair)
+
+Run this on the server next to the database and scan the QR code with the Stroke phone app:
+
+```sh
+npx strokedb pair
+npx strokedb pair postgres://user:pass@localhost/app ./analytics.db   # several at once
+```
+
+- The phone reaches the databases from anywhere, through the relay at stroke.click. Nothing has to be reachable from the internet, and the laptop can stay closed.
+- End-to-end encrypted, like `--share`: the key is only in the QR code's link, and stroke.click sees ciphertext.
+- Always read-only. Each database gets its own read-only connection, and the phone can browse and run SELECT, WITH, EXPLAIN or SHOW.
+- The pairing is saved in `~/.config/strokedb/pair.json` (readable only by you), so the phone keeps working after a restart. `--reset` makes a new pairing and cuts every paired phone off.
+- `--name <name>` sets what the phone calls this host (the hostname by default). `--no-qr` prints only the link.
+- A phone signed in to your Stroke account saves the host there when it scans the code, so your other phones see it too.
+
+To keep it running, use a service. With systemd:
+
+```ini
+# /etc/systemd/system/strokedb-pair.service
+[Unit]
+Description=Stroke Pair
+After=network-online.target
+
+[Service]
+User=deploy
+WorkingDirectory=/srv/app
+ExecStart=/usr/bin/npx -y strokedb pair --no-qr
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run `npx strokedb pair` once by hand as that user first, to see the QR code and scan it.
+
 ## AI agents
 
 An AI coding agent can show you the database, even when it runs on another machine (a cloud box, a dev container). Add the MCP server to it once, in the project folder:
