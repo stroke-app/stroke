@@ -2761,6 +2761,30 @@ export async function shareRevoke(id) {
   return inv('share_revoke', { id })
 }
 
+// ── Stroke Pair: phone access through the relay ────────────────────────────
+
+/** @typedef {{ hostId: string, room: string, key: string, secret: string, name: string }} PairInfo */
+
+/** The saved pairing (a new one with `reset`) and this computer's name. @param {boolean} [reset] @returns {Promise<PairInfo>} */
+export async function pairPairing(reset = false) {
+  return inv('pair_pairing', { reset })
+}
+
+/** Save this computer on the account; false until signed in with sync unlocked. @returns {Promise<boolean>} */
+export async function pairRegister() {
+  return inv('pair_register')
+}
+
+/** @param {string} hostId */
+export async function pairUnregister(hostId) {
+  return inv('pair_unregister', { hostId })
+}
+
+/** A one-time QR that signs the phone in to this account. @returns {Promise<{ url: string, expiresAt: number, withKey: boolean }>} */
+export async function pairPhoneLink() {
+  return inv('pair_phone_link')
+}
+
 // ── Stroke Nightly beside a stable install ──────────────────────────────────
 
 /** Download and install Stroke Nightly next to this app. Resolves to where it went. */
