@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.5] - 2026-12-19
+
+### Changes
+- Fix the flaky relay 504 test that failed the Nightly (#503)
+
+
 ## [3.10.4] - 2026-12-19
 
 ### Changes
