@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.3] - 2026-12-19
+
+### Changes
+- Stroke Pair: phone access through the relay, and strokedb pair (#501)
+
+
 ## [3.10.2] - 2026-12-18
 
 ### Changes
