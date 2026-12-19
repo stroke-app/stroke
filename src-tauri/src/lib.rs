@@ -14,6 +14,7 @@ mod backup_crypto;
 mod cloud_backup;
 mod local_servers;
 mod shares;
+mod pair;
 mod nightly;
 mod agents;
 mod app_lock;
@@ -741,6 +742,10 @@ pub fn run() {
             shares::share_create,
             shares::share_list,
             shares::share_revoke,
+            pair::pair_pairing,
+            pair::pair_register,
+            pair::pair_unregister,
+            pair::pair_phone_link,
             nightly::nightly_install,
             nightly::nightly_open,
             nightly::track_installed,
