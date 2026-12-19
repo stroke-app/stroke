@@ -99,6 +99,7 @@
   let {
     open = $bindable(false),
     onopenmcp = () => {},
+    onopenphone = () => {},
     onopenmodelconfiguration = () => {},
     onopenabout = () => {},
     onopenextensions = () => {},
@@ -2036,6 +2037,9 @@
   {/if}
   {#if show($t('settings.mcpConfig'), $t('settings.mcpConfig.desc'))}
     {@render actionRow($t('settings.mcpConfig'), $t('settings.mcpConfig.desc'), $t('settings.btn.open'), () => { open = false; onopenmcp(); })}
+  {/if}
+  {#if show($t('settings.phoneAccess'), $t('settings.phoneAccess.desc'))}
+    {@render actionRow($t('settings.phoneAccess'), $t('settings.phoneAccess.desc'), $t('settings.btn.open'), () => { open = false; onopenphone(); })}
   {/if}
   {#if show($t('settings.aiModels'), $t('settings.aiModels.desc'))}
     {@render actionRow($t('settings.aiModels'), $t('settings.aiModels.desc'), $t('settings.btn.configure'), openModelConfiguration)}

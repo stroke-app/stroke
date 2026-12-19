@@ -58,6 +58,8 @@ export default {
   "settings.extensions.desc": "Cell formatters, ID generators & transforms.",
   "settings.mcpConfig": "MCP configuration",
   "settings.mcpConfig.desc": "Expose your database to external AI tools.",
+  "settings.phoneAccess": "Phone access",
+  "settings.phoneAccess.desc": "Browse this computer's databases from your phone, from anywhere. Read-only.",
   "settings.aiModels": "AI models",
   "settings.aiModels.desc": "Configure AI providers and API keys.",
   "settings.aboutStroke": "About Stroke",

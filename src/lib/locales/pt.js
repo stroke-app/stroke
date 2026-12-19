@@ -58,6 +58,8 @@ export default {
   "settings.extensions.desc": "Formatadores de célula, geradores de ID e transformações.",
   "settings.mcpConfig": "Configuração do MCP",
   "settings.mcpConfig.desc": "Expor seu banco de dados a ferramentas de IA externas.",
+  "settings.phoneAccess": "Acesso pelo celular",
+  "settings.phoneAccess.desc": "Navegue pelos bancos de dados deste computador pelo celular, de qualquer lugar. Somente leitura.",
   "settings.aiModels": "Modelos de IA",
   "settings.aiModels.desc": "Configurar provedores de IA e chaves de API.",
   "settings.aboutStroke": "Sobre o Stroke",

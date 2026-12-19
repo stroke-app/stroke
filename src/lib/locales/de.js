@@ -56,6 +56,8 @@ export default {
   "settings.extensions.desc": "Zellformatierer, ID-Generatoren & Transformationen.",
   "settings.mcpConfig": "MCP-Konfiguration",
   "settings.mcpConfig.desc": "Ihre Datenbank für externe KI-Tools verfügbar machen.",
+  "settings.phoneAccess": "Zugriff vom Handy",
+  "settings.phoneAccess.desc": "Die Datenbanken dieses Computers von überall auf dem Handy ansehen. Nur lesen.",
   "settings.aiModels": "KI-Modelle",
   "settings.aiModels.desc": "KI-Anbieter und API-Schlüssel konfigurieren.",
   "settings.aboutStroke": "Über Stroke",
