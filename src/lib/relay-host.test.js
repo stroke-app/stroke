@@ -120,14 +120,21 @@ describe('relay host loop', () => {
 
   it('answers 504 when a route hangs, before the relay gives up', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
-    const host = startRelayHost({ origin: 'https://x.test', room: 'r', key: await keyP, secret: 's', routes: { '/hang': () => new Promise(() => {}) } })
+    let entered = false
+    const host = startRelayHost({ origin: 'https://x.test', room: 'r', key: await keyP, secret: 's', routes: { '/hang': () => { entered = true; return new Promise(() => {}) } } })
     sockets[0].open()
     await call(sockets[0], 9, '/hang')
-    // WebCrypto settles on a real thread, outside the fake clock.
-    const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)) }
-    await settle()
+    // WebCrypto settles on a real thread, outside the fake clock: wait for the
+    // events themselves, not a fixed number of ticks (CI runners are slower).
+    /** @param {() => boolean} done */
+    const until = async (done) => {
+      const end = performance.now() + 5000
+      while (!done() && performance.now() < end) await new Promise((r) => setImmediate(r))
+    }
+    await until(() => entered)
+    expect(entered).toBe(true)
     await vi.advanceTimersByTimeAsync(56_000)
-    await settle()
+    await until(() => sockets[0].sent.some((m) => m.includes('"ct"')))
     const r = await replies(sockets[0])
     expect(r[0]).toMatchObject({ id: 9, status: 504 })
     host.stop()
