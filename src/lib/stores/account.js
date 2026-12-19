@@ -1,12 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 import { writable, derived, get } from 'svelte/store'
-import { refreshLicenseStatus } from './license.js'
 
 /**
  * Stroke account (sign in with GitHub/Google through stroke.click). The token
  * lives in the OS keychain on the Rust side (src-tauri/src/account.rs); this
- * store only holds what the UI shows. The license gates read `licenseStatus`,
- * which the Rust side takes from the account's signed entitlement alone.
+ * store only holds what the UI shows. The app needs no account: signing in
+ * only enables the stroke.click services that keep data for you (sync,
+ * scheduled backups, shared links).
  *
  * @typedef {{ id: string, email: string, name?: string|null, image?: string|null }} AccountUser
  * @typedef {{ plan: string, source: string,
@@ -15,14 +15,12 @@ import { refreshLicenseStatus } from './license.js'
  *   issued_at: number, valid_until: number }} Entitlement
  * @typedef {{ device_id: string, name: string, os: string, last_seen_at: number, current: boolean }} AccountDevice
  * @typedef {{ signed_in: boolean, user: AccountUser|null, entitlement: Entitlement|null,
- *   entitlement_fresh: boolean, offline_grace_until: number, devices: AccountDevice[], fetched_at: number, offline: boolean,
- *   needs_onboarding: boolean,
+ *   entitlement_fresh: boolean, devices: AccountDevice[], fetched_at: number, offline: boolean,
  *   error: string|null, manage_url: string }} AccountStatus
  * @typedef {{ phase: 'idle'|'waiting'|'error', provider: string|null, error: string|null, url: string|null }} SignInState
  */
 
 export const MANAGE_URL_FALLBACK = 'https://stroke.click/app'
-const CONNECTIONS_KEY = 'stroke:connections'
 /** Refresh on window focus at most this often. */
 const FOCUS_REFRESH_MS = 5 * 60 * 1000
 
@@ -33,57 +31,6 @@ export const account = writable(null)
 export const signInState = writable({ phase: 'idle', provider: null, error: null, url: null })
 
 export const isSignedIn = derived(account, ($a) => !!$a?.signed_in)
-
-/** True when there are saved connections in localStorage (an existing user). */
-function hasSavedConnections() {
-  try {
-    const raw = localStorage.getItem(CONNECTIONS_KEY)
-    if (!raw) return false
-    const list = JSON.parse(raw)
-    return Array.isArray(list) && list.length > 0
-  } catch {
-    return false
-  }
-}
-
-/**
- * Sign in first: everyone who is not signed in sees the sign-in screen before
- * the app. Stroke 3 has no license keys, so the account is the only way in.
- */
-export const needsOnboarding = derived(account, ($a) => !!$a && !$a.signed_in)
-
-/** A returning user (saved connections on this device) gets "welcome back" copy. */
-export const isReturningUser = derived(account, () => hasSavedConnections())
-
-/**
- * Plan label for the account menu and settings. It reads the same status the
- * Pro gates read, so the label and what the app unlocks always agree.
- * @param {AccountStatus|null} acc
- * @param {import('./license.js').LicenseStatus} lic
- * @returns {{ label: string, tone: 'pro'|'trial'|'free' }}
- */
-export function planLabel(acc, lic) {
-  if (!acc?.signed_in) return { label: 'Free', tone: 'free' }
-  if (lic?.status === 'Valid') return { label: 'Pro', tone: 'pro' }
-  const days = lic?.status === 'Trial' ? lic.days_remaining : 0
-  if (days > 0) return { label: `Trial · ${days} ${days === 1 ? 'day' : 'days'}`, tone: 'trial' }
-  return { label: 'Free', tone: 'free' }
-}
-
-/**
- * Paid Pro running on the offline grace (stroke.click unreachable past the
- * entitlement's window): how long until the app has to get online once.
- * @param {AccountStatus|null} acc
- * @param {number} [now] unix seconds
- * @returns {{ days: number, text: string } | null}
- */
-export function offlineGraceNote(acc, now = Math.floor(Date.now() / 1000)) {
-  const until = acc?.signed_in ? acc.offline_grace_until : 0
-  if (!until || until <= now) return null
-  const days = Math.max(1, Math.ceil((until - now) / 86400))
-  const span = `${days} ${days === 1 ? 'day' : 'days'}`
-  return { days, text: `Pro is working offline. Connect to the internet within ${span} so Stroke can confirm your plan.` }
-}
 
 /** @param {AccountUser|null|undefined} user */
 export function initials(user) {
@@ -102,12 +49,9 @@ export function initials(user) {
  */
 export async function refreshAccount({ network = true } = {}) {
   try {
-    const before = get(account)
     const status = /** @type {AccountStatus} */ (await invoke('account_status', { refresh: network }))
     account.set(status)
     if (network) scheduleOfflineRetry(status)
-    // The entitlement feeds the license status; re-read it when it may have moved.
-    if (network || before?.signed_in !== status.signed_in) void refreshLicenseStatus()
     return status
   } catch (e) {
     console.error('[account] status failed:', e)
@@ -134,7 +78,6 @@ export async function signIn(provider = null) {
   try {
     const status = /** @type {AccountStatus} */ (await invoke('account_sign_in', { provider }))
     account.set(status)
-    await refreshLicenseStatus()
     signInState.set({ phase: 'idle', provider: null, error: null, url: null })
     return true
   } catch (e) {
@@ -172,7 +115,6 @@ export async function pasteSignInCode(text) {
   try {
     const status = /** @type {AccountStatus} */ (await invoke('account_paste_code', { text }))
     account.set(status)
-    await refreshLicenseStatus()
     return { ok: true }
   } catch (e) {
     return { ok: false, error: String(e) }
@@ -188,7 +130,6 @@ export async function signOut() {
   try {
     const status = /** @type {AccountStatus} */ (await invoke('account_sign_out'))
     account.set(status)
-    await refreshLicenseStatus()
     return { ok: true }
   } catch (e) {
     return { ok: false, error: String(e) }
@@ -238,7 +179,7 @@ let retryStep = 0
 /**
  * The app keeps running on the cached plan while the server is unreachable;
  * this notices when it is back (an outage ends without an `online` event) and
- * picks up the server's verdict, including a refund or a revoked session.
+ * picks up the server's verdict, including a revoked session.
  * @param {AccountStatus} status
  */
 function scheduleOfflineRetry(status) {
@@ -257,14 +198,6 @@ function scheduleOfflineRetry(status) {
   }, ms)
 }
 
-/** Once per launch: a paid user close to the end of the offline grace is told to connect. */
-async function maybeWarnOfflineGrace() {
-  const note = offlineGraceNote(get(account))
-  if (!note || note.days > 7) return
-  const { toast } = await import('$lib/components/ui/sonner/toast.svelte.js')
-  toast.warning('Connect to keep Stroke Pro', { description: note.text, duration: 15000 })
-}
-
 /**
  * Load the cached account at launch, then refresh it from the server, and again
  * on window focus (at most every FOCUS_REFRESH_MS). Call once.
@@ -274,7 +207,7 @@ export async function startAccountSync() {
   started = true
   await refreshAccount({ network: false })
   lastRefresh = Date.now()
-  void refreshAccount({ network: true }).then(() => void maybeWarnOfflineGrace())
+  void refreshAccount({ network: true })
 
   try {
     // Back online: re-check straight away. Launching offline runs on the

@@ -1110,13 +1110,21 @@
     if (term.options.fontSize !== fontSize) term.options.fontSize = fontSize
     if (fontChanged) void remeasure()
     const theme = terminalTheme(termEl)
-    const key = JSON.stringify(theme)
+    const clear = terminalIsTranslucent(termEl)
+    const key = `${clear ? '1' : '0'}:${JSON.stringify(theme)}`
     // <html> attributes change for more than the theme; repaint only when it did.
     if (key !== themeKey) {
       themeKey = key
-      const clear = terminalIsTranslucent(termEl)
-      if (term.options.allowTransparency !== clear) term.options.allowTransparency = clear
+      const transparencyChanged = term.options.allowTransparency !== clear
+      if (transparencyChanged) term.options.allowTransparency = clear
       term.options.theme = theme
+      // WebglAddon creates its WebGL context with `alpha: allowTransparency` at
+      // load time; recreate it when crossing between translucent (Glass) and
+      // opaque themes so the canvas backing store matches.
+      if (transparencyChanged && webgl) {
+        disableGpu()
+        enableGpuSoon(0)
+      }
     }
     fit()
   }
@@ -1376,6 +1384,9 @@
   onMount(() => {
     if (!termEl) return
     const { fontFamily, fontSize } = terminalFont(termEl)
+    const initialClear = terminalIsTranslucent(termEl)
+    const initialTheme = terminalTheme(termEl)
+    if (termVisible()) themeKey = `${initialClear ? '1' : '0'}:${JSON.stringify(initialTheme)}`
     term = new Terminal({
       fontFamily,
       fontSize,
@@ -1397,8 +1408,8 @@
       // The search add-on's match highlights use the decorations API.
       allowProposedApi: true,
       // Only under a Glass theme: transparency costs xterm its subpixel text.
-      allowTransparency: terminalIsTranslucent(termEl),
-      theme: terminalTheme(termEl),
+      allowTransparency: initialClear,
+      theme: initialTheme,
     })
     fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
@@ -1528,12 +1539,28 @@
     // more to redraw, so for a frame or two the terminal kept the old theme's
     // colours (a black block in a light app, a white one in a dark app).
     // Several attributes set together still arrive as one callback.
-    themeObserver = new MutationObserver(() => {
+    themeObserver = new MutationObserver((records) => {
+      const relevant = records.some((r) => {
+        if (r.target === document.documentElement) return true
+        const el = r.target instanceof Element ? r.target : r.target.parentElement
+        if (el && (el.id === 'stroke-custom-theme' || el.id === 'stroke-imported-theme')) return true
+        for (const n of r.addedNodes) {
+          if (n instanceof Element && (n.id === 'stroke-custom-theme' || n.id === 'stroke-imported-theme')) return true
+        }
+        for (const n of r.removedNodes) {
+          if (n instanceof Element && (n.id === 'stroke-custom-theme' || n.id === 'stroke-imported-theme')) return true
+        }
+        return false
+      })
+      if (!relevant) return
       applyAppearance()
       // xterm repaints on its own next frame; ask for every row in that same frame.
       if (term) term.refresh(0, term.rows - 1)
     })
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style', 'data-layout'] })
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-glass', 'class', 'style', 'data-layout'] })
+    if (document.head) {
+      themeObserver.observe(document.head, { childList: true, subtree: true, characterData: true })
+    }
     // The editor font is a web font: measure the cells again once it is in.
     // Only if it was not in when xterm measured at open; then that measure was
     // of the fallback. (Each re-measure toggles the font option twice, and each

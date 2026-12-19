@@ -7,7 +7,7 @@ import { sealShare, maskValue } from '$lib/share-crypto.js'
 import { shareCreate } from '$lib/api.js'
 import { loadSettings, updateSettings } from '$lib/stores/settings.js'
 
-/** Expiries offered, in seconds (null = never, Pro). Mirrors the server. */
+/** Expiries offered, in seconds (null = never). Mirrors the server. */
 export const SHARE_EXPIRIES = /** @type {const} */ ([
   { label: '1 hour', seconds: 3600 },
   { label: '1 day', seconds: 86400 },

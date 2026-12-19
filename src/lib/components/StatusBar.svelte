@@ -492,7 +492,7 @@
 {/snippet}
 
 <div
-  class={cn('@container/sb flex h-8 shrink-0 items-center gap-0.5 border-t border-border/50 bg-panel text-ui-xs text-muted-foreground select-none', 'px-2')}
+  class={cn('@container/sb flex h-8 shrink-0 items-center gap-0.5 border-t border-border/50 bg-panel text-ui-xs text-muted-foreground select-none', 'px-2 in-data-[os=macos]:px-4')}
   data-studio-region="statusbar"
 >
   <!-- ── Left group ──────────────────────────────────────────────────── -->

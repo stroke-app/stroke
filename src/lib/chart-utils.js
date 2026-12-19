@@ -132,16 +132,27 @@ const DEFAULT_PALETTE = [
  * foreground and would paint bars white); callers then fall back to a literal.
  * @param {string} varName e.g. '--primary', '--success' */
 export function resolveCssColor(varName) {
-  if (typeof document === 'undefined') return ''
+  if (typeof document === 'undefined' || !document.body) return ''
   try {
-    const probe = document.createElement('span')
-    probe.style.cssText = `position:absolute;visibility:hidden;color:var(${varName})`
-    document.body.appendChild(probe)
-    const c = getComputedStyle(probe).color
-    probe.style.color = 'var(--stroke-nonexistent-token)'
-    const fg = getComputedStyle(probe).color
-    probe.remove()
-    return (!c || c === fg) ? '' : toParseableColor(c)
+    // Use two fresh probes inside wrappers with distinct sentinel colours rather
+    // than mutating a single probe's `style.color` between synchronous
+    // `getComputedStyle` calls (macOS WKWebView returns a stale computed colour
+    // on reassigned probes, and comparing against body's colour broke `--foreground`).
+    const readOn = (/** @type {string} */ sentinel) => {
+      const wrap = document.createElement('span')
+      wrap.setAttribute('aria-hidden', 'true')
+      wrap.style.cssText = `position:absolute;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;color:${sentinel}`
+      const probe = document.createElement('span')
+      probe.style.color = `var(${varName})`
+      wrap.appendChild(probe)
+      document.body.appendChild(wrap)
+      const c = getComputedStyle(probe).color
+      wrap.remove()
+      return c
+    }
+    const a = readOn('rgb(1, 2, 3)')
+    const b = readOn('rgb(4, 5, 6)')
+    return (!a || a !== b) ? '' : toParseableColor(a)
   } catch { return '' }
 }
 

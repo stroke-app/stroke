@@ -1196,22 +1196,33 @@ html[data-os="macos"]:is([data-theme="glass-light"], [data-glass="light"]) :is(.
   backdrop-filter: blur(32px) saturate(1.5);
 }
 
-/* Anything that hides what is behind it by being filled - sticky table and
-   list headers with rows scrolling under them, loading masks and overlays that
-   cover a region, fixed floating panels - relied on an opaque fill. Glass makes
+/* Anything that hides what is behind it by being filled - loading masks and
+   overlays that cover a region, fixed floating panels (sticky headers are
+   below) - relied on an opaque fill. Glass makes
    those fills nearly clear, so the content they cover showed through. They get
    the frosted surface instead: near-solid tint plus a blur of what is under.
    Matched by shape (positioning class + a surface fill), so a header or panel
    added later is covered without being listed here. */
-html[data-os="macos"]:is([data-theme="glass-dark"], [data-glass="dark"]) :is([class~="sticky"], [class~="fixed"], [class~="absolute"][class~="inset-0"]:not([class~="pointer-events-none"])):is([class~="bg-background"], [class^="bg-background/"], [class*=" bg-background/"], [class~="bg-panel"], [class^="bg-panel/"], [class*=" bg-panel/"], [class~="bg-card"], [class^="bg-card/"], [class*=" bg-card/"], [class~="bg-sidebar"], [class^="bg-sidebar/"], [class*=" bg-sidebar/"], [class~="bg-muted"], [class^="bg-muted/"], [class*=" bg-muted/"]) {
+html[data-os="macos"]:is([data-theme="glass-dark"], [data-glass="dark"]) :is([class~="fixed"], [class~="absolute"][class~="inset-0"]:not([class~="pointer-events-none"])):is([class~="bg-background"], [class^="bg-background/"], [class*=" bg-background/"], [class~="bg-panel"], [class^="bg-panel/"], [class*=" bg-panel/"], [class~="bg-card"], [class^="bg-card/"], [class*=" bg-card/"], [class~="bg-sidebar"], [class^="bg-sidebar/"], [class*=" bg-sidebar/"], [class~="bg-muted"], [class^="bg-muted/"], [class*=" bg-muted/"]) {
   background-color: oklch(0.135 0.003 264 / 0.84) !important;
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   backdrop-filter: blur(24px) saturate(1.4);
 }
-html[data-os="macos"]:is([data-theme="glass-light"], [data-glass="light"]) :is([class~="sticky"], [class~="fixed"], [class~="absolute"][class~="inset-0"]:not([class~="pointer-events-none"])):is([class~="bg-background"], [class^="bg-background/"], [class*=" bg-background/"], [class~="bg-panel"], [class^="bg-panel/"], [class*=" bg-panel/"], [class~="bg-card"], [class^="bg-card/"], [class*=" bg-card/"], [class~="bg-sidebar"], [class^="bg-sidebar/"], [class*=" bg-sidebar/"], [class~="bg-muted"], [class^="bg-muted/"], [class*=" bg-muted/"]) {
+html[data-os="macos"]:is([data-theme="glass-light"], [data-glass="light"]) :is([class~="fixed"], [class~="absolute"][class~="inset-0"]:not([class~="pointer-events-none"])):is([class~="bg-background"], [class^="bg-background/"], [class*=" bg-background/"], [class~="bg-panel"], [class^="bg-panel/"], [class*=" bg-panel/"], [class~="bg-card"], [class^="bg-card/"], [class*=" bg-card/"], [class~="bg-sidebar"], [class^="bg-sidebar/"], [class*=" bg-sidebar/"], [class~="bg-muted"], [class^="bg-muted/"], [class*=" bg-muted/"]) {
   background-color: oklch(0.985 0.002 264 / 0.82) !important;
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   backdrop-filter: blur(24px) saturate(1.4);
+}
+
+/* Sticky headers get the tint but no blur. Rows scroll under them, so a
+   backdrop blur there is recomputed on every scroll frame (a 24px blur over a
+   full-width header, per frame, on the GPU and on WebKit's compositor). Near
+   solid, nothing behind them shows anyway. */
+html[data-os="macos"]:is([data-theme="glass-dark"], [data-glass="dark"]) [class~="sticky"]:is([class~="bg-background"], [class^="bg-background/"], [class*=" bg-background/"], [class~="bg-panel"], [class^="bg-panel/"], [class*=" bg-panel/"], [class~="bg-card"], [class^="bg-card/"], [class*=" bg-card/"], [class~="bg-sidebar"], [class^="bg-sidebar/"], [class*=" bg-sidebar/"], [class~="bg-muted"], [class^="bg-muted/"], [class*=" bg-muted/"]) {
+  background-color: oklch(0.135 0.003 264 / 0.97) !important;
+}
+html[data-os="macos"]:is([data-theme="glass-light"], [data-glass="light"]) [class~="sticky"]:is([class~="bg-background"], [class^="bg-background/"], [class*=" bg-background/"], [class~="bg-panel"], [class^="bg-panel/"], [class*=" bg-panel/"], [class~="bg-card"], [class^="bg-card/"], [class*=" bg-card/"], [class~="bg-sidebar"], [class^="bg-sidebar/"], [class*=" bg-sidebar/"], [class~="bg-muted"], [class^="bg-muted/"], [class*=" bg-muted/"]) {
+  background-color: oklch(0.985 0.002 264 / 0.97) !important;
 }
 
 /* Ink in a surface colour - the label on an inverted button (bg-foreground

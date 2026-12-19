@@ -76,6 +76,17 @@ export const DIALECT_KEYWORDS = /** @type {Record<string, string[]>} */ ({
 })
 
 /**
+ * Engines whose console doesn't take SQL. The SQL lint, formatter, language
+ * and completion all read this one list.
+ */
+export const NOT_SQL = new Set(['redis', 'valkey', 'mongodb', 'couchdb', 'elasticsearch', 'opensearch', 'firestore', 'convex', 'neo4j', 'influxdb'])
+
+/** @param {string | null | undefined} dialect */
+export function isSqlDialect(dialect) {
+  return !NOT_SQL.has(dialect ?? '')
+}
+
+/**
  * The completion family of an app Dialect id (engineFamily's values): which
  * types, functions, snippets and quoting rules apply.
  * @param {string} dialect

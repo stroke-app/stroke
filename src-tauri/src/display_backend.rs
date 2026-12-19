@@ -32,6 +32,9 @@ mod imp {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
         let exe = std::env::current_exe().ok()?;
         let name = exe.file_stem()?.to_string_lossy().to_lowercase();
+        // Nix's wrapper runs the real binary as `.stroke-wrapped`.
+        let name = name.trim_start_matches('.');
+        let name = name.strip_suffix("-wrapped").unwrap_or(name);
         Some(base.join(format!("{name}-display")))
     }
 

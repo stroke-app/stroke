@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  windowRows, patchChangedRows, residentRows, shrinkWindowRows,
   WINDOW_ROWS_DEFAULT,
   pickMirrorPage,
   WINDOW_ROWS_MAX,
   WINDOW_ROWS_MIN,
   measureRowBytes,
+  viewportRead,
+  requireFullWindow,
+  fillMissingRows,
   pickWindowRows,
   seekKeyFor,
+  adjacentWindowAnchor,
   shouldWindow,
   stableWindowOrder,
   windowKeepCount,
@@ -204,10 +209,23 @@ describe('seekKeyFor', () => {
     expect(seekKeyFor(view({ columns: [{ name: 'id', dataType: '' }] }))).toBeNull()
   })
 
-  it('refuses engines that ignore the cursor', () => {
-    for (const dialect of ['mysql', 'sqlite', 'd1']) {
+  it('enables keyset seek on postgres, sqlite, mysql, mariadb and refuses unsupported engines', () => {
+    for (const dialect of ['postgres', 'sqlite', 'mysql', 'mariadb']) {
+      expect(seekKeyFor(view({ dialect }))?.column).toBe('id')
+    }
+    for (const dialect of ['d1', 'clickhouse', 'duckdb']) {
       expect(seekKeyFor(view({ dialect }))).toBeNull()
     }
+  })
+
+  it('finds bidirectional adjacent window anchors (forward from w-1, backward from w+1)', () => {
+    const seek = seekKeyFor(view())
+    const rows = new Array(500)
+    rows[99] = [100]
+    rows[300] = [301]
+    expect(adjacentWindowAnchor(rows, 1, 100, seek)).toEqual({ value: 100, after: true })
+    expect(adjacentWindowAnchor(rows, 2, 100, seek)).toEqual({ value: 301, after: false })
+    expect(adjacentWindowAnchor(rows, 4, 100, seek)).toBeNull()
   })
 
   it('refuses a view with no stable order at all', () => {
@@ -222,4 +240,85 @@ describe('pickMirrorPage', () => {
     expect(pickMirrorPage(50_000)).toBe(200)
     expect(pickMirrorPage(0)).toBe(2000)
   })
+})
+
+describe('viewport reads', () => {
+  it('counts serialized UTF-8 bytes, including multi-byte and surrogate pairs', () => {
+    expect(measureRowBytes([['界😀']])).toBe(11)
+  })
+
+  it('puts visible rows before padding in either direction', () => {
+    for (const before of [10, 20, 90]) {
+      expect(viewportRead(50, 80, 0, 100, before, 60, 17_000)).toEqual({ start: 50, count: 9 })
+    }
+    expect(viewportRead(50, 80, 0, 100, 20, 59, 200_000)).toEqual({ start: 50, count: 1 })
+  })
+
+  it('clips padding at both ends and limits unmeasured reads', () => {
+    expect(viewportRead(104, 121, 100, 125, 20, 59, 100)).toEqual({ start: 100, count: 25 })
+    expect(viewportRead(500, 1000, 0, 1200, 20, 59, 0)).toEqual({ start: 500, count: 400 })
+  })
+
+  it('keeps newer rows and skips redraws for duplicate prefixes', () => {
+    const rows = [undefined, [2]]
+    expect(fillMissingRows(rows, 0, [[1], [9]])).toBe(1)
+    expect(fillMissingRows(rows, 0, [[1], [9]])).toBe(0)
+    expect(rows).toEqual([[1], [2]])
+  })
+
+  it('rejects empty and short windows but accepts a correctly sized tail', () => {
+    expect(() => requireFullWindow([], 100)).toThrow()
+    expect(() => requireFullWindow([[1]], 100)).toThrow()
+    expect(() => requireFullWindow([[1]], 1)).not.toThrow()
+  })
+
+  it('budgets wide rows by bytes while retaining prefetched windows', () => {
+    expect(windowKeepCount(100, 17_000, 4)).toBe(19)
+    expect(windowKeepCount(100, 200_000, 4)).toBe(4)
+    expect(windowKeepCount(10_000, 100, 4)).toBe(8)
+  })
+})
+
+it('keeps holes and patches only loaded edits in a multi-million-row view', () => {
+  const rows = windowRows(5_000_000)
+  expect(Array.isArray(rows)).toBe(true)
+  expect(rows.length).toBe(5_000_000)
+  expect(Object.keys(rows)).toEqual([])
+  const first = [0, 'original']
+  rows[0] = first
+  rows[4999999] = [42, 'old']
+  patchChangedRows(rows, [{ name: 'constructor' }, { name: 'value' }],
+    new Map([[4999999, { value: null }], [200, { value: 'evicted' }]]))
+  expect(rows[0]).toBe(first)
+  expect(rows[4999999]).toEqual([42, null])
+  expect(Object.keys(rows)).toEqual(['0', '4999999'])
+})
+
+it('projects loaded records in display order without enumerating the selection', () => {
+  const rows = windowRows(5_000_000)
+  rows[4500000] = [3]
+  rows[1] = [null]
+  rows[0] = [1]
+  rows[8] = undefined
+  expect(residentRows(rows)).toEqual([[1], [null], [3]])
+  expect(residentRows(rows, { has: i => i > 0 })).toEqual([[null], [3]])
+})
+
+it('shrinks sparse windows cleanly after concurrent deletes without losing earlier resident rows', () => {
+  const rows = windowRows(1_000)
+  rows[0] = [1]
+  rows[4] = [5]
+  rows[105] = [106]
+  rows[999] = [1000]
+  const loaded = new Set([0, 1, 9])
+  const shrunk = shrinkWindowRows(rows, loaded, 5, 100)
+  expect(shrunk.length).toBe(5)
+  expect(shrunk[0]).toEqual([1])
+  expect(shrunk[4]).toEqual([5])
+  expect(Object.keys(shrunk)).toEqual(['0', '4'])
+  expect([...loaded]).toEqual([0])
+
+  const empty = shrinkWindowRows(shrunk, loaded, 0, 100)
+  expect(empty.length).toBe(0)
+  expect([...loaded]).toEqual([])
 })

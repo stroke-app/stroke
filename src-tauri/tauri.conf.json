@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Stroke",
-  "version": "3.9.2",
+  "version": "3.10.6",
   "identifier": "com.broisnischal.stroke",
   "build": {
     "frontendDist": "../dist",
@@ -37,6 +37,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "DeveloperTool",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

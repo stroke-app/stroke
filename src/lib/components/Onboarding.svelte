@@ -1,8 +1,7 @@
 <script>
   // First-run tour, T3-style: one quiet column, two steps, nothing to read
-  // twice. Licensing is not a step any more - sign-in happens before the app
-  // opens (SignInScreen), so the tour only says what Stroke is and gets you to
-  // a database.
+  // twice. Stroke needs no account, so the tour only says what Stroke is and
+  // gets you to a database (signing in is offered, never required).
   import { fade } from 'svelte/transition'
   import { cubicOut } from 'svelte/easing'
   import Logo from './Logo.svelte'
@@ -41,7 +40,7 @@
   ]
 
   const SYNC_POINTS = [
-    { icon: 'key-round', title: 'Your plan, on every machine' },
+    { icon: 'cloud', title: 'Scheduled cloud backups' },
     { icon: 'lock', title: 'End-to-end encrypted sync' },
     { icon: 'bookmark', title: 'Connections and saved queries everywhere' },
   ]
@@ -180,8 +179,8 @@
               </h1>
               <p class="mt-1.5 text-ui-sm leading-relaxed text-muted-foreground text-pretty">
                 {signedIn
-                  ? 'Your plan and sync are ready on this device.'
-                  : 'Keep your plan, and sync connections and saved queries across devices.'}
+                  ? 'Sync, cloud backups and shares are ready on this device.'
+                  : 'Optional and free. Adds sync, scheduled cloud backups and shared links.'}
               </p>
 
               {#if signedIn}

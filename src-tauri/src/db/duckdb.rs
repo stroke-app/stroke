@@ -41,14 +41,16 @@ fn valueref_to_json(v: ValueRef<'_>) -> Value {
         ValueRef::TinyInt(n) => Value::from(n),
         ValueRef::SmallInt(n) => Value::from(n),
         ValueRef::Int(n) => Value::from(n),
-        ValueRef::BigInt(n) => Value::from(n),
+        ValueRef::BigInt(n) => super::pg_wire::int_json(n),
         ValueRef::HugeInt(n) => Value::String(n.to_string()),
         ValueRef::UTinyInt(n) => Value::from(n),
         ValueRef::USmallInt(n) => Value::from(n),
         ValueRef::UInt(n) => Value::from(n),
-        ValueRef::UBigInt(n) => Value::from(n),
-        ValueRef::Float(f) => serde_json::Number::from_f64(f as f64).map(Value::Number).unwrap_or(Value::Null),
-        ValueRef::Double(f) => serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null),
+        ValueRef::UBigInt(n) => super::pg_wire::uint_json(n),
+        // Big integers as strings (#486), FLOAT through its shortest decimal
+        // (#488), NaN/Infinity as their names rather than null (#466).
+        ValueRef::Float(f) => super::pg_wire::f32_json(f),
+        ValueRef::Double(f) => super::pg_wire::f64_json(f),
         ValueRef::Decimal(d) => Value::String(d.to_string()),
         ValueRef::Text(bytes) => {
             // Cap oversized text/JSON - a multi-MB cell shipped whole freezes
@@ -1031,6 +1033,18 @@ fn json_to_i64(v: &Value) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Values a JSON number can't carry exactly ship as text (#486, #488, #466).
+    #[tokio::test]
+    async fn numbers_keep_their_value() {
+        let h: DuckdbHandle = std::sync::Arc::new(std::sync::Mutex::new(duckdb::Connection::open_in_memory().unwrap()));
+        let r = execute_sql(&h, "SELECT 1234567890123456789::BIGINT AS a, 18446744073709551615::UBIGINT AS b, 42::BIGINT AS c, \
+                                 0.1::FLOAT AS d, 'NaN'::DOUBLE AS e, '-inf'::FLOAT AS f").await.unwrap();
+        assert_eq!(r.rows[0], vec![
+            serde_json::json!("1234567890123456789"), serde_json::json!("18446744073709551615"), serde_json::json!(42),
+            serde_json::json!(0.1), serde_json::json!("NaN"), serde_json::json!("-Infinity"),
+        ]);
+    }
 
     /// A transaction lives on its own connection: the shared one (grid,
     /// sidebar) never sees uncommitted rows, and ROLLBACK throws them away.

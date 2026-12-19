@@ -18,7 +18,6 @@
   import { openTransfer } from '$lib/stores/transfer-ui.js'
   import { listTimezones, resolveZone } from '$lib/timezone.js'
   import { bindingFor } from '$lib/stores/keybindings.js'
-  import { startTelemetry, stopTelemetry } from "$lib/telemetry.js";
   import Minus from "@lucide/svelte/icons/minus";
   import Plus from "@lucide/svelte/icons/plus";
   import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
@@ -34,7 +33,6 @@
   import { sidebarSideStore, setSidebarSide } from "$lib/stores/layout.js";
   import { pluginState, isPluginEnabled, setPluginEnabled } from "$lib/stores/plugins.js";
   import { t, tx, locale, LOCALES, setLocale } from "$lib/i18n.js";
-  import { licenseStatus } from "$lib/stores/license.js";
   import AccountCard from "./AccountCard.svelte";
   import SyncSection from "./SyncSection.svelte";
   import { isSignedIn, signInWithToast } from "$lib/stores/account.js";
@@ -101,6 +99,7 @@
   let {
     open = $bindable(false),
     onopenmcp = () => {},
+    onopenphone = () => {},
     onopenmodelconfiguration = () => {},
     onopenabout = () => {},
     onopenextensions = () => {},
@@ -644,13 +643,6 @@
   function toggleAutoUpdate() {
     settings = updateSettings({ autoUpdate: !settings.autoUpdate });
   }
-  function toggleTelemetry() {
-    settings = updateSettings({ telemetry: !settings.telemetry });
-    // Takes effect immediately rather than at next launch: a privacy switch
-    // that needs a restart to mean anything is not a privacy switch.
-    if (!settings.telemetry) stopTelemetry();
-    else startTelemetry();
-  }
   const thinkingStyleOption = $derived(
     THINKING_STYLES.find((s) => s.id === settings.agentThinkingStyle) ?? THINKING_STYLES[0],
   );
@@ -695,13 +687,6 @@
   }
 
   const zoomLabel = $derived(`${Math.round(settings.zoom * 100)}%`);
-
-  const planBadge = $derived.by(() => {
-    const s = $licenseStatus;
-    if (s?.status === "Valid") return { label: "Pro", class: "chip-gloss" };
-    if (s?.status === "Trial") return { label: `Trial · ${s.days_remaining}d`, class: "chip-gloss chip-warning" };
-    return { label: "Free", class: "chip-gloss chip-muted" };
-  });
 
   // ── Updates: version and track ─────────────────────────────────────
   // Stable and Nightly are separate apps (own name and data), so the track is
@@ -1470,17 +1455,6 @@
     )}
   {/if}
 
-  <!-- Privacy lives in General, not Agent: this switch covers the whole app, and
-       under Agent it read as if it were about the AI features alone. -->
-  {@render secLabel('Privacy')}
-  {#if show('Anonymous usage data', 'Help decide what to build next')}
-    {@render switchRow(
-      'Anonymous usage data',
-      'Which features you use, the app version and your OS. Never queries, names or data.',
-      settings.telemetry,
-      toggleTelemetry,
-    )}
-  {/if}
 {/snippet}
 
 {#snippet appearanceContent()}
@@ -2030,7 +2004,7 @@
   {#if show('Native scrolling', 'Let the OS scroll the grid and the sidebar instead of the app\'s eased scrolling')}
     {@render switchRow(
       'Native scrolling',
-      "Hand the data grid and the sidebar back to the OS scroller. Off (the default) the app eases each wheel tick to its destination, which reads as smoother on mice that scroll in big jumps; on, scrolling behaves exactly like the rest of your desktop (including its own momentum) and nothing of ours sits in front of the wheel.",
+      "On (the default), the grid and the sidebar scroll exactly like the rest of your desktop, with its own momentum, and nothing of ours sits in front of the wheel. Turn it off to have Stroke ease each wheel tick instead, which can help on mice that scroll in big jumps. Leave it on if you use a smooth-scrolling tool such as Smooly or Mos.",
       settings.nativeScroll,
       toggleNativeScroll,
     )}
@@ -2064,21 +2038,21 @@
   {#if show($t('settings.mcpConfig'), $t('settings.mcpConfig.desc'))}
     {@render actionRow($t('settings.mcpConfig'), $t('settings.mcpConfig.desc'), $t('settings.btn.open'), () => { open = false; onopenmcp(); })}
   {/if}
+  {#if show($t('settings.phoneAccess'), $t('settings.phoneAccess.desc'))}
+    {@render actionRow($t('settings.phoneAccess'), $t('settings.phoneAccess.desc'), $t('settings.btn.open'), () => { open = false; onopenphone(); })}
+  {/if}
   {#if show($t('settings.aiModels'), $t('settings.aiModels.desc'))}
     {@render actionRow($t('settings.aiModels'), $t('settings.aiModels.desc'), $t('settings.btn.configure'), openModelConfiguration)}
   {/if}
 {/snippet}
 
-<!-- Account & Sync: who you are, your plan and devices, and end-to-end
+<!-- Account & Sync: who you are, your devices, and end-to-end
      encrypted sync, in one place instead of under Integrations and the
      License page. -->
 {#snippet accountContent()}
   {@render secLabel($t('settings.sec.account'))}
-  {#if show('Account', 'Sign in with GitHub or Google, plan, devices, sign out')}
+  {#if show('Account', 'Sign in with GitHub or Google, devices, sign out')}
     <AccountCard variant="row" />
-  {/if}
-  {#if show($t('settings.license'), $t('settings.license.desc'))}
-    {@render actionRow($t('settings.license'), $t('settings.license.desc'), $t('settings.btn.manage'), () => { open = false; onopenlicense(); }, planBadge)}
   {/if}
   {#if show('Sync', 'End-to-end encrypted sync of connections, workspaces and settings across your devices')}
     {#if $isSignedIn}

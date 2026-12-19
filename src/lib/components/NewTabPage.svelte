@@ -11,14 +11,12 @@
   import Blocks from '@lucide/svelte/icons/blocks'
   import Search from '@lucide/svelte/icons/search'
   import KeyRound from '@lucide/svelte/icons/key-round'
-  import Lock from '@lucide/svelte/icons/lock'
   import Kbd from './Kbd.svelte'
   import DbIcon from './DbIcon.svelte'
   import { cn } from '$lib/utils.js'
   import { IS_MAC } from '$lib/shortcuts.js'
   import { engineId } from '$lib/connection-provider.js'
   import { engineLabel } from '$lib/db-capabilities.js'
-  import { hasPro } from '$lib/stores/license.js'
 
   let {
     /** @type {any} */
@@ -100,8 +98,7 @@
      version with a description and printed chord was most of the page,
      and in the monospace font its descriptions truncated anyway. The
      description and the shortcut are in the tooltip. -->
-{#snippet row(/** @type {any} */ Icon, /** @type {string} */ label, /** @type {string} */ desc, /** @type {() => void} */ onclick, /** @type {{ pro?: boolean, keys?: string[] }} */ opts = {})}
-  {@const locked = !!opts.pro && !$hasPro}
+{#snippet row(/** @type {any} */ Icon, /** @type {string} */ label, /** @type {string} */ desc, /** @type {() => void} */ onclick, /** @type {{ keys?: string[] }} */ opts = {})}
   {@const chordText = opts.keys ? ` (${opts.keys.join(isMac ? '' : '+')})` : ''}
   <!-- A simple action: grey icon and label; what it does and its chord
        are in the tooltip, the chord also shows on hover. The icons were six
@@ -110,18 +107,16 @@
   <button
     type="button"
     {onclick}
-    title={locked ? `${desc}. Needs Pro.` : `${desc}${chordText}`}
+    title={`${desc}${chordText}`}
     class={cn(
       // flex-wrap in a one-line-high, clipped box: a chord that does not
       // fit beside the label wraps out of sight instead of squeezing
       // the label ("Extensions" became "Ext..." on hover).
       "group flex h-9 min-w-0 flex-wrap content-start items-center gap-x-2.5 overflow-hidden rounded-md px-2.5 text-left text-muted-foreground outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-      locked && "cursor-not-allowed",
     )}
   >
     <Icon class="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground group-focus-visible:text-foreground" />
     <span class="flex h-9 min-w-0 items-center truncate text-ui-sm">{label}</span>
-    {#if locked}<Lock class="size-3 shrink-0 text-warning" aria-label="Pro feature" />{/if}
     <!-- In the layout only while it shows: hidden but laid out, the chord
          kept its width and cut "Search" to "Se..." at every pane size. -->
     {#if opts.keys}<span class="ml-auto hidden h-9 shrink-0 items-center group-hover:inline-flex group-focus-visible:inline-flex">{@render chord(opts.keys)}</span>{/if}
@@ -194,11 +189,11 @@
     {#if connection && !isDynamo && !isDoc}
       {@render row(SquareTerminal, $tx('tile.Terminal', "Terminal"), terminalClient ? $tx('tile.Terminal.client', "{client}, docked below", { client: terminalClient }) : $tx('tile.Terminal.builtin', "Built-in SQL prompt, docked below"), onterminal, { keys: [IS_MAC ? "⌘" : "Ctrl", "J"] })}
     {/if}
-    {@render row(Sparkles, $tx('tile.AI', "AI"), $tx('tile.AI.desc', "Ask about this database"), onai, { pro: true, keys: [mod, "I"] })}
+    {@render row(Sparkles, $tx('tile.AI', "AI"), $tx('tile.AI.desc', "Ask about this database"), onai, { keys: [mod, "I"] })}
     {#if connection && !isKV}
       {@render row(Search, $tx('tile.Search', "Search"), $tx('tile.Search.desc', "Find in database: search every table at once"), onsearch, { keys: [mod, shiftKey, "G"] })}
     {/if}
-    {@render row(Blocks, $tx('tile.Extensions', "Extensions"), $tx('tile.Extensions.desc', "Add and manage extensions"), onextensions, { pro: true, keys: [mod, shiftKey, "X"] })}
+    {@render row(Blocks, $tx('tile.Extensions', "Extensions"), $tx('tile.Extensions.desc', "Add and manage extensions"), onextensions, { keys: [mod, shiftKey, "X"] })}
     {@render row(Database, $tx('tile.Connect', "Connect"), $tx('tile.Connect.desc', "Switch or add a connection"), onconnect, { keys: [mod, shiftKey, "C"] })}
   </div>
 

@@ -395,7 +395,7 @@ enum LinuxInstall {
     Deb,
     Rpm,
     /// Anything else (a .deb unpacked on a system without dpkg, an AppImage
-    /// that was extracted): offered as a download.
+    /// that was extracted, the Nix package): offered as a download.
     Other,
 }
 
@@ -405,6 +405,12 @@ fn linux_install() -> LinuxInstall {
     let bundle = tauri::utils::platform::bundle_type();
     if matches!(bundle, Some(BundleType::AppImage)) && std::env::var_os("APPIMAGE").is_some() {
         return LinuxInstall::AppImage;
+    }
+    // The Nix package is built from the .deb, so it reads as one, and a Nix
+    // install on Debian or Ubuntu finds dpkg too: installing the feed's .deb
+    // would add a second copy beside the store one.
+    if tauri::utils::platform::current_exe().is_ok_and(|exe| exe.starts_with("/nix/store")) {
+        return LinuxInstall::Other;
     }
     if aur_package().is_some() {
         return LinuxInstall::Pacman;

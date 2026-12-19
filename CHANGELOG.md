@@ -4,6 +4,66 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.6] - 2026-12-19
+
+### Changes
+- Start the log plugin first so the 120Hz unlock is logged (#505)
+
+
+## [3.10.5] - 2026-12-19
+
+### Changes
+- Fix the flaky relay 504 test that failed the Nightly (#503)
+
+
+## [3.10.4] - 2026-12-19
+
+### Changes
+- Stroke Pair: a stopped host stays stopped, backpressure, steadier Phone access (#502)
+
+
+## [3.10.3] - 2026-12-19
+
+### Changes
+- Stroke Pair: phone access through the relay, and strokedb pair (#501)
+
+
+## [3.10.2] - 2026-12-18
+
+### Changes
+- Fix nightly build: Mobile app panel imported a removed package (#500)
+
+
+## [3.10.1] - 2026-12-18
+
+### Changes
+- Mobile companion: browse your databases from the Stroke phone app (#499)
+
+
+## [3.10.0] - 2026-12-17
+
+### Changes
+- Open source Stroke: Apache-2.0, free, no telemetry, account optional (#497)
+
+
+## [3.9.4] - 2026-12-04
+
+### New Features
+
+#### Linux
+- **NixOS** - Stroke installs on NixOS and with Nix on any distro: `nix run github:stroke-app/stroke`, or the flake's package or overlay in a system configuration. The AppImage and the .deb and .rpm packages can't start on NixOS because it has no /lib64 loader.
+
+### Bug Fixes
+- The Linux menu entry has a category again (Development), so GNOME, KDE and other menus list Stroke with the developer tools instead of under Other.
+- A copy installed with Nix no longer offers to install a .deb over itself when an update comes out.
+
+
+## [3.9.3] - 2026-11-29
+
+### Changes
+- Keep edge controls clear of the macOS window corners (#453)
+
+
 ## [3.9.2] - 2026-11-28
 
 ### Changes

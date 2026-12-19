@@ -3,8 +3,7 @@
   // Settings, Theme and shortcuts, then the help links. Account details used to
   // sit in the status bar; this is the one place for them now.
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js'
-  import { account, signInState, planLabel, signInWithToast } from '$lib/stores/account.js'
-  import { licenseStatus } from '$lib/stores/license.js'
+  import { account, signInState, signInWithToast } from '$lib/stores/account.js'
   import { syncStatus, syncLabel } from '$lib/sync/runtime.js'
   import AccountAvatar from './AccountAvatar.svelte'
   import PasteCodeDialog from './PasteCodeDialog.svelte'
@@ -26,7 +25,6 @@
 
   const signedIn = $derived(!!$account?.signed_in)
   const user = $derived($account?.user ?? null)
-  const plan = $derived(planLabel($account, $licenseStatus))
   const waiting = $derived($signInState.phase === 'waiting')
   let pasteOpen = $state(false)
 
@@ -47,9 +45,9 @@
     {#if waiting}
       <LoaderCircle class="size-3.5 shrink-0 animate-spin" />
     {:else if signedIn && user}
-      <AccountAvatar {user} class="size-[calc(22px*var(--app-scale))] transition-[scale,filter] duration-150 ease-out group-hover:brightness-110 group-hover:ring-2 group-hover:ring-foreground/15 group-active:scale-90 group-data-[state=open]:ring-2 group-data-[state=open]:ring-ring/50" />
+      <AccountAvatar {user} class="size-[calc(20px*var(--app-scale))] transition-[scale,filter] duration-150 ease-out group-hover:brightness-110 group-hover:ring-2 group-hover:ring-foreground/15 group-active:scale-90 group-data-[state=open]:ring-2 group-data-[state=open]:ring-ring/50" />
     {:else}
-      <Settings class="size-[calc(17px*var(--app-scale))] shrink-0 transition-[scale] duration-150 ease-out group-active:scale-90" />
+      <Settings class="size-[calc(15px*var(--app-scale))] shrink-0 transition-[scale] duration-150 ease-out group-active:scale-90" />
     {/if}
   </DropdownMenu.Trigger>
 
@@ -60,10 +58,7 @@
         <AccountAvatar {user} class="size-7" />
         <div class="min-w-0 flex-1">
           <p class="truncate text-ui-xs font-medium text-foreground">{user.name || user.email}</p>
-          <p class="truncate text-ui-2xs text-muted-foreground">
-            <span class={cn(plan.tone === 'pro' && 'text-success', plan.tone === 'trial' && 'text-warning')}>{plan.label}</span>
-            · {syncLabel($syncStatus)}
-          </p>
+          <p class="truncate text-ui-2xs text-muted-foreground">{syncLabel($syncStatus)}</p>
         </div>
       </div>
     {:else if signedIn}
@@ -74,14 +69,14 @@
         </span>
         <div class="min-w-0 flex-1">
           <p class="truncate text-ui-xs font-medium text-foreground">Signed in</p>
-          <p class="truncate text-ui-2xs text-muted-foreground">{plan.label} · profile unavailable</p>
+          <p class="truncate text-ui-2xs text-muted-foreground">Profile unavailable</p>
         </div>
       </div>
     {:else}
       <DropdownMenu.Item disabled={waiting} onSelect={() => void signInWithToast()}>
         <LogIn class="size-3.5 shrink-0" />
         <span data-slot="menu-label">{waiting ? 'Waiting for the browser…' : 'Sign in'}</span>
-        <span data-slot="menu-trailing" class="ml-auto text-ui-2xs text-muted-foreground">{plan.label}</span>
+        <span data-slot="menu-trailing" class="ml-auto text-ui-2xs text-muted-foreground">Optional</span>
       </DropdownMenu.Item>
       {#if waiting}
         <DropdownMenu.Item onSelect={() => (pasteOpen = true)}>
@@ -92,7 +87,7 @@
     {/if}
     <DropdownMenu.Item onSelect={run('account')}>
       <CircleUserRound class="size-3.5 shrink-0" />
-      <span data-slot="menu-label">Account and plan</span>
+      <span data-slot="menu-label">Account and sync</span>
     </DropdownMenu.Item>
 
     <DropdownMenu.Separator />

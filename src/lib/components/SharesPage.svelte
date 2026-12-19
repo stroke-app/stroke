@@ -239,13 +239,11 @@
             <span class="flex-1"></span>
             {#if cap !== null}
               <span class="inline-flex items-center gap-2">
-                <span class="tabular-nums">{activeCount} of {cap} links on Free</span>
+                <span class="tabular-nums">{activeCount} of {cap} links</span>
                 <span class="h-1 w-16 overflow-hidden rounded-full bg-muted">
                   <span class={cn('block h-full rounded-full', activeCount >= cap ? 'bg-warning' : 'bg-primary')} style="width: {Math.min(100, (activeCount / cap) * 100)}%"></span>
                 </span>
               </span>
-            {:else}
-              <span class="chip-gloss h-5 px-1.5 text-ui-3xs font-semibold">Pro</span>
             {/if}
           </div>
         {/if}

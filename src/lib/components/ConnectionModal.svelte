@@ -91,7 +91,6 @@
   import { workspaces, activeWorkspaceId, inWorkspace, DEFAULT_WORKSPACE_ID, colorOf } from "$lib/stores/workspaces.js";
   import { get as getStore } from "svelte/store";
   import { uriHost } from "$lib/doc-adapters.js";
-  import { ScrollArea } from "$lib/components/ui/scroll-area/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Dialog as DialogPrimitive } from "bits-ui";
   import { beginDialogOpen, endDialogOpen } from "$lib/dialog-open.js";
@@ -133,7 +132,6 @@
     /** Name for that connection, e.g. the project folder it came from. */
     initialName = $bindable(""),
     onconnected = (conn, id) => {},
-    maxConnections = Infinity,
     /** Name of the live session, '' when nothing is connected. Drives Disconnect. */
     activeConnectionName = "",
     ondisconnect = () => {},
@@ -3063,12 +3061,6 @@
    */
   function handleSave() {
     if (isProviderTab) return; // nothing in the form to save; pick a database
-    if (!editingId && saved.length >= maxConnections) {
-      failWith(
-        `Free plan allows ${maxConnections} saved connections. Upgrade to Stroke Pro for unlimited.`,
-      );
-      return;
-    }
     error = "";
     const payload = formPayload();
     if (blockedAsDuplicate(payload, handleSave)) return;
@@ -3111,12 +3103,6 @@
       return;
     }
     const save = opts.save !== false;
-    if (save && !editingId && saved.length >= maxConnections) {
-      failWith(
-        `Free plan allows ${maxConnections} saved connections. Upgrade to Stroke Pro for unlimited.`,
-      );
-      return;
-    }
     // Built before the spinner goes up: the duplicate check needs the resolved
     // target, and in connection-string mode that is what parses the URI into
     // fields. It reads state and allocates an object - nothing that can fail.
@@ -3957,11 +3943,13 @@
 {#snippet readOnlyRow()}
   <label
     for="cn-readonly"
-    class="flex h-12 cursor-pointer select-none items-center gap-3 border-t border-border/50"
+    class="flex cursor-pointer select-none items-center gap-3 rounded-lg border border-border/60 bg-card/35 px-4 py-3 transition-colors hover:border-border/80 hover:bg-card/55"
   >
-    <Icon name="eye" class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    <span class="grid size-8 shrink-0 place-items-center rounded-lg border border-border/50 bg-muted/35" aria-hidden="true">
+      <Icon name="eye" class="size-4 shrink-0 text-muted-foreground" />
+    </span>
     <span class="flex min-w-0 flex-1 flex-col">
-      <span class="text-ui-sm font-medium leading-tight text-foreground">Read-only</span>
+      <span class="text-ui-sm font-medium leading-tight text-foreground">Read-only mode</span>
       <span id="cn-readonly-hint" class="mt-0.5 text-ui-xs leading-tight text-muted-foreground">
         Browse and query without changing any data
       </span>
@@ -4194,7 +4182,7 @@
               {:else if saved.length > 0 && savedInWs.length === 0}
                 <p class="px-4 py-3 text-ui-2xs text-muted-foreground">No connections in this workspace yet. Create one, or move one here from its menu in the sidebar.</p>
               {:else if saved.length > 0}
-                <ScrollArea type="auto" class="h-full scroll-smooth">
+                <div class="h-full overflow-y-auto overscroll-contain">
                   <div class="px-2 pb-2 flex flex-col gap-px">
                     {#each railItems as item, i (item.key)}
                       {#if item.header}
@@ -4350,7 +4338,7 @@
                       {/if}
                     {/each}
                   </div>
-                </ScrollArea>
+                </div>
               {:else}
                 <!-- At the top, where the first saved one will appear, not
                      floating halfway down an empty rail. -->
@@ -4384,7 +4372,7 @@
                lights' centre line instead of floating at an offset. It is also
                the window's drag area here. -->
           <div
-            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && !railOpen && "ps-[78px]")}
+            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && "pe-4", isMacChrome && !railOpen && "ps-[78px]")}
             data-tauri-drag-region="deep"
           >
             {#if !railOpen}
@@ -4417,16 +4405,19 @@
                look as the launch reconnect. The saved list on the left stays
                visible; the footer's Stop and this Cancel both end the attempt. -->
           {#if dialing}
+            <!-- Fixed to the full window (matching StudioShell's ConnectOverlay
+                 coordinates) with zero double-delay so there is never a blank
+                 flash or position jump when the modal hands off to the studio. -->
             <div
-              class="absolute inset-0 z-20 flex items-center justify-center bg-background"
-              in:fade={{ duration: 120, delay: 150 }}
+              class="fixed inset-0 z-[60] flex items-center justify-center bg-background"
+              in:fade={{ duration: 100 }}
               out:fade={{ duration: 100 }}
             >
               <ConnectOverlay
                 icon={providerOf(dialing.conn) ?? engineId(dialing.conn)}
                 name={dialing.conn.name ?? ""}
                 detail={dialTarget(dialing.conn)}
-                delay={150}
+                delay={0}
                 oncancel={stopOp}
               />
             </div>
@@ -4441,7 +4432,10 @@
           <!-- The same top inset on both steps, so going from the list to the
                form doesn't nudge the page up (it was pt-4, then pt-2). -->
           <div
-            class="mx-auto w-full max-w-6xl shrink-0 px-6 pt-3 md:px-10"
+            class={cn(
+              "mx-auto w-full shrink-0 px-6 pt-3 md:px-10",
+              step === "form" && (isProvider || dbType === "d1") ? "max-w-2xl" : "max-w-6xl",
+            )}
           >
             {#if step === "pick"}
               <!-- pe-6 keeps the rescan button clear of the dialog's own close
@@ -4634,7 +4628,7 @@
              blurbs turned this into a wall of prose to read before the first
              decision, and the mark is what people actually recognise. -->
           {#if step === "pick"}
-            <ScrollArea type="auto" class="min-h-0 flex-1 scroll-smooth">
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <!-- A connection is a form, and a form has a width. Everything
                    here used to span the panel: on a 2000px window the paste bar
                    was 1900px long, the five provider marks sat in an eight-column
@@ -4941,11 +4935,11 @@
 
 
               </div>
-            </ScrollArea>
+            </div>
 
             <!-- ── Step 2 · details for the chosen database ── -->
           {:else}
-            <ScrollArea type="auto" class="min-h-0 flex-1 scroll-smooth">
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <!-- No column cap on this step. It had one, at 42rem and then at
                    64rem, because the fields used to invent their own widths and
                    a wide window strung five of them out with nothing lining up.
@@ -6218,7 +6212,7 @@
                       </div>
                     <!-- /manual column -->
                   {:else if isProvider}
-                    <div class="mt-6 flex flex-col gap-4">
+                    <div class="mx-auto mt-4 flex w-full max-w-2xl flex-col gap-3.5">
                       <!-- Keyed on the provider so switching fully remounts the flow:
                          re-checks sign-in status and clears the previous provider's
                          database list (otherwise a stale pick hits the wrong account). -->
@@ -6252,7 +6246,7 @@
                       {@render readOnlyRow()}
                     </div>
                   {:else if dbType === "d1"}
-                    <div class="mt-6 flex flex-col gap-4">
+                    <div class="mx-auto mt-4 flex w-full max-w-2xl flex-col gap-3.5">
                       {#key dbType}
                         <CloudflareLogin
                           onselect={connectD1Selection}
@@ -6267,18 +6261,18 @@
                         />
                       {/key}
 
-                      <details class="group">
+                      <details class="group rounded-lg border border-border/50 bg-card/25 px-4 py-2.5 transition-colors open:border-border/70 open:bg-card/35">
                         <summary
-                          class="flex cursor-pointer list-none select-none items-center gap-1 text-ui-2xs text-muted-foreground transition-colors hover:text-foreground"
+                          class="flex min-h-7 cursor-pointer list-none select-none items-center gap-2 rounded-md text-ui-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <Icon
                             name="chevron-right"
-                            class="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90"
+                            class="size-3.5 shrink-0 motion-safe:transition-transform duration-150 group-open:rotate-90"
                           />
-                          Enter account &amp; token manually
+                          Enter account and token manually
                         </summary>
-                        <div class="mt-3 flex flex-col gap-2.5">
-                          <div class="grid grid-cols-2 gap-2">
+                        <div class="mt-3.5 flex flex-col gap-3 border-t border-border/40 pt-3.5 pb-1">
+                          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div>
                               <label for="cn-d1-account" class={lbl}
                                 >Account ID</label
@@ -6319,7 +6313,7 @@
                   {/if}
                 </div>
               </div>
-            </ScrollArea>
+            </div>
           {/if}
 
           <!-- ── URL bar, above the footer and under the control that opens it ──

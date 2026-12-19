@@ -1,3 +1,4 @@
+import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { findConnection, engineOf, redact, URL_KEYS } from './find.js'
@@ -12,6 +13,9 @@ Usage
   npx strokedb [connection]        Desktop app if installed, else the web studio
   npx strokedb --web [connection]  Always the web studio
   npx strokedb mcp [connection]    An MCP server for AI agents (see below)
+  npx strokedb pair [connection...]
+                                   Reach these databases from the Stroke
+                                   phone app, from anywhere (see below)
 
   connection   A URL (postgres://, mysql://, ...) or a SQLite file. Left out,
                it's read from ${URL_KEYS.slice(0, 3).join(', ')}, ... in the
@@ -32,6 +36,17 @@ Options
   --json           Print the links as one JSON line, for scripts and agents
   -h, --help       Show this help
   -v, --version    Show the version
+
+Phone (Stroke Pair)
+  Run it on the server next to the database and scan the QR code with the
+  Stroke phone app. The pairing is saved in ~/.config/strokedb/pair.json, so
+  the phone keeps working after a restart. Always read-only. End-to-end
+  encrypted through stroke.click's relay; nothing has to be reachable from
+  the internet. Needs Node 22+.
+
+    --name <name>  What the phone calls this host (default: the hostname)
+    --reset        New pairing: every paired phone is cut off
+    --no-qr        Print the link only
 
 The web studio talks to a bridge on 127.0.0.1 that only answers the tab this
 command opens. It stops when you press Ctrl+C.
@@ -62,6 +77,8 @@ export async function main(argv) {
       write: { type: 'boolean' },
       table: { type: 'string' },
       json: { type: 'boolean' },
+      reset: { type: 'boolean' },
+      'no-qr': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
     },
@@ -73,6 +90,7 @@ export async function main(argv) {
   }
 
   const cwd = process.cwd()
+  if (positionals[0] === 'pair') return pair({ values, args: positionals.slice(1), cwd })
   const mcp = positionals[0] === 'mcp'
   const found = findConnection({ arg: positionals[mcp ? 1 : 0], cwd })
   if (mcp) {
@@ -193,6 +211,78 @@ export async function main(argv) {
   if (sharedDb && sharedDb !== db) await sharedDb.close().catch(() => {})
   await bridge.close()
   await db.close().catch(() => {})
+  console.log('\nStopped.')
+  return 0
+}
+
+/**
+ * `strokedb pair`: serve these databases to paired phones until Ctrl+C.
+ * @param {{ values: Record<string, any>, args: string[], cwd: string }} o
+ */
+async function pair({ values, args, cwd }) {
+  const { loadPairing, pairUrl, startPairHost, dbId } = await import('./pair.js')
+  const found = args.length ? args.map((arg) => findConnection({ arg, cwd })) : [findConnection({ cwd })]
+  if (!found.length || found.some((f) => !f)) {
+    console.error(`No database found here.\n\nPass one or more (npx strokedb pair postgres://user:pass@host/db ./app.db),\nset DATABASE_URL in .env, or run this in a folder with a .db or .sqlite file.`)
+    return 1
+  }
+  quietSqliteWarning()
+  /** @type {import('./pair.js').PairedDb[]} */
+  const dbs = []
+  for (const f of /** @type {NonNullable<ReturnType<typeof findConnection>>[]} */ (found)) {
+    const engine = engineOf(f.uri)
+    if (!engine) {
+      console.error(`${redact(f.uri)}: strokedb pair speaks PostgreSQL, MySQL and SQLite.`)
+      return 1
+    }
+    try {
+      // Read-only at the connection: the engine refuses writes, not just the routes.
+      const db = await openEngine(engine, f.uri, { readOnly: true })
+      const info = await db.info().catch(() => null)
+      const name = (found.length === 1 && args.length === 0 ? path.basename(cwd) : '') || info?.database || path.basename(f.uri)
+      dbs.push({ id: dbId(f.uri), name, engine: db })
+      console.log(`Database: ${redact(f.uri)}  (from ${f.source}), read-only`)
+    } catch (e) {
+      console.error(`Could not connect to ${redact(f.uri)}: ${e instanceof Error ? e.message : e}`)
+      for (const d of dbs) await d.engine.close().catch(() => {})
+      return 1
+    }
+  }
+
+  const hostName = (values.name ?? os.hostname()).trim().slice(0, 80) || 'Server'
+  const { pairing, file, created } = loadPairing({ reset: !!values.reset })
+  const origin = new URL(process.env.STROKE_STUDIO_URL || `${STUDIO_ORIGIN}/studio`).origin
+  const link = pairUrl({ origin, pairing, name: hostName })
+  if (values.reset) console.log('\nNew pairing: phones paired before have to scan again.')
+
+  let relay
+  try {
+    relay = await startPairHost({
+      dbs,
+      hostName,
+      pairing,
+      base: origin,
+      onStatus: (status, detail) => console.log(status === 'online' ? '  Phones: online' : `  Phones: ${detail ?? 'offline'}`),
+    })
+  } catch (e) {
+    console.error(`Could not start: ${e instanceof Error ? e.message : e}`)
+    for (const d of dbs) await d.engine.close().catch(() => {})
+    return 1
+  }
+
+  if (!values['no-qr']) {
+    const { default: QRCode } = await import('qrcode')
+    console.log(`\n${await QRCode.toString(link, { type: 'terminal', small: true, errorCorrectionLevel: 'L' })}`)
+  }
+  console.log(`Scan this with the Stroke phone app (Hosts → Scan a QR code), or open:\n  ${link}\n\n${created ? 'Saved' : 'Pairing from'} ${file}. Keep it private: it is the key to these databases.\nRead-only. End-to-end encrypted: stroke.click sees ciphertext. Press Ctrl+C to stop.`)
+  if (values.json) console.log(JSON.stringify({ pair: link, host: pairing.hostId, databases: dbs.map((d) => ({ id: d.id, name: d.name })) }))
+
+  await new Promise((resolve) => {
+    process.once('SIGINT', resolve)
+    process.once('SIGTERM', resolve)
+  })
+  relay.close()
+  for (const d of dbs) await d.engine.close().catch(() => {})
   console.log('\nStopped.')
   return 0
 }

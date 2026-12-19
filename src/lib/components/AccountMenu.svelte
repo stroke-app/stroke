@@ -1,9 +1,8 @@
 <script>
-  // Status-bar account control: avatar + plan, and a menu with the email, plan,
-  // devices, "Manage account" and "Sign out". Signed out, it offers "Sign in".
+  // Status-bar account control: avatar, and a menu with the email, devices,
+  // sync, "Manage account" and "Sign out". Signed out, it offers "Sign in".
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js'
-  import { account, signInState, planLabel, signOut, signInWithToast, openManageAccount, refreshAccount } from '$lib/stores/account.js'
-  import { licenseStatus } from '$lib/stores/license.js'
+  import { account, signInState, signOut, signInWithToast, openManageAccount, refreshAccount } from '$lib/stores/account.js'
   import { toast } from '$lib/components/ui/sonner/toast.svelte.js'
   import AccountAvatar from './AccountAvatar.svelte'
   import { cn } from '$lib/utils.js'
@@ -22,14 +21,13 @@
   import PasteCodeDialog from './PasteCodeDialog.svelte'
 
   let {
-    /** Opens the account page (plan, devices, sync). */
+    /** Opens the account page (devices, sync). */
     onopenlicense = () => {},
     /** Trigger classes from the host bar, so the control matches its neighbours. */
     triggerClass = '',
   } = $props()
 
   const signedIn = $derived(!!$account?.signed_in)
-  const plan = $derived(planLabel($account, $licenseStatus))
   const user = $derived($account?.user ?? null)
   const devices = $derived($account?.devices?.length ?? 0)
   const waiting = $derived($signInState.phase === 'waiting')
@@ -46,7 +44,7 @@
 <DropdownMenu.Root>
   <DropdownMenu.Trigger
     class={cn(triggerClass, 'text-muted-foreground')}
-    title={signedIn ? `${user?.email ?? 'Account'} · ${plan.label}` : 'Account'}
+    title={signedIn ? (user?.email ?? 'Account') : 'Account'}
     aria-label="Account"
   >
     {#if waiting}
@@ -56,15 +54,7 @@
     {:else}
       <UserRound class="size-3 shrink-0" />
     {/if}
-    <span
-      class={cn(
-        'font-medium @max-[900px]/sb:hidden',
-        plan.tone === 'pro' && 'text-success',
-        plan.tone === 'trial' && 'text-warning',
-      )}
-    >
-      {plan.tone === 'trial' ? plan.label.replace('Trial · ', '').replace(/ days?$/, 'd trial') : plan.label}
-    </span>
+    <span class="font-medium @max-[900px]/sb:hidden">{signedIn ? 'Account' : 'Sign in'}</span>
   </DropdownMenu.Trigger>
 
   <DropdownMenu.Content side="top" align="end" class="min-w-56">
@@ -82,7 +72,7 @@
       </DropdownMenu.Item>
       <DropdownMenu.Item onSelect={onopenlicense}>
         <CircleUserRound class="size-3.5 shrink-0" />
-        <span data-slot="menu-label">Account and plan</span>
+        <span data-slot="menu-label">Account and sync</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator />
       <DropdownMenu.Item onSelect={() => void handleSignOut()}>
@@ -100,10 +90,6 @@
       <DropdownMenu.Separator />
       <div class="flex flex-col gap-1 px-1.5 py-1 text-ui-2xs">
         <div class="flex items-center justify-between gap-3">
-          <span class="text-muted-foreground">Plan</span>
-          <span class="font-medium text-foreground">{plan.label}</span>
-        </div>
-        <div class="flex items-center justify-between gap-3">
           <span class="flex items-center gap-1.5 text-muted-foreground"><Laptop class="size-3 shrink-0" /> Devices</span>
           <span class="font-mono tabular-nums text-foreground">{devices}</span>
         </div>
@@ -114,7 +100,7 @@
           <span class={cn('text-foreground', $syncStatus.phase === 'locked' && 'text-warning', $syncStatus.phase === 'error' && 'text-destructive')}>{syncLabel($syncStatus)}</span>
         </div>
         {#if $account?.offline}
-          <p class="text-muted-foreground">Offline, showing the last saved plan.</p>
+          <p class="text-muted-foreground">Offline, showing the last saved details.</p>
         {/if}
       </div>
       <DropdownMenu.Separator />
@@ -124,7 +110,7 @@
       </DropdownMenu.Item>
       <DropdownMenu.Item onSelect={onopenlicense}>
         <CircleUserRound class="size-3.5 shrink-0" />
-        <span data-slot="menu-label">Account and plan</span>
+        <span data-slot="menu-label">Account and sync</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator />
       <DropdownMenu.Item onSelect={() => void handleSignOut()}>
@@ -133,8 +119,8 @@
       </DropdownMenu.Item>
     {:else}
       <div class="flex flex-col gap-0.5 px-1.5 py-1.5">
-        <p class="text-ui-xs font-medium text-foreground">Stroke {plan.label}</p>
-        <p class="text-ui-2xs leading-relaxed text-muted-foreground">Sign in to use your plan and sync.</p>
+        <p class="text-ui-xs font-medium text-foreground">Stroke account</p>
+        <p class="text-ui-2xs leading-relaxed text-muted-foreground">Optional and free. Adds sync, cloud backups and shared links.</p>
       </div>
       <DropdownMenu.Separator />
       <DropdownMenu.Item disabled={waiting} onSelect={() => void signInWithToast()}>

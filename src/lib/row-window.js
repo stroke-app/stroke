@@ -58,20 +58,21 @@ export const WINDOW_HEAVY_BYTES = 1_500_000
 export const WINDOW_KEEP_ROWS = 80_000
 
 /**
- * Average serialized bytes per row, from up to three sampled rows.
+ * Average serialized bytes per row, from three sampled rows by default.
  * Sampled rather than summed: stringifying a whole page of embedding rows to
  * measure it would cost exactly what the measurement exists to avoid.
- * @param {any[]} sample
+ * @param {any[]} sample @param {number} [samples]
  * @returns {number} bytes per row, or 0 when nothing could be measured
  */
-export function measureRowBytes(sample) {
+export function measureRowBytes(sample, samples = 3) {
   if (!Array.isArray(sample) || sample.length === 0) return 0
+  const encoder = new TextEncoder()
   let bytes = 0
   let n = 0
-  const step = Math.max(1, Math.floor(sample.length / 3))
-  for (let i = 0; i < sample.length && n < 3; i += step) {
+  const step = Math.max(1, Math.floor(sample.length / samples))
+  for (let i = 0; i < sample.length && n < samples; i += step) {
     try {
-      bytes += JSON.stringify(sample[i]).length
+      bytes += encoder.encode(JSON.stringify(sample[i])).byteLength
       n += 1
     } catch {
       // Unstringifiable cell (cyclic / BigInt) - skip this sample row.
@@ -88,6 +89,39 @@ export function pickWindowRows(bytesPerRow) {
   if (!bytesPerRow || bytesPerRow <= 0) return WINDOW_ROWS_DEFAULT
   const rows = Math.round(WINDOW_TARGET_BYTES / bytesPerRow)
   return Math.max(WINDOW_ROWS_MIN, Math.min(WINDOW_ROWS_MAX, rows))
+}
+
+/** Prioritise missing rows over padding. The end is inclusive and the
+ * upper bound is exclusive. Even an oversized row must make progress.
+ * @param {number} first @param {number} last @param {number} lower
+ * @param {number} upper @param {number} before @param {number} after
+ * @param {number} bytesPerRow */
+export function viewportRead(first, last, lower, upper, before, after, bytesPerRow) {
+  const cap = bytesPerRow > 0 ? Math.max(1, Math.min(400, Math.floor(160_000 / bytesPerRow))) : 400
+  const visible = Math.min(last + 1, upper) - first
+  const start = Math.max(lower, first - Math.min(before, Math.max(0, cap - visible)))
+  const count = Math.min(cap, Math.min(upper, last + 1 + after) - start)
+  return { start, count }
+}
+
+/** Fill only empty slots so a late preview cannot replace a newer value.
+ * @param {any[]} rows @param {number} start @param {any[]} fetched */
+export function fillMissingRows(rows, start, fetched) {
+  let filled = 0
+  for (let i = 0; i < fetched.length; i++) {
+    if (rows[start + i] !== undefined) continue
+    rows[start + i] = fetched[i]
+    filled++
+  }
+  return filled
+}
+
+/** A short read can mean a stale count or an incomplete seek. Signal the
+ * existing fallback/retry path before marking any window resident.
+ * @param {any[]} fetched @param {number} limit */
+export function requireFullWindow(fetched, limit) {
+  if (fetched.length !== limit) throw new Error('Incomplete table window')
+  return fetched
 }
 
 /**
@@ -118,12 +152,13 @@ export function windowsFullyCovered(rowsHave, rowsPerWindow) {
   return out
 }
 
-/**
- * Windows kept each side of the viewport - a row budget, so it tracks window size.
- * @param {number} rowsPerWindow
- */
-export function windowKeepCount(rowsPerWindow) {
-  return Math.max(3, Math.round(WINDOW_KEEP_ROWS / Math.max(1, rowsPerWindow)))
+/** Target serialized size on each side. Keep at least the prefetch depth.
+ * @param {number} rowsPerWindow @param {number} [bytesPerRow] @param {number} [prefetch] */
+export function windowKeepCount(rowsPerWindow, bytesPerRow = 0, prefetch = 3) {
+  const size = Math.max(1, rowsPerWindow)
+  const byRows = Math.round(WINDOW_KEEP_ROWS / size)
+  const byBytes = bytesPerRow > 0 ? Math.floor(32 * 1024 * 1024 / (size * bytesPerRow)) : Infinity
+  return Math.max(prefetch, Math.min(byRows, byBytes))
 }
 
 /**
@@ -156,16 +191,44 @@ export function windowKeepCount(rowsPerWindow) {
  * }} view
  * @returns {{ column: string, sqlType: string, desc: boolean, index: number } | null}
  */
+const KEYSET_DIALECTS = new Set(['postgres', 'sqlite', 'mysql', 'mariadb'])
+
 export function seekKeyFor({ order, columns, primaryKey, dialect }) {
-  if (dialect !== 'postgres') return null
+  if (!KEYSET_DIALECTS.has(dialect)) return null
   if (!order || !Array.isArray(order.sorts) || order.sorts.length !== 1) return null
   const key = order.sorts[0]
   if (!Array.isArray(primaryKey) || primaryKey.length !== 1 || primaryKey[0] !== key.column) return null
   const index = (columns ?? []).findIndex((c) => c?.name === key.column)
   if (index < 0) return null
   const sqlType = columns[index]?.dataType ?? columns[index]?.data_type ?? ''
-  if (!sqlType || !/^[A-Za-z0-9_ ]+$/.test(sqlType)) return null
+  // Postgres binds cursor strings with `::$sqlType`, so reject unsafe/parameterized
+  // type strings. SQLite and MySQL bind natively without an explicit cast.
+  if (dialect === 'postgres' && (!sqlType || !/^[A-Za-z0-9_ ]+$/.test(sqlType))) return null
   return { column: key.column, sqlType, desc: key.direction === 'desc', index }
+}
+
+/**
+ * Find an O(log N) keyset anchor for window `w` from EITHER adjacent resident
+ * window: `w - 1` (forward seek, `after: true`) or `w + 1` (backward seek,
+ * `after: false`). Returns null only when neither neighbor is resident.
+ *
+ * @param {any[]} rows
+ * @param {number} w
+ * @param {number} windowRows
+ * @param {{ column: string, sqlType: string, desc: boolean, index: number } | null} seek
+ * @returns {{ value: unknown, after: boolean } | null}
+ */
+export function adjacentWindowAnchor(rows, w, windowRows, seek) {
+  if (!seek || windowRows <= 0) return null
+  if (w > 0) {
+    const prev = rows[w * windowRows - 1]
+    const v = prev ? prev[seek.index] : undefined
+    if (v !== undefined && v !== null) return { value: v, after: true }
+  }
+  const next = rows[(w + 1) * windowRows]
+  const vNext = next ? next[seek.index] : undefined
+  if (vNext !== undefined && vNext !== null) return { value: vNext, after: false }
+  return null
 }
 
 /**
@@ -223,4 +286,73 @@ export const SCREENFUL_FIRST_BYTES = 256_000
 export function pickMirrorPage(bytesPerRow) {
   if (!bytesPerRow || bytesPerRow <= 0) return 2_000
   return Math.max(200, Math.min(5_000, Math.round(MIRROR_PAGE_BYTES / bytesPerRow)))
+}
+
+/**
+ * Keep native array indexing, holes and length for the grid. Growing via a
+ * distant index lets engines use sparse storage instead of reserving every
+ * slot up front. Remove the sentinel so iteration skips the unloaded tail.
+ * @param {number} count
+ * @returns {any[][]}
+ */
+export function windowRows(count) {
+  if (count < 100_000 || !Number.isInteger(count) || count > 0xffffffff) return new Array(count)
+  const rows = []
+  rows[count - 1] = undefined
+  delete rows[count - 1]
+  return rows
+}
+
+/**
+ * Apply only the records that were written. A window can be evicted while
+ * saving. Leave holes alone so the next read supplies the committed row.
+ * @param {any[][]} rows
+ * @param {{name:string}[]} columns
+ * @param {Map<number, Record<string, unknown>>} changes
+ */
+export function patchChangedRows(rows, columns, changes) {
+  for (const [i, values] of changes) {
+    const row = rows[i]
+    if (!row) continue
+    rows[i] = columns.map((c, j) => Object.hasOwn(values, c.name) ? values[c.name] : row[j])
+  }
+}
+
+/** Array index keys enumerate in display order, including partial previews.
+ * @param {any[][]} rows
+ * @param {{has: (index: number) => boolean} | null} [selection]
+ */
+export function residentRows(rows, selection = null) {
+  const result = []
+  for (const key of Object.keys(rows)) {
+    const i = Number(key)
+    if (rows[i] && (!selection || selection.has(i))) result.push(rows[i])
+  }
+  return result
+}
+
+/**
+ * Reconcile a sparse windowed row array after concurrent deletes shrink the
+ * table below the previously counted length. Preserves every resident row
+ * below `newCount`, drops tail windows at/past the new end, and returns a new
+ * sparse array of length `newCount` so the grid updates its height without
+ * resetting scroll position.
+ * @param {any[][]} rows
+ * @param {Set<number>} loaded
+ * @param {number} newCount
+ * @param {number} rowsPerWindow
+ * @returns {any[][]}
+ */
+export function shrinkWindowRows(rows, loaded, newCount, rowsPerWindow) {
+  const clamped = Math.max(0, Math.floor(newCount))
+  const next = windowRows(clamped)
+  for (const key of Object.keys(rows)) {
+    const i = Number(key)
+    if (i < clamped && rows[i] !== undefined) next[i] = rows[i]
+  }
+  const maxWindows = rowsPerWindow > 0 ? Math.ceil(clamped / rowsPerWindow) : 0
+  for (const w of [...loaded]) {
+    if (w >= maxWindows) loaded.delete(w)
+  }
+  return next
 }

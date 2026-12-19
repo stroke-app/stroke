@@ -1,4 +1,5 @@
 <script>
+  import { toggleSelection } from '$lib/row-selection.js'
   import { tx } from '$lib/i18n.js'
   import { comboTitle } from '$lib/shortcuts.js'
   import { isPlainRead } from '$lib/sql-write.js'
@@ -27,7 +28,6 @@
   import { toast } from "$lib/components/ui/sonner/toast.svelte.js";
   import { checkObjectSql, objectProblemSummary } from "$lib/sql-object-check.js";
   import { cn, isNetworkError } from "$lib/utils.js";
-  import { hasPro } from '$lib/stores/license.js'
   import SqlEditor from "./SqlEditor.svelte";
   import { sqlToDrizzle, sqlToPrisma } from "$lib/orm-builder.js";
   import QueryHistoryPanel from "./QueryHistoryPanel.svelte";
@@ -154,7 +154,6 @@
      * @type {((undoId: string) => Promise<boolean>) | undefined}
      */
     onrevertrun = undefined,
-    onprorequired = /** @type {() => void} */ (() => {}),
     /** The result lives in the backend's result store and `rows` is a sparse
      *  view of it (stored-result-view.js): the grid runs windowed, sorting
      *  happens in the backend, export reads the store. */
@@ -169,7 +168,7 @@
     /** @type {(sort: { column: string, direction: 'asc' | 'desc' } | null) => void} */
     onstoredsort = () => {},
     /** Every row of the result, read from the store for a windowed one.
-     *  @type {(onprogress?: (n: number) => void) => Promise<any[][]>} */
+     *  @type {(onprogress?: (n: number) => void, opts?: { signal?: AbortSignal }) => Promise<any[][]>} */
     onloadallrows = async () => rows,
     /** Each statement of the last run: its text, and its error and where it
      *  failed (a 1-based position into that text) when it failed; its time and
@@ -385,10 +384,6 @@
       else pendingRunSql = text
       return
     }
-    if (action === 'json' && !$hasPro) {
-      onprorequired()
-      return
-    }
     if (handleRun(text) && action === 'json') {
       outputView = 'json'
       if (!outputVisible) toggleOutput()
@@ -490,7 +485,7 @@
   /** Names the running plan so Stop reaches it. @type {string | null} */
   let explainQueryId = $state(null)
   let explainError = $state('')
-  let selected = $state(new Set())
+  let selected = $state(/** @type {import('$lib/row-selection.js').RowSelection} */ (new Set()))
 
   /** @typedef {{ columns: any[], rows: any[][], message: string, queryMs: number, sql: string, error: string, errorPosition: number | null }} ResultSet */
 
@@ -632,7 +627,11 @@
   let mapStartWidth = 0
   /** @type {any} */
   let resultTableRef = $state(null)
-  const spatialCols = $derived(currentDisplay.columns.length && foundRows.length ? spatialColumns(currentDisplay.columns, foundRows) : [])
+  const spatialCols = $derived.by(() => {
+    if (windowed) void dataVersion
+    return currentDisplay.columns.length && foundRows.length
+      ? spatialColumns(currentDisplay.columns, foundRows, windowed) : []
+  })
   const showMap = $derived(mapOpen && spatialCols.length > 0 && outputView === 'table')
   // A windowed result holds only the rows near the viewport, so its map showed
   // 200 of a 500-row result. Up to MAP_ALL_ROWS the map reads every row from
@@ -642,13 +641,26 @@
   /** @type {{ of: any[], rows: any[][] } | null} */
   let mapAll = $state.raw(null)
   $effect(() => {
-    const of = currentDisplay.rows
-    if (!showMap || !windowed || of.length > MAP_ALL_ROWS || mapAll?.of === of) return
-    let live = true
-    onloadallrows().then((rows) => { if (live) mapAll = { of, rows } }, () => {})
-    return () => { live = false }
+    // Release the previous full result even if the next query has no map.
+    if (mapAll && mapAll.of !== currentDisplay.rows) mapAll = null
   })
   const mapRows = $derived(windowed && mapAll?.of === currentDisplay.rows ? mapAll.rows : foundRows)
+  const mapIndices = $derived.by(() => {
+    if (!windowed || mapRows !== foundRows) return null
+    void dataVersion
+    return Object.keys(mapRows).map(Number)
+  })
+  const partialMap = $derived(mapIndices !== null && mapIndices.length < mapRows.length)
+  $effect(() => {
+    const of = currentDisplay.rows
+    // During a stream, paint loaded shapes. Reading every growing prefix
+    // repeatedly can transfer the same records dozens of times.
+    if (!showMap || !windowed || loading || sorting || of.length > MAP_ALL_ROWS || !partialMap) return
+    const controller = new AbortController()
+    let live = true
+    onloadallrows(undefined, { signal: controller.signal }).then((rows) => { if (live) mapAll = { of, rows } }, () => {})
+    return () => { live = false; controller.abort() }
+  })
   /** @param {boolean} open */
   function setMapOpen(open) {
     mapOpen = open
@@ -661,10 +673,7 @@
       return
     }
     if (additive) {
-      const next = new Set(selected)
-      if (next.has(row)) next.delete(row)
-      else next.add(row)
-      selected = next
+      selected = toggleSelection(selected, row)
     } else {
       selected = new Set([row])
     }
@@ -764,9 +773,9 @@
    * @param {import('$lib/export.js').ExportFormat} format */
   async function exportAs(format) {
     const columns = currentDisplay.columns.map((c) => ({ name: c.name ?? String(c) }))
-    // A windowed result holds only the rows near the viewport here.
-    const rows = /** @type {any[][]} */ (windowed ? await onloadallrows() : currentDisplay.rows)
     try {
+      // A windowed result holds only the rows near the viewport here.
+      const rows = /** @type {any[][]} */ (windowed ? await onloadallrows() : currentDisplay.rows)
       await exportRows(format, columns, rows, 'query_result')
     } catch (e) {
       toast.error('Export failed', { description: String(/** @type {any} */ (e)?.message ?? e) })
@@ -1572,20 +1581,18 @@
       <div class="flex items-center">
       <div class="flex items-center gap-0.5 px-1" role="group" aria-label="Result view">
         {#each [
-          { id: 'table',   label: 'Table',   Icon: Table2,     pro: false },
-          { id: 'chart',   label: 'Chart',   Icon: BarChart2,  pro: true },
-          { id: 'json',    label: 'JSON',    Icon: Braces,     pro: true },
-          { id: 'explain', label: 'Explain', Icon: ScanSearch, pro: true },
-          ...(shownError ? [{ id: 'error', label: stopped ? 'Stopped' : 'Error', Icon: stopped ? Square : CircleAlert, pro: false }] : []),
+          { id: 'table',   label: 'Table',   Icon: Table2 },
+          { id: 'chart',   label: 'Chart',   Icon: BarChart2 },
+          { id: 'json',    label: 'JSON',    Icon: Braces },
+          { id: 'explain', label: 'Explain', Icon: ScanSearch },
+          ...(shownError ? [{ id: 'error', label: stopped ? 'Stopped' : 'Error', Icon: stopped ? Square : CircleAlert }] : []),
         ] as tab (tab.id)}
-          {@const locked = tab.pro && !$hasPro}
-          {@const tabActive = !locked && outputVisible && outputView === tab.id}
+          {@const tabActive = outputVisible && outputView === tab.id}
           {@const isError = tab.id === 'error' && !stopped}
           {@const Icon = tab.Icon}
           <button
             type="button"
             onclick={() => {
-              if (locked) { onprorequired(); return }
               if (tab.id === 'explain') { void handleExplain() }
               else { outputView = /** @type {'table'|'chart'|'json'|'error'} */ (tab.id); if (!outputVisible) toggleOutput() }
             }}
@@ -1593,13 +1600,11 @@
             aria-label="{tab.label} view"
             class={cn(
               'flex h-7 min-w-7 items-center justify-center gap-1 rounded-md transition-colors', tab.id === 'error' && 'px-2.5',
-              locked
-                ? 'cursor-not-allowed opacity-40 text-muted-foreground'
-                : isError
+              isError
                   ? tabActive ? 'bg-destructive/12 text-destructive' : 'text-destructive hover:bg-destructive/10'
                   : tabActive ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
             )}
-            title="{tab.label} view{locked ? ' · Stroke Pro' : ''}"
+            title="{tab.label} view"
           >
             <Icon class="size-3.5 shrink-0" />
             {#if tab.id === 'error'}<span class="text-ui-xs">{tab.label}</span>{/if}
@@ -1944,7 +1949,8 @@
                     {selected}
                     onselect={selectFromMap}
                     onclose={() => setMapOpen(false)}
-                    partial={windowed && mapRows.filter(Boolean).length < mapRows.length}
+                    indices={mapIndices}
+                    partial={partialMap}
                   />
                 </div>
               {/if}

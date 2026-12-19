@@ -14,6 +14,7 @@ mod backup_crypto;
 mod cloud_backup;
 mod local_servers;
 mod shares;
+mod pair;
 mod nightly;
 mod agents;
 mod app_lock;
@@ -480,6 +481,26 @@ pub fn run() {
         .manage(updates::UpdateState::default())
         .manage(launch::LaunchState::default())
         .setup(move |app| {
+            // First thing in setup, so every line below it is kept: the frame-rate
+            // unclamp and the window setup used to log before the plugin existed,
+            // and those lines were dropped.
+            // Logging is installed in release too, not just dev. Connection
+            // problems get reported from machines we can't attach a debugger to (a
+            // user's Windows PC behind a VPN), and the connect path logs which
+            // phase was slow - name lookup vs TCP vs TLS+auth. Without a release
+            // log there is nothing to go on but "it's slow".
+            //
+            // The plugin's default targets are already [Stdout, LogDir], so dev
+            // gets the terminal and release gets the rotating file in the platform
+            // log dir (%LOCALAPPDATA%\<app>\logs on Windows, ~/.local/share/<app>/logs
+            // on Linux, ~/Library/Logs/<app> on macOS). Don't add a target here -
+            // `target()` appends to that list and every line would be logged twice.
+            // Info level keeps this to phase timings and failures, not query traffic.
+            app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log::LevelFilter::Info)
+                    .build(),
+            )?;
             display_backend::watch(app.handle().clone());
             // Explicit transactions: roll back the ones left idle, on a timer,
             // so a forgotten tab does not hold its locks until someone looks.
@@ -633,23 +654,6 @@ pub fn run() {
                 mac_chrome::install(app.handle())?;
             }
 
-            // Logging is installed in release too, not just dev. Connection
-            // problems get reported from machines we can't attach a debugger to (a
-            // user's Windows PC behind a VPN), and the connect path logs which
-            // phase was slow - name lookup vs TCP vs TLS+auth. Without a release
-            // log there is nothing to go on but "it's slow".
-            //
-            // The plugin's default targets are already [Stdout, LogDir], so dev
-            // gets the terminal and release gets the rotating file in the platform
-            // log dir (%LOCALAPPDATA%\<app>\logs on Windows, ~/.local/share/<app>/logs
-            // on Linux, ~/Library/Logs/<app> on macOS). Don't add a target here -
-            // `target()` appends to that list and every line would be logged twice.
-            // Info level keeps this to phase timings and failures, not query traffic.
-            app.handle().plugin(
-                tauri_plugin_log::Builder::default()
-                    .level(log::LevelFilter::Info)
-                    .build(),
-            )?;
             // No tray and no hide-on-close: closing the last window quits the
             // process. Hiding to the tray left a live instance behind on every
             // close, and each relaunch added another icon next to the old ones.
@@ -741,6 +745,10 @@ pub fn run() {
             shares::share_create,
             shares::share_list,
             shares::share_revoke,
+            pair::pair_pairing,
+            pair::pair_register,
+            pair::pair_unregister,
+            pair::pair_phone_link,
             nightly::nightly_install,
             nightly::nightly_open,
             nightly::track_installed,
@@ -831,6 +839,8 @@ pub fn run() {
             commands::get_table_ddl,
             commands::get_table_ddl_on_connection,
             commands::pg_get_table_rows,
+            commands::pg_get_table_rows_bin,
+            commands::pg_table_landmarks,
             commands::pg_count_table_rows,
             commands::pg_cancel_row_fetches,
             commands::pg_search_index_status,
@@ -934,7 +944,6 @@ pub fn run() {
             db::terminal::terminal_open,
             db::terminal::terminal_install_client,
             db::terminal::terminal_close,
-            commands::check_license_status,
             account::account_sign_in,
             account::account_cancel_sign_in,
             account::account_status,

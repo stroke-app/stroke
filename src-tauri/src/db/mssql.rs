@@ -235,12 +235,13 @@ fn cell_to_json(row: &Row, i: usize) -> Value {
             .unwrap_or(Value::Null);
     }
     try_scalar!(i32, Value::from);
-    try_scalar!(i64, Value::from);
+    try_scalar!(i64, super::pg_wire::int_json);
     try_scalar!(i16, Value::from);
     try_scalar!(u8, Value::from);
     try_scalar!(bool, Value::Bool);
-    try_scalar!(f64, |f| serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null));
-    try_scalar!(f32, |f| serde_json::Number::from_f64(f as f64).map(Value::Number).unwrap_or(Value::Null));
+    try_scalar!(f64, super::pg_wire::f64_json);
+    // real through its shortest decimal: 0.1, not 0.10000000149011612 (#488).
+    try_scalar!(f32, super::pg_wire::f32_json);
 
     // decimal/numeric as exact text: an f64 would round a decimal(38) and drop
     // the scale's trailing zeros (12.50 became 12.5). Before this case the
@@ -1084,6 +1085,7 @@ mod literal_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use crate::db::connection::open_mssql;
 
     fn test_config() -> MssqlConfig {
@@ -1110,6 +1112,58 @@ mod tests {
         assert_eq!(datetime_text(d, false), "2026-01-02 03:04:05.996666666");
         let edge = chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap().and_hms_nano_opt(23, 59, 59, 999_700_000).unwrap();
         assert_eq!(datetime_text(edge, true), "2026-01-03 00:00:00.000");
+    }
+
+    /// Rows built the way tiberius hands them over after decoding the wire
+    /// (Row::builder), so the cell conversion is checked without a server:
+    /// bigints past 2^53 must reach the webview as exact strings (#486), on
+    /// both the fixed (Int8) and the nullable (Intn) wire types.
+    #[test]
+    fn big_integers_ship_as_exact_strings() {
+        use tiberius::{ColumnData, ColumnType as T, Row};
+        let cells = [
+            (T::Int8, ColumnData::I64(Some(9_007_199_254_740_991)), json!(9_007_199_254_740_991i64)),
+            (T::Int8, ColumnData::I64(Some(9_007_199_254_740_993)), json!("9007199254740993")),
+            (T::Intn, ColumnData::I64(Some(-9_007_199_254_740_993)), json!("-9007199254740993")),
+            (T::Intn, ColumnData::I64(Some(i64::MAX)), json!("9223372036854775807")),
+            (T::Intn, ColumnData::I64(Some(i64::MIN)), json!("-9223372036854775808")),
+            (T::Intn, ColumnData::I64(None), Value::Null),
+            (T::Int4, ColumnData::I32(Some(i32::MAX)), json!(i32::MAX)),
+            (T::Int1, ColumnData::U8(Some(255)), json!(255)),
+        ];
+        let mut b = Row::builder();
+        for (i, (t, v, _)) in cells.iter().enumerate() {
+            b = b.column(format!("c{i}"), *t, v.clone());
+        }
+        let row = b.build();
+        for (i, (_, _, want)) in cells.iter().enumerate() {
+            assert_eq!(&cell_to_json(&row, i), want, "column {i}");
+        }
+    }
+
+    /// Editing a row whose bigint key is past 2^53: the grid sends the id back
+    /// as the string it received, and the WHERE compares it as a literal that
+    /// SQL Server converts to bigint exactly (bigint outranks varchar), so the
+    /// update hits that row and no neighbour.
+    #[test]
+    fn big_integer_keys_stay_exact_in_where() {
+        let pk = HashMap::from([("id".to_string(), json!("9007199254740993"))]);
+        assert_eq!(pk_where(&pk), " WHERE [id] = '9007199254740993'");
+    }
+
+    // Requires a live SQL Server (STROKE_TEST_MSSQL); run with --ignored.
+    #[tokio::test]
+    #[ignore]
+    async fn big_integers_live() {
+        let h = open_mssql(&test_config()).await.expect("connect");
+        let r = execute_sql(
+            &h,
+            "SELECT CAST(9007199254740993 AS bigint) AS a, CAST(NULL AS bigint) AS b, \
+             CAST(-9223372036854775808 AS bigint) AS c",
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.rows[0], vec![json!("9007199254740993"), Value::Null, json!("-9223372036854775808")]);
     }
 
     // Requires a live SQL Server (STROKE_TEST_MSSQL); run with --ignored.

@@ -1,9 +1,9 @@
 {
   "name": "stroke",
   "private": true,
-  "version": "3.9.2",
+  "version": "3.10.6",
   "description": "Fast, minimal desktop database client for PostgreSQL, MySQL, SQLite, D1, and more",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "homepage": "https://stroke.click",
   "repository": {
     "type": "git",
@@ -106,6 +106,7 @@
     "marked": "^18.0.4",
     "mermaid": "^11.16.1",
     "phosphor-svelte": "^3.1.0",
+    "qrcode": "^1.5.4",
     "shiki": "^4.1.0",
     "slot-text": "^0.2.2",
     "sql-formatter": "^15.8.0",

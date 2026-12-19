@@ -7,6 +7,7 @@ import { getLastConnection } from '$lib/stores/connections.js'
 import { isWriteSql, isConvexCall } from '$lib/sql-write.js'
 import { odbcConfigOf } from '$lib/odbc-presets.js'
 import { setOdbcDialect, setSpannerDialect } from '$lib/sql-ident.js'
+import { decodeTableRowsBinary, isBinaryRowWire } from '$lib/row-wire.js'
 
 /** @typedef {{ name: string, host: string, port: number, database: string, user: string, password: string, ssl: boolean }} PgConnectionConfig */
 /** @typedef {{ name: string, filePath: string }} SqliteConnectionConfig */
@@ -101,7 +102,9 @@ async function inv(command, args = {}) {
   } catch (err) {
     traceIpc(command, performance.now() - t0, false)
     const msg = formatInvokeError(err)
-    if (await healD1Auth(msg)) {
+    // Picker calls supply their own token. Reconnecting the active database
+    // cannot repair that request and could interrupt a different connection.
+    if (!command.startsWith('cloudflare_') && await healD1Auth(msg)) {
       try {
         return await invoke(command, args)
       } catch (retryErr) {
@@ -1605,9 +1608,9 @@ export async function listObjectComments(schema) {
   return inv('list_object_comments', { schema })
 }
 
-/** @returns {Promise<void>} */
+/** @returns {Promise<'verified' | 'skipped' | 'unsupported'>} */
 export async function pingConnection() {
-  await inv('ping_db_connection')
+  return /** @type {'verified' | 'skipped' | 'unsupported'} */ (await inv('ping_db_connection'))
 }
 
 /**
@@ -1680,9 +1683,11 @@ export async function cloneDatabase(source, target) {
  * (pagination, sort, filter, live refresh) to skip those catalog round-trips -
  * the caller keeps the metadata it already has.
  */
+let _binaryTableRowsUnavailable = false
+
 export async function getTableRows(schema, table, limit, offset, query = {}) {
   const _t0 = performance.now()
-  const r = await inv('pg_get_table_rows', {
+  const args = {
     schema,
     table,
     limit,
@@ -1691,10 +1696,57 @@ export async function getTableRows(schema, table, limit, offset, query = {}) {
     // The grid view this is for ({ group: tab id, generation: its load number});
     // a newer load of the same tab cancels it on the server.
     fetchTag: query.fetchTag ?? null,
-  })
+  }
+  let r
+  if (!_binaryTableRowsUnavailable) {
+    try {
+      const raw = await inv('pg_get_table_rows_bin', args)
+      if (isBinaryRowWire(raw)) {
+        r = decodeTableRowsBinary(raw)
+      } else if (raw && typeof raw === 'object' && Array.isArray(raw.rows)) {
+        r = raw
+      } else {
+        r = await inv('pg_get_table_rows', args)
+      }
+    } catch (e) {
+      if (/unknown command|command .* not found|not allowed|not implemented/i.test(String(e ?? ''))) {
+        _binaryTableRowsUnavailable = true
+        r = await inv('pg_get_table_rows', args)
+      } else {
+        throw e
+      }
+    }
+  } else {
+    r = await inv('pg_get_table_rows', args)
+  }
   recordQuery({ sql: r?.sql, durationMs: r?.queryMs ?? Math.round(performance.now() - _t0), schema, table, source: 'browse', success: true })
   traceRows('pg_get_table_rows', r, performance.now() - _t0)
   return r
+}
+
+/**
+ * Lightweight background landmarks for Warp Scroll's live Key-Preview HUD.
+ * Returns `[]` on unsupported engines or filtered views; never throws to callers.
+ * @param {string} schema
+ * @param {string} table
+ * @param {string} column
+ * @param {{ desc?: boolean, filtered?: boolean }} [opts]
+ * @returns {Promise<Array<{ fraction: number, value: string }>>}
+ */
+export async function getTableLandmarks(schema, table, column, opts = {}) {
+  if (!table || !column) return []
+  try {
+    const res = await inv('pg_table_landmarks', {
+      schema,
+      table,
+      column,
+      desc: opts.desc ?? false,
+      filtered: opts.filtered ?? false,
+    })
+    return Array.isArray(res) ? res : []
+  } catch {
+    return []
+  }
 }
 
 /**
@@ -2217,7 +2269,7 @@ export async function mcpSetReadonly(readonly) {
 // ── Backup / Restore ──────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ includeSchema?: boolean, includeData?: boolean, includeSequences?: boolean, includeEnums?: boolean, includeFunctions?: boolean, includeTriggers?: boolean, includeViews?: boolean }} BackupOptions
+ * @typedef {{ includeSchema?: boolean, includeData?: boolean, includeSequences?: boolean, includeEnums?: boolean, includeFunctions?: boolean, includeTriggers?: boolean, includeViews?: boolean, dropExisting?: boolean, createDatabase?: boolean, keepDefiners?: boolean }} BackupOptions
  * @typedef {{ sql: string, tableCount: number, rowCount: number, cancelled: boolean, path: string | null, bytes: number, failedTables: number, elapsedMs: number }} BackupExportResult
  * @typedef {{ statementsOk: number, statementsErr: number, statementsSkipped: number, cancelled: boolean, errors: string[], elapsedMs: number }} BackupImportResult
  * @typedef {{ size: number, engine: string | null, stroke: boolean, incomplete: boolean, encrypted?: boolean, encoding: string, preview: string, previewTruncated: boolean }} BackupFileInfo
@@ -2707,6 +2759,30 @@ export async function shareList() {
 /** @param {string} id */
 export async function shareRevoke(id) {
   return inv('share_revoke', { id })
+}
+
+// ── Stroke Pair: phone access through the relay ────────────────────────────
+
+/** @typedef {{ hostId: string, room: string, key: string, secret: string, name: string }} PairInfo */
+
+/** The saved pairing (a new one with `reset`) and this computer's name. @param {boolean} [reset] @returns {Promise<PairInfo>} */
+export async function pairPairing(reset = false) {
+  return inv('pair_pairing', { reset })
+}
+
+/** Save this computer on the account; false until signed in with sync unlocked. @returns {Promise<boolean>} */
+export async function pairRegister() {
+  return inv('pair_register')
+}
+
+/** @param {string} hostId */
+export async function pairUnregister(hostId) {
+  return inv('pair_unregister', { hostId })
+}
+
+/** A one-time QR that signs the phone in to this account. @returns {Promise<{ url: string, expiresAt: number, withKey: boolean }>} */
+export async function pairPhoneLink() {
+  return inv('pair_phone_link')
 }
 
 // ── Stroke Nightly beside a stable install ──────────────────────────────────

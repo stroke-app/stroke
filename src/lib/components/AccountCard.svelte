@@ -1,9 +1,8 @@
 <script>
-  // Account-first block for the license page and settings: who is signed in,
-  // the plan, devices, Manage account and Sign out; or the sign-in buttons.
-  import { account, planLabel, signOut, openManageAccount, signIn, signInState } from '$lib/stores/account.js'
+  // Account block for settings: who is signed in, devices, Manage account and
+  // Sign out; or the sign-in buttons. The account is optional.
+  import { account, signOut, openManageAccount, signIn, signInState } from '$lib/stores/account.js'
   import AuthProviderIcon from './AuthProviderIcon.svelte'
-  import { licenseStatus } from '$lib/stores/license.js'
   import { toast } from '$lib/components/ui/sonner/toast.svelte.js'
   import { Button } from '$lib/components/ui/button/index.js'
   import AccountAvatar from './AccountAvatar.svelte'
@@ -13,7 +12,7 @@
 
   let {
     class: className = '',
-    /** `card` on the license page; `row` in Settings, laid out like the rows around it. */
+    /** `card` as a standalone block; `row` in Settings, laid out like the rows around it. */
     variant = /** @type {'card' | 'row'} */ ('card'),
   } = $props()
 
@@ -22,7 +21,6 @@
 
   const signedIn = $derived(!!$account?.signed_in)
   const user = $derived($account?.user ?? null)
-  const plan = $derived(planLabel($account, $licenseStatus))
   const devices = $derived($account?.devices?.length ?? 0)
   let signingOut = $state(false)
 
@@ -35,18 +33,6 @@
   }
 </script>
 
-{#snippet planPill()}
-  <span
-    class={cn(
-      'chip-gloss h-5 shrink-0 px-1.5 text-ui-3xs font-semibold',
-      plan.tone === 'trial' && 'chip-warning',
-      plan.tone === 'free' && 'chip-muted',
-    )}
-  >
-    {plan.label}
-  </span>
-{/snippet}
-
 {#if variant === 'row'}
   <!-- Settings: one row like its neighbours (label left, actions right). The
        boxed card with two full-width buttons sat in the list like a dialog. -->
@@ -57,7 +43,6 @@
         <div class="min-w-0">
           <p class="flex items-center gap-2 text-ui-sm font-medium text-foreground">
             <span class="truncate">{user?.name || user?.email || 'Signed in'}</span>
-            {@render planPill()}
           </p>
           <p class="mt-0.5 truncate text-ui-xs text-muted-foreground">
             {#if user?.name}{user.email} · {/if}<span class="font-mono tabular-nums">{devices}</span> {devices === 1 ? 'device' : 'devices'}{#if $account?.offline}{' '}· offline{/if}
@@ -78,7 +63,7 @@
       <div class="min-w-0">
         <p class="text-ui-sm font-medium text-foreground">Stroke account</p>
         <p class="mt-0.5 text-ui-xs leading-relaxed text-muted-foreground">
-          Stroke Pro and the trial come with you to every device you sign in on.
+          Optional and free. Adds sync, scheduled cloud backups and shared links.
         </p>
       </div>
       {#if idle}
@@ -106,10 +91,9 @@
         <p class="truncate text-ui-sm font-medium text-foreground">{user?.name || user?.email || 'Signed in'}</p>
         {#if user?.name}<p class="truncate text-ui-xs text-muted-foreground">{user.email}</p>{/if}
       </div>
-      {@render planPill()}
     </div>
     <p class="text-ui-xs text-muted-foreground">
-      <span class="font-mono tabular-nums">{devices}</span> {devices === 1 ? 'device' : 'devices'} signed in{#if $account?.offline}. Offline, showing the last saved plan{/if}.
+      <span class="font-mono tabular-nums">{devices}</span> {devices === 1 ? 'device' : 'devices'} signed in{#if $account?.offline}. Offline, showing the last saved details{/if}.
     </p>
     <div class="flex items-center gap-2">
       <Button variant="outline" size="sm" onclick={() => void openManageAccount()}>
@@ -123,7 +107,7 @@
     <div class="flex flex-col gap-0.5">
       <p class="text-ui-sm font-medium text-foreground">Sign in to Stroke</p>
       <p class="text-ui-xs leading-relaxed text-muted-foreground">
-        Stroke Pro and the trial come with your account, on every device you sign in on.
+        Optional and free. Adds sync, scheduled cloud backups and shared links.
       </p>
     </div>
     <AccountSignInButtons size="sm" />

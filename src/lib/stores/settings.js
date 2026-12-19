@@ -46,7 +46,9 @@ export function defaultSlidePanels() {
 }
 
 /** One-shot marker for the migration in `loadSettings` (see there for why). */
-const SCROLL_DEFAULT_KEY = 'stroke:scroll-default-v3'
+// v4: v3 stamped the key without saving the new value, so the second launch
+// read the old `false` back. Bumped so those installs get native scrolling.
+const SCROLL_DEFAULT_KEY = 'stroke:scroll-default-v4'
 const scrollDefaultApplied = () => {
   try { return localStorage.getItem(SCROLL_DEFAULT_KEY) === '1' } catch { return true }
 }
@@ -139,7 +141,7 @@ function pushProxySettings(proxy) {
     .catch((e) => { _proxySent = ''; console.warn('proxy settings not applied:', e) })
 }
 
-/** @typedef {{ theme: ThemeId, zoom: number, font: FontId, iconStyle: IconStyleId, iconSet: IconSetId, tableStyle: TableStyleId, jsonTheme: JsonThemeId, editorTheme: import('$lib/themes/editor-themes.js').EditorThemeId, mcpAutoStart: boolean, launchAtLogin: boolean, autoUpdate: boolean, autoReconnectOnStartup: boolean, previewDmlBeforeApply: boolean, defaultDataView: string, paginationMode: string, maxQueryHistory: number, connectTimeoutMs: number, socketTimeoutMs: number, maxAllowedPacket: number, sessionTimezone: string, displayTimezone: string, vimMode: boolean, cmdkAiEnabled: boolean, liveModeEnabled: boolean, sidebarStyle: SidebarStyleId, aiInTab: boolean, lazyWideColumns: boolean, nullSortOrder: string, agentChatFontSize: number, agentCodeFontSize: number, agentThinkingStyle: string, agentShowQueryCards: boolean, agentWebAccess: boolean, tableTextAlign: string, telemetry: boolean, jsonWordWrap: boolean, nativeScroll: boolean, rowSpacing: RowSpacingId, motion: MotionId, slidePanels: boolean, insetLayout: boolean, quitGuard: boolean, reopenTabs: boolean, multiConnection: boolean, studioShare: boolean, treeFocusOnSwitch: boolean, boringConnectionBar: boolean, zebraRows: boolean, showRowNumbers: boolean, showRelationColumns: boolean, showMenuBar: boolean, numberGrouping: boolean, imagePreview: boolean, openUrlsOnClick: boolean, highlightActiveRow: boolean, fkAutoExpandJson: boolean, gridFontSize: number, autoSaveQueries: boolean, streamResults: boolean, sqlUndo: boolean, sidebarComments: boolean, sidebarRememberGroups: boolean, sqlFormat: import('$lib/sql-format-options.js').SqlFormatOptions, sqlEditor: import('$lib/sql-editor-options.js').SqlEditorOptions, shareDefaults: Record<string, any> | null, proxy: ProxySettings, fonts: import('$lib/fonts.js').FontSettings }} AppSettings */
+/** @typedef {{ theme: ThemeId, zoom: number, font: FontId, iconStyle: IconStyleId, iconSet: IconSetId, tableStyle: TableStyleId, jsonTheme: JsonThemeId, editorTheme: import('$lib/themes/editor-themes.js').EditorThemeId, mcpAutoStart: boolean, launchAtLogin: boolean, autoUpdate: boolean, autoReconnectOnStartup: boolean, previewDmlBeforeApply: boolean, defaultDataView: string, paginationMode: string, maxQueryHistory: number, connectTimeoutMs: number, socketTimeoutMs: number, maxAllowedPacket: number, sessionTimezone: string, displayTimezone: string, vimMode: boolean, cmdkAiEnabled: boolean, liveModeEnabled: boolean, sidebarStyle: SidebarStyleId, aiInTab: boolean, lazyWideColumns: boolean, nullSortOrder: string, agentChatFontSize: number, agentCodeFontSize: number, agentThinkingStyle: string, agentShowQueryCards: boolean, agentWebAccess: boolean, tableTextAlign: string, jsonWordWrap: boolean, nativeScroll: boolean, rowSpacing: RowSpacingId, motion: MotionId, slidePanels: boolean, insetLayout: boolean, quitGuard: boolean, reopenTabs: boolean, multiConnection: boolean, studioShare: boolean, phoneAccess: boolean, treeFocusOnSwitch: boolean, boringConnectionBar: boolean, zebraRows: boolean, showRowNumbers: boolean, showRelationColumns: boolean, showMenuBar: boolean, numberGrouping: boolean, imagePreview: boolean, openUrlsOnClick: boolean, highlightActiveRow: boolean, fkAutoExpandJson: boolean, gridFontSize: number, autoSaveQueries: boolean, streamResults: boolean, sqlUndo: boolean, sidebarComments: boolean, sidebarRememberGroups: boolean, sqlFormat: import('$lib/sql-format-options.js').SqlFormatOptions, sqlEditor: import('$lib/sql-editor-options.js').SqlEditorOptions, shareDefaults: Record<string, any> | null, proxy: ProxySettings, fonts: import('$lib/fonts.js').FontSettings }} AppSettings */
 
 /**
  * UI type scale in design pixels: `[step, font-size, line-height?]`, matching
@@ -629,6 +631,7 @@ export const DEFAULT_SETTINGS = {
   reopenTabs: true,
   multiConnection: false,
   studioShare: false,
+  phoneAccess: false,
   // Labs: a database switch folds the tree to the new database's tables.
   treeFocusOnSwitch: false,
   boringConnectionBar: false,
@@ -676,10 +679,6 @@ export const DEFAULT_SETTINGS = {
   // The Objects tab's open groups come back per connection. Off, Views and
   // Functions start open and the rest folded.
   sidebarRememberGroups: true,
-  // On by default, and stated plainly in Settings. What it sends is a fixed
-  // list of event names, the version and the OS - never a query, a table name
-  // or anything about a connection. See src/lib/telemetry.js.
-  telemetry: true,
   liveModeEnabled: false,
   // Beta: 'tree' swaps the sidebar's Tables / Objects / Databases tabs for one
   // explorer tree (connection > database > schema > groups > objects > columns).
@@ -796,7 +795,7 @@ export const appSidebarRememberGroups = writable(true)
 /** Reactive: use the OS's native scrolling instead of the app's eased scrolling
  *  (off by default). The grid and the sidebar both subscribe, so flipping it
  *  applies without reopening anything. */
-export const appNativeScroll = writable(false)
+export const appNativeScroll = writable(defaultNativeScroll())
 
 /** Reactive: experimental Live mode (auto-refresh) status-bar toggle enabled (off by default). */
 export const appLiveMode = writable(false)
@@ -1023,8 +1022,6 @@ export function loadSettings() {
     const displayTimezone =
       typeof parsed.displayTimezone === 'string' && parsed.displayTimezone.trim() ? parsed.displayTimezone.trim() : 'utc'
     const vimMode = parsed.vimMode === true
-    // Absent means on: only an explicit false opts out.
-    const telemetry = parsed.telemetry !== false
     const cmdkAiEnabled = parsed.cmdkAiEnabled === true
     const jsonWordWrap = parsed.jsonWordWrap === true
     // `saveSettings` writes the whole object, so an existing install has the OLD
@@ -1035,7 +1032,7 @@ export function loadSettings() {
     // the user picks after that is a real choice and is left alone.
     let nativeScroll = typeof parsed.nativeScroll === 'boolean' ? parsed.nativeScroll : defaultNativeScroll()
     if (!scrollDefaultApplied()) {
-      nativeScroll = defaultNativeScroll()
+      if (nativeScroll !== defaultNativeScroll()) { nativeScroll = defaultNativeScroll(); settingsMigrated = true }
       markScrollDefaultApplied()
     }
     const rowSpacing = normalizeRowSpacing(parsed.rowSpacing)
@@ -1054,6 +1051,7 @@ export function loadSettings() {
     const reopenTabs = parsed.reopenTabs !== false
     const multiConnection = parsed.multiConnection === true
     const studioShare = parsed.studioShare === true
+    const phoneAccess = parsed.phoneAccess === true
     const treeFocusOnSwitch = parsed.treeFocusOnSwitch === true
     const boringConnectionBar = parsed.boringConnectionBar === true
     const sqlFormat = normalizeSqlFormat(parsed.sqlFormat)
@@ -1102,7 +1100,7 @@ export function loadSettings() {
     const agentShowQueryCards = parsed.agentShowQueryCards === true
     const agentWebAccess = parsed.agentWebAccess === true
     const tableTextAlign = TABLE_ALIGN_IDS.includes(parsed.tableTextAlign) ? parsed.tableTextAlign : DEFAULT_TABLE_ALIGN
-    _settingsCache = { theme, zoom, font, iconStyle, iconSet, tableStyle, jsonTheme, editorTheme, mcpAutoStart, launchAtLogin, autoUpdate, autoReconnectOnStartup, previewDmlBeforeApply, defaultDataView, paginationMode, maxQueryHistory, connectTimeoutMs, socketTimeoutMs, maxAllowedPacket, sessionTimezone, displayTimezone, vimMode, cmdkAiEnabled, liveModeEnabled, sidebarStyle, aiInTab, lazyWideColumns, nullSortOrder, agentChatFontSize, agentCodeFontSize, agentThinkingStyle, agentShowQueryCards, agentWebAccess, tableTextAlign, telemetry, jsonWordWrap, nativeScroll, rowSpacing, motion, slidePanels, insetLayout, quitGuard, reopenTabs, multiConnection, studioShare, treeFocusOnSwitch, boringConnectionBar, zebraRows, showRowNumbers, showRelationColumns, showMenuBar, numberGrouping, imagePreview, openUrlsOnClick, highlightActiveRow, fkAutoExpandJson, gridFontSize, autoSaveQueries, streamResults, sqlUndo, sidebarComments, sidebarRememberGroups, sqlFormat, sqlEditor, shareDefaults, proxy, fonts }
+    _settingsCache = { theme, zoom, font, iconStyle, iconSet, tableStyle, jsonTheme, editorTheme, mcpAutoStart, launchAtLogin, autoUpdate, autoReconnectOnStartup, previewDmlBeforeApply, defaultDataView, paginationMode, maxQueryHistory, connectTimeoutMs, socketTimeoutMs, maxAllowedPacket, sessionTimezone, displayTimezone, vimMode, cmdkAiEnabled, liveModeEnabled, sidebarStyle, aiInTab, lazyWideColumns, nullSortOrder, agentChatFontSize, agentCodeFontSize, agentThinkingStyle, agentShowQueryCards, agentWebAccess, tableTextAlign, jsonWordWrap, nativeScroll, rowSpacing, motion, slidePanels, insetLayout, quitGuard, reopenTabs, multiConnection, studioShare, phoneAccess, treeFocusOnSwitch, boringConnectionBar, zebraRows, showRowNumbers, showRelationColumns, showMenuBar, numberGrouping, imagePreview, openUrlsOnClick, highlightActiveRow, fkAutoExpandJson, gridFontSize, autoSaveQueries, streamResults, sqlUndo, sidebarComments, sidebarRememberGroups, sqlFormat, sqlEditor, shareDefaults, proxy, fonts }
     // A migrated value is saved at once, or the next launch reads the old one.
     if (settingsMigrated) {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(_settingsCache)) } catch {}
@@ -1586,14 +1584,57 @@ function handleZoomGesture(e) {
   resetWebviewZoom()
 }
 
+// The wheel blocker is non-passive (it has to preventDefault), and a
+// non-passive wheel listener on the window puts the main thread in front of
+// every wheel tick in every scroll area. So it is attached only while it can
+// matter: while Ctrl/Cmd is held, or during a trackpad pinch (which arrives as
+// ctrl+wheel without a key, and starts with a WebKit gesture event). Native
+// page zoom itself is already off in Rust (zoom_hotkeys_enabled(false) and, on
+// macOS, setAllowsMagnification(false)); this only keeps app surfaces from
+// reacting to it.
+let wheelBlockerAttached = false
+/** @type {ReturnType<typeof setTimeout> | null} */
+let pinchDetachTimer = null
+function attachWheelBlocker() {
+  if (wheelBlockerAttached) return
+  wheelBlockerAttached = true
+  window.addEventListener('wheel', blockNativeScrollZoom, { capture: true, passive: false })
+  // Legacy event - Tauri's zoom polyfill listens on this, not `wheel`.
+  window.addEventListener('mousewheel', blockNativeScrollZoom, { capture: true, passive: false })
+}
+function detachWheelBlocker() {
+  if (pinchDetachTimer) { clearTimeout(pinchDetachTimer); pinchDetachTimer = null }
+  if (!wheelBlockerAttached) return
+  wheelBlockerAttached = false
+  window.removeEventListener('wheel', blockNativeScrollZoom, { capture: true })
+  window.removeEventListener('mousewheel', blockNativeScrollZoom, { capture: true })
+}
+/** @param {KeyboardEvent} e */
+function onZoomModifier(e) {
+  if (e.ctrlKey || e.metaKey) attachWheelBlocker()
+  else if (!pinchDetachTimer) detachWheelBlocker()
+}
+/** A pinch: block for its duration, plus a short tail for trailing wheel events. */
+function onPinchStart() {
+  attachWheelBlocker()
+  if (pinchDetachTimer) clearTimeout(pinchDetachTimer)
+  pinchDetachTimer = setTimeout(detachWheelBlocker, 2000)
+}
+function onPinchEnd() {
+  if (pinchDetachTimer) clearTimeout(pinchDetachTimer)
+  pinchDetachTimer = setTimeout(detachWheelBlocker, 300)
+}
+
 export function installZoomShortcuts() {
   if (zoomListenerInstalled || typeof window === 'undefined') return
   zoomListenerInstalled = true
   window.addEventListener('keydown', handleZoomKeydown, true)
-  window.addEventListener('wheel', blockNativeScrollZoom, { capture: true, passive: false })
-  // Legacy event - Tauri's zoom polyfill listens on this, not `wheel`.
-  window.addEventListener('mousewheel', blockNativeScrollZoom, { capture: true, passive: false })
+  window.addEventListener('keydown', onZoomModifier, true)
+  window.addEventListener('keyup', onZoomModifier, true)
+  window.addEventListener('blur', detachWheelBlocker)
   // WebKit-only pinch magnification (macOS). No-op on Chromium.
+  window.addEventListener('gesturestart', onPinchStart, { capture: true, passive: true })
+  window.addEventListener('gestureend', onPinchEnd, { capture: true, passive: true })
   window.addEventListener('gesturestart', handleZoomGesture, { capture: true, passive: false })
   window.addEventListener('gesturechange', handleZoomGesture, { capture: true, passive: false })
   window.addEventListener('gestureend', handleZoomGesture, { capture: true, passive: false })
