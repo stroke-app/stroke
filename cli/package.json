@@ -1,7 +1,7 @@
 {
   "name": "strokedb",
-  "version": "0.4.0",
-  "description": "Open your project's database in Stroke: the desktop app if it's installed, otherwise the web studio at stroke.click/studio",
+  "version": "0.5.0",
+  "description": "Open your project's database in Stroke (desktop app or web studio), or reach it from the Stroke phone app with strokedb pair",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://stroke.click/studio",
   "repository": {
@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "mysql2": "^3.15.3",
-    "pg": "^8.16.3"
+    "pg": "^8.16.3",
+    "qrcode": "^1.5.4"
   }
 }

@@ -106,6 +106,7 @@
     "marked": "^18.0.4",
     "mermaid": "^11.16.1",
     "phosphor-svelte": "^3.1.0",
+    "qrcode": "^1.5.4",
     "shiki": "^4.1.0",
     "slot-text": "^0.2.2",
     "sql-formatter": "^15.8.0",

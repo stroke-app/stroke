@@ -38,7 +38,7 @@ const SYSTEM_SCHEMAS = new Set(['pg_catalog', 'information_schema', 'pg_toast', 
  *   isLive: () => boolean,
  * }} o
  */
-function makeRoutes({ engine, label, name, database, host, write, isLive }) {
+export function makeRoutes({ engine, label, name, database, host, write, isLive }) {
   const q = (/** @type {string} */ id) => studioQuote(engine, id)
   // Bare names where the engine has no schema to put in front: SQLite and its
   // kin, GoogleSQL Spanner's unnamed schema, a flat ODBC database.
@@ -179,29 +179,64 @@ export async function startShare(o) {
   const keyText = toB64u(rand(32))
   const secret = toB64u(rand(32))
   const key = await crypto.subtle.importKey('raw', fromB64u(keyText), 'AES-GCM', false, ['encrypt', 'decrypt'])
-  const routes = makeRoutes(o)
+  const host = startRelayHost({ origin, room, key, secret, routes: makeRoutes(o), onStatus: o.onStatus })
+  // Who else has the link open, and where: shown on this side's grid too.
+  const presence = joinPresence({ origin, room, key, name: o.me || 'Host', role: 'host' })
+  // The console everyone on the link can edit together, this side included.
+  // Yjs loads only once something is shared.
+  const { createSharedConsole } = await import('$lib/share-console.js')
+  const sharedConsole = createSharedConsole(presence, { name: o.me || 'Host', color: presence.color })
+
+  return {
+    link: `${origin}/studio#${new URLSearchParams({ relay: room, key: keyText })}`,
+    write: o.write,
+    presence,
+    sharedConsole,
+    stop() {
+      sharedConsole.stop()
+      presence.stop()
+      host.stop()
+    },
+  }
+}
+
+// ── the relay host loop ─────────────────────────────────────────────────────
+
+/**
+ * Hold the host side of a relay room: answer each sealed call with `routes`,
+ * reconnect after sleep or a Wi-Fi drop, and report the state on `onStatus`.
+ * Shared with the phone host (phone-host.js), which keeps one room for good.
+ * @param {{
+ *   origin: string, room: string, key: CryptoKey, secret: string,
+ *   routes: Record<string, (b: any) => Promise<unknown>>,
+ *   onStatus?: (s: 'connecting' | 'online' | 'offline') => void,
+ *   notFound?: string,
+ * }} o
+ */
+export function startRelayHost({ origin, room, key, secret, routes, onStatus = () => {}, notFound = 'Not available in this shared studio.' }) {
   const url = `${origin.replace(/^http/, 'ws')}/api/relay/${room}/host?${new URLSearchParams({ secret })}`
-  const onStatus = o.onStatus ?? (() => {})
   let closed = false
   let delay = 1000
   /** @type {WebSocket | null} */
   let ws = null
   /** @type {ReturnType<typeof setInterval> | undefined} */
   let ping
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let retry
 
   /** @param {{ id: number, iv: string, ct: string }} msg */
   const answer = async (msg) => {
     let reply
     try {
       const { path, body } = await unseal(key, msg)
-      const route = typeof path === 'string' ? routes[path] : undefined
-      reply = route ? { status: 200, data: await route(body ?? {}) } : { status: 404, error: 'Not available in this shared studio.' }
+      const route = typeof path === 'string' && Object.hasOwn(routes, path) ? routes[path] : undefined
+      reply = route ? { status: 200, data: await route(body ?? {}) } : { status: 404, error: notFound }
     } catch (e) {
       reply = { status: 400, error: e instanceof Error ? e.message : String(e) }
     }
     try {
       ws?.send(JSON.stringify({ id: msg.id, ...(await seal(key, reply)) }))
-    } catch { /* the socket went; the page retries */ }
+    } catch { /* the socket went; the caller retries */ }
   }
 
   const connect = () => {
@@ -224,28 +259,16 @@ export async function startShare(o) {
       clearInterval(ping)
       if (ws !== sock || closed) return
       onStatus('offline')
-      setTimeout(connect, delay)
+      retry = setTimeout(connect, delay)
       delay = Math.min(delay * 2, 30_000)
     }
   }
   connect()
-  // Who else has the link open, and where: shown on this side's grid too.
-  const presence = joinPresence({ origin, room, key, name: o.me || 'Host', role: 'host' })
-  // The console everyone on the link can edit together, this side included.
-  // Yjs loads only once something is shared.
-  const { createSharedConsole } = await import('$lib/share-console.js')
-  const sharedConsole = createSharedConsole(presence, { name: o.me || 'Host', color: presence.color })
 
   return {
-    link: `${origin}/studio#${new URLSearchParams({ relay: room, key: keyText })}`,
-    write: o.write,
-    presence,
-    sharedConsole,
     stop() {
-      closed = true
-      sharedConsole.stop()
-      presence.stop()
       clearInterval(ping)
+      clearTimeout(retry)
       try { ws?.close(1000, 'Stopped sharing') } catch { /* closed */ }
       onStatus('offline')
     },

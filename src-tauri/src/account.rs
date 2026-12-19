@@ -533,7 +533,7 @@ async fn device_name() -> String {
     clean_device_name(&raw_device_name().await)
 }
 
-async fn raw_device_name() -> String {
+pub(crate) async fn raw_device_name() -> String {
     #[cfg(target_os = "macos")]
     {
         if let Ok(out) = tokio::process::Command::new("scutil").args(["--get", "ComputerName"]).output().await {

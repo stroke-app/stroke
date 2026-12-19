@@ -177,7 +177,6 @@
     mcpStart,
     mcpStop,
     mcpUpdateConnections,
-    mobileConnectResult,
     geoOverview,
   } from '$lib/api.js'
   import { StoredResultView } from '$lib/stored-result-view.js'
@@ -882,12 +881,12 @@
     createDb: () => import('./CreateDatabaseDialog.svelte'),
     generateSql: () => import('./GenerateSqlDialog.svelte'),
     mcp: () => import('./McpPanel.svelte'),
-    mobile: () => import('./MobilePanel.svelte'),
+    phone: () => import('./PhonePanel.svelte'),
     insider: () => import('./InsiderDialog.svelte'),
     about: () => import('./AboutDialog.svelte'),
     report: () => import('./ReportIssueDialog.svelte'),
   }
-  let dialogMounted = $state({ settings: false, aiSettings: false, palette: false, createTable: false, importData: false, share: false, docker: false, connection: false, onboarding: false, createDb: false, generateSql: false, mcp: false, mobile: false, insider: false, about: false, report: false })
+  let dialogMounted = $state({ settings: false, aiSettings: false, palette: false, createTable: false, importData: false, share: false, docker: false, connection: false, onboarding: false, createDb: false, generateSql: false, mcp: false, phone: false, insider: false, about: false, report: false })
   // Mount on first open; never unmount (closing keeps its animation).
   $effect(() => {
     if (showSettingsModal) dialogMounted.settings = true
@@ -902,7 +901,7 @@
     if (showCreateDbDialog) dialogMounted.createDb = true
     if (generateSqlOpen) dialogMounted.generateSql = true
     if (showMcpPanel) dialogMounted.mcp = true
-    if (showMobilePanel) dialogMounted.mobile = true
+    if (showPhonePanel) dialogMounted.phone = true
     if (showInsiderModal) dialogMounted.insider = true
     if (showAboutModal) dialogMounted.about = true
     if (showReportIssueDialog) dialogMounted.report = true
@@ -2197,7 +2196,7 @@
   /** Bound from DataTable - triggers the inline new-row draft. */
   let dtBeginInsertRow = $state(/** @type {() => void} */ (() => {}))
   let showMcpPanel = $state(false)
-  let showMobilePanel = $state(false)
+  let showPhonePanel = $state(false)
   let mcpRunning = $state(false)
   /** @type {{ rowIdx: number, colIdx: number, draft: string } | null} */
   let editingCell = $state(null)
@@ -4716,7 +4715,7 @@ let rowSearch = $state('')
     if (showCreateTableDialog) { e.preventDefault(); showCreateTableDialog = false; return }
     if (showDockerModal)       { e.preventDefault(); showDockerModal = false;       return }
     if (showMcpPanel)          { e.preventDefault(); showMcpPanel = false;          return }
-    if (showMobilePanel)       { e.preventDefault(); showMobilePanel = false;       return }
+    if (showPhonePanel)       { e.preventDefault(); showPhonePanel = false;       return }
     if (showConnectionModal)   { e.preventDefault(); showConnectionModal = false;   return }
     if (showSettingsModal)     { e.preventDefault(); showSettingsModal = false;     return }
     if (vcolPanelOpen)         { e.preventDefault(); vcolPanelOpen = false;         return }
@@ -9440,36 +9439,48 @@ let rowSearch = $state('')
     return () => off?.()
   })
 
-  // Mobile companion: a paired phone asks to open a saved connection. The
-  // connect itself (keychain, tunnels, provider tokens) only runs here, so
-  // the phone waits on this answer. It goes through the same switch as a
-  // click on the connection, PIN prompt included.
+  // Stroke Pair: phones reach the saved SQL connections through the relay.
+  // Opening one runs the same switch as a click on it, PIN prompt included,
+  // because the connect itself (keychain, tunnels, provider tokens) only runs
+  // here. The phone waits on it and gets the toast's reason if it fails.
   onMount(() => {
-    /** @type {(() => void) | null} */
-    let off = null
     let gone = false
-    void import('@tauri-apps/api/event').then(({ listen }) =>
-      listen('mobile-connect', async (e) => {
-        const m = /** @type {{ requestId: number, connectionId: string, device: string }} */ (e.payload)
-        const answer = (/** @type {string | null} */ err) => void mobileConnectResult(m.requestId, err).catch(() => {})
-        const conn = loadSavedConnections().find((c) => c.id === m.connectionId)
-        if (!conn) { answer("That connection isn't saved in Stroke any more."); return }
-        if (connection && mcpActiveId === conn.id) { answer(null); return }
-        if (switchingToId) { answer(`Stroke is still connecting to ${switchingTo || 'another database'}. Try again in a moment.`); return }
-        try {
-          lastConnectFailure = ''
-          await handleSwitchDatabase(conn)
-          const ok = !!connection && mcpActiveId === conn.id
-          // The phone's next call checks the active id on the Rust side; send
-          // it now rather than when the sync effect next runs.
-          if (ok) await mcpUpdateConnections(savedConnections, mcpActiveId).catch(() => {})
-          answer(ok ? null : lastConnectFailure || `Stroke didn't open ${conn.name || 'that database'}. Check Stroke on your computer: it may be locked.`)
-        } catch (err) {
-          answer(String(err instanceof Error ? err.message : err))
+    void Promise.all([import('$lib/phone-access.svelte.js'), import('$lib/studio-share.js'), import('$lib/connection-provider.js')]).then(
+      ([{ setPhoneHostDeps }, { makeRoutes }, { engineLabel: phoneLabel }]) => {
+        if (gone) return
+        /** @param {any} c */
+        const describe = (c) => {
+          const engine = studioEngineOf(c)
+          return {
+            engine,
+            name: c.name || c.database || 'Database',
+            database: c.database || c.databaseId || c.dataset || c.filePath?.split(/[\\/]/).pop() || c.name || '',
+            host: c.host || c.account || c.projectId || (c.dsn ? `DSN ${c.dsn}` : '') || (engine === 'sqlite' ? 'local file' : ''),
+          }
         }
-      }).then((u) => { if (gone) u(); else off = u }),
+        setPhoneHostDeps({
+          connections: () =>
+            savedConnections.filter((c) => c.id && studioEngineOf(c)).map((c) => ({ id: c.id, ...describe(c) })),
+          activeId: () => (connection ? mcpActiveId : null),
+          open: async (id) => {
+            const conn = loadSavedConnections().find((c) => c.id === id)
+            if (!conn) throw new Error("That connection isn't saved in Stroke any more.")
+            if (switchingToId) throw new Error(`Stroke is still connecting to ${switchingTo || 'another database'}. Try again in a moment.`)
+            lastConnectFailure = ''
+            await handleSwitchDatabase(conn)
+            if (!connection || mcpActiveId !== id) {
+              throw new Error(lastConnectFailure || `Stroke didn't open ${conn.name || 'that database'}. Check Stroke on your computer: it may be locked.`)
+            }
+          },
+          routesFor: (id) => {
+            const c = savedConnections.find((x) => x.id === id)
+            if (!c) throw new Error("That connection isn't saved in Stroke any more.")
+            return makeRoutes({ ...describe(c), label: phoneLabel(engineId(c)), write: false, isLive: () => !!connection && mcpActiveId === id })
+          },
+        })
+      },
     ).catch(() => {})
-    return () => { gone = true; off?.() }
+    return () => { gone = true }
   })
 
   // share_link: an agent asks for a link. The share dialog opens prefilled;
@@ -10419,7 +10430,7 @@ let rowSearch = $state('')
     if (s) void handleSwitchDatabase(s.conn)
   }
 
-  /** Why the last switch failed, as its toast said it; the mobile companion relays it to the phone. */
+  /** Why the last switch failed, as its toast said it; Stroke Pair relays it to the phone. */
   let lastConnectFailure = ''
 
   /**
@@ -11617,9 +11628,9 @@ let rowSearch = $state('')
   {/await}
 {/if}
 
-{#if dialogMounted.mobile}
-  {#await lazyDialogs.mobile() then { default: MobilePanel }}
-<MobilePanel bind:open={showMobilePanel} />
+{#if dialogMounted.phone}
+  {#await lazyDialogs.phone() then { default: PhonePanel }}
+<PhonePanel bind:open={showPhonePanel} />
   {/await}
 {/if}
 
@@ -11629,7 +11640,7 @@ let rowSearch = $state('')
   bind:open={showSettingsModal}
   bind:section={settingsSection}
   onopenmcp={() => (showMcpPanel = true)}
-  onopenmobile={() => (showMobilePanel = true)}
+  onopenphone={() => (showPhonePanel = true)}
   onopenmodelconfiguration={() => (showAiModelSettings = true)}
   onopenabout={() => (showAboutModal = true)}
   onopenextensions={() => openExtensionsTab()}

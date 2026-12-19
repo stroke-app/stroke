@@ -2266,47 +2266,6 @@ export async function mcpSetReadonly(readonly) {
   return inv('mcp_set_readonly', { readonly })
 }
 
-// ── Mobile companion ──────────────────────────────────────────────────────────
-
-/**
- * @typedef {{ id: string, name: string, createdAt: number, lastSeen: number }} MobileDevice
- * @typedef {{ running: boolean, port: number, addresses: string[], hostName: string, devices: MobileDevice[] }} MobileStatus
- */
-
-/** @returns {Promise<MobileStatus>} */
-export async function mobileStatus() {
-  return inv('mobile_status')
-}
-
-/** @returns {Promise<MobileStatus>} */
-export async function mobileStart() {
-  return inv('mobile_start')
-}
-
-/** @returns {Promise<MobileStatus>} */
-export async function mobileStop() {
-  return inv('mobile_stop')
-}
-
-/** A new one-time pairing code (replaces any open one). @returns {Promise<{ code: string, expiresInSecs: number }>} */
-export async function mobilePairingCode() {
-  return inv('mobile_pairing_code')
-}
-
-export async function mobileCancelPairing() {
-  return inv('mobile_cancel_pairing')
-}
-
-/** @param {string} id @returns {Promise<MobileStatus>} */
-export async function mobileRevokeDevice(id) {
-  return inv('mobile_revoke_device', { id })
-}
-
-/** Answer a phone's connect request: null when connected, else the error to show. @param {number} requestId @param {string | null} error */
-export async function mobileConnectResult(requestId, error) {
-  return inv('mobile_connect_result', { requestId, error })
-}
-
 // ── Backup / Restore ──────────────────────────────────────────────────────────
 
 /**
@@ -2800,6 +2759,30 @@ export async function shareList() {
 /** @param {string} id */
 export async function shareRevoke(id) {
   return inv('share_revoke', { id })
+}
+
+// ── Stroke Pair: phone access through the relay ────────────────────────────
+
+/** @typedef {{ hostId: string, room: string, key: string, secret: string, name: string }} PairInfo */
+
+/** The saved pairing (a new one with `reset`) and this computer's name. @param {boolean} [reset] @returns {Promise<PairInfo>} */
+export async function pairPairing(reset = false) {
+  return inv('pair_pairing', { reset })
+}
+
+/** Save this computer on the account; false until signed in with sync unlocked. @returns {Promise<boolean>} */
+export async function pairRegister() {
+  return inv('pair_register')
+}
+
+/** @param {string} hostId */
+export async function pairUnregister(hostId) {
+  return inv('pair_unregister', { hostId })
+}
+
+/** A one-time QR that signs the phone in to this account. @returns {Promise<{ url: string, expiresAt: number, withKey: boolean }>} */
+export async function pairPhoneLink() {
+  return inv('pair_phone_link')
 }
 
 // ── Stroke Nightly beside a stable install ──────────────────────────────────

@@ -14,6 +14,7 @@ mod backup_crypto;
 mod cloud_backup;
 mod local_servers;
 mod shares;
+mod pair;
 mod nightly;
 mod agents;
 mod app_lock;
@@ -30,7 +31,6 @@ mod license;
 #[cfg(target_os = "macos")]
 mod mac_chrome;
 mod mcp;
-mod mobile;
 mod oauth_page;
 mod omniroute;
 mod plugins;
@@ -471,7 +471,6 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(db_state)
         .manage(mcp_state)
-        .manage(mobile::MobileState::default())
         .manage(agents::AgentsState::default())
         .manage(TunnelState::new())
         .manage(omniroute::OmniRouteState::new())
@@ -516,8 +515,6 @@ pub fn run() {
             });
             // Load or generate a stable MCP token from the app data directory.
             app.state::<McpState>().init_token(app.handle());
-            // Phones paired with the mobile companion (Settings → Mobile).
-            app.state::<mobile::MobileState>().init(app.handle());
             // Park a handle and the shared connection Arc for the two code
             // paths that need them without a State/AppHandle argument: the D1
             // driver refreshing an expired Cloudflare token mid-session.
@@ -745,6 +742,10 @@ pub fn run() {
             shares::share_create,
             shares::share_list,
             shares::share_revoke,
+            pair::pair_pairing,
+            pair::pair_register,
+            pair::pair_unregister,
+            pair::pair_phone_link,
             nightly::nightly_install,
             nightly::nightly_open,
             nightly::track_installed,
@@ -876,13 +877,6 @@ pub fn run() {
             mcp::mcp_status,
             mcp::mcp_update_connections,
             mcp::mcp_set_readonly,
-            mobile::mobile_start,
-            mobile::mobile_stop,
-            mobile::mobile_status,
-            mobile::mobile_pairing_code,
-            mobile::mobile_cancel_pairing,
-            mobile::mobile_revoke_device,
-            mobile::mobile_connect_result,
             agents::agent_list,
             agents::agent_start,
             agents::agent_send,
