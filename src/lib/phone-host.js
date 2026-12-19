@@ -15,6 +15,10 @@
 export const PAIR_VERSION = 1
 const BRIDGE_VERSION = '0.2.0'
 const DATA_ROUTES = ['/tables', '/columns', '/structure', '/rows', '/query']
+/** An open that hangs (a PIN prompt nobody answers) gives up here, so later calls still run. */
+export const OPEN_TIMEOUT_MS = 50_000
+/** After a failed open, the same connection fails fast for this long instead of reconnecting again. */
+export const OPEN_COOLDOWN_MS = 15_000
 
 /**
  * @typedef {{ hostId: string, room: string, key: string, secret: string }} Pairing
@@ -48,6 +52,31 @@ export function pairUrl({ origin, pairing, name }) {
 export function makePhoneRoutes(deps) {
   /** @type {Promise<unknown>} */
   let queue = Promise.resolve()
+  // Circuit breaker per connection: a phone retrying a broken one doesn't
+  // pop a new error toast on this computer every second.
+  /** @type {Map<string, { until: number, message: string }>} */
+  const failed = new Map()
+
+  /** @param {string} id */
+  const open = async (id) => {
+    const f = failed.get(id)
+    if (f && Date.now() < f.until) throw new Error(f.message)
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Stroke on the computer is still opening this database. Check it for a prompt.')), OPEN_TIMEOUT_MS)
+    })
+    try {
+      await Promise.race([deps.open(id), late])
+      failed.delete(id)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      failed.set(id, { until: Date.now() + OPEN_COOLDOWN_MS, message })
+      throw e
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   /** @param {any} body */
   const ready = (body) => {
@@ -59,7 +88,7 @@ export function makePhoneRoutes(deps) {
     // Calls queue behind an open in progress, so two phones (or two taps)
     // never race the switch.
     const step = queue.then(async () => {
-      if (deps.activeId() !== id) await deps.open(id)
+      if (deps.activeId() !== id) await open(id)
       return id
     })
     queue = step.catch(() => {})
