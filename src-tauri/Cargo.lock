@@ -224,7 +224,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
- "tower",
  "tower-http 0.5.2",
  "ttf-parser",
  "urlencoding",
