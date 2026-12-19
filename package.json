@@ -1,7 +1,7 @@
 {
   "name": "stroke",
   "private": true,
-  "version": "3.10.5",
+  "version": "3.10.6",
   "description": "Fast, minimal desktop database client for PostgreSQL, MySQL, SQLite, D1, and more",
   "license": "Apache-2.0",
   "homepage": "https://stroke.click",

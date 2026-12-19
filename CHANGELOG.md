@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.6] - 2026-12-19
+
+### Changes
+- Start the log plugin first so the 120Hz unlock is logged (#505)
+
+
 ## [3.10.5] - 2026-12-19
 
 ### Changes
