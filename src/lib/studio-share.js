@@ -202,6 +202,14 @@ export async function startShare(o) {
 
 // ── the relay host loop ─────────────────────────────────────────────────────
 
+const RECONNECT_MIN_MS = 1000
+const RECONNECT_MAX_MS = 30_000
+/** Under the relay's own 60 s call timeout, so the caller gets a real answer. */
+const ROUTE_TIMEOUT_MS = 55_000
+const MAX_ACTIVE = 6
+/** The relay holds 32 calls per room; past this many queued, say busy. */
+const MAX_WAITING = 24
+
 /**
  * Hold the host side of a relay room: answer each sealed call with `routes`,
  * reconnect after sleep or a Wi-Fi drop, and report the state on `onStatus`.
@@ -216,28 +224,84 @@ export async function startShare(o) {
 export function startRelayHost({ origin, room, key, secret, routes, onStatus = () => {}, notFound = 'Not available in this shared studio.' }) {
   const url = `${origin.replace(/^http/, 'ws')}/api/relay/${room}/host?${new URLSearchParams({ secret })}`
   let closed = false
-  let delay = 1000
+  let delay = RECONNECT_MIN_MS
   /** @type {WebSocket | null} */
   let ws = null
   /** @type {ReturnType<typeof setInterval> | undefined} */
   let ping
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let retry
+  // Backpressure: a few routes run at once, the rest wait their turn, and past
+  // that the caller hears "busy" at once instead of timing out in a queue.
+  let active = 0
+  /** @type {(() => void)[]} */
+  const waiting = []
 
-  /** @param {{ id: number, iv: string, ct: string }} msg */
-  const answer = async (msg) => {
-    let reply
+  /** @param {unknown} msgPath @param {any} body */
+  const run = async (msgPath, body) => {
+    const route = typeof msgPath === 'string' && Object.hasOwn(routes, msgPath) ? routes[msgPath] : undefined
+    if (!route) return { status: 404, error: notFound }
+    // Liveness: answer before the relay gives up on the call (60 s), even if
+    // the route is stuck behind a prompt on this computer.
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ status: 504, error: 'This took too long on the computer. Try again.' }), ROUTE_TIMEOUT_MS)
+    })
+    try {
+      return await Promise.race([Promise.resolve(route(body ?? {})).then((data) => ({ status: 200, data })), late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** @param {WebSocket} sock @param {{ id: number, iv: string, ct: string }} msg */
+  const answer = async (sock, msg) => {
+    if (active >= MAX_ACTIVE) {
+      if (waiting.length >= MAX_WAITING) {
+        await reply(sock, msg.id, { status: 503, error: 'The computer is busy. Try again in a moment.' })
+        return
+      }
+      await new Promise((/** @type {(v?: unknown) => void} */ go) => waiting.push(go))
+    }
+    active++
+    let out
     try {
       const { path, body } = await unseal(key, msg)
-      const route = typeof path === 'string' && Object.hasOwn(routes, path) ? routes[path] : undefined
-      reply = route ? { status: 200, data: await route(body ?? {}) } : { status: 404, error: notFound }
+      out = await run(path, body)
     } catch (e) {
-      reply = { status: 400, error: e instanceof Error ? e.message : String(e) }
+      out = { status: 400, error: e instanceof Error ? e.message : String(e) }
+    } finally {
+      active--
+      waiting.shift()?.()
     }
+    await reply(sock, msg.id, out)
+  }
+
+  /** Reply on the socket the call came in on: ids belong to that connection. @param {WebSocket} sock @param {number} id @param {unknown} out */
+  const reply = async (sock, id, out) => {
     try {
-      ws?.send(JSON.stringify({ id: msg.id, ...(await seal(key, reply)) }))
+      const sealed = await seal(key, out)
+      if (sock.readyState === 1) sock.send(JSON.stringify({ id, ...sealed }))
     } catch { /* the socket went; the caller retries */ }
   }
+
+  const schedule = () => {
+    clearTimeout(retry)
+    // Full jitter: after a relay restart every host comes back spread out
+    // rather than all in the same second.
+    retry = setTimeout(connect, RECONNECT_MIN_MS / 4 + Math.random() * delay)
+    delay = Math.min(delay * 2, RECONNECT_MAX_MS)
+  }
+
+  // Back on the network: try now instead of waiting out the backoff.
+  const onOnline = () => {
+    if (closed || ws?.readyState === 1 || ws?.readyState === 0) return
+    delay = RECONNECT_MIN_MS
+    clearTimeout(retry)
+    connect()
+  }
+  if (typeof window !== 'undefined') window.addEventListener('online', onOnline)
 
   const connect = () => {
     if (closed) return
@@ -245,7 +309,7 @@ export function startRelayHost({ origin, room, key, secret, routes, onStatus = (
     const sock = new WebSocket(url)
     ws = sock
     sock.onopen = () => {
-      delay = 1000
+      delay = RECONNECT_MIN_MS
       onStatus('online')
       clearInterval(ping)
       ping = setInterval(() => sock.readyState === 1 && sock.send('{"ping":1}'), 25_000)
@@ -253,20 +317,21 @@ export function startRelayHost({ origin, room, key, secret, routes, onStatus = (
     sock.onmessage = (ev) => {
       let msg
       try { msg = JSON.parse(String(ev.data)) } catch { return }
-      if (typeof msg?.id === 'number' && typeof msg.iv === 'string' && typeof msg.ct === 'string') void answer(msg)
+      if (typeof msg?.id === 'number' && typeof msg.iv === 'string' && typeof msg.ct === 'string') void answer(sock, msg)
     }
     sock.onclose = () => {
       clearInterval(ping)
       if (ws !== sock || closed) return
       onStatus('offline')
-      retry = setTimeout(connect, delay)
-      delay = Math.min(delay * 2, 30_000)
+      schedule()
     }
   }
   connect()
 
   return {
     stop() {
+      closed = true
+      if (typeof window !== 'undefined') window.removeEventListener('online', onOnline)
       clearInterval(ping)
       clearTimeout(retry)
       try { ws?.close(1000, 'Stopped sharing') } catch { /* closed */ }
