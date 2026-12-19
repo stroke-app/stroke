@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.4] - 2026-12-19
+
+### Changes
+- Stroke Pair: a stopped host stays stopped, backpressure, steadier Phone access (#502)
+
+
 ## [3.10.3] - 2026-12-19
 
 ### Changes
