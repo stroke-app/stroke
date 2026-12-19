@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { makePhoneRoutes, pairUrl } from './phone-host.js'
+import { describe, expect, it, vi } from 'vitest'
+import { makePhoneRoutes, pairUrl, OPEN_COOLDOWN_MS, OPEN_TIMEOUT_MS } from './phone-host.js'
 
 const conns = [
   { id: 'a', name: 'Prod', engine: 'postgres', database: 'app', host: 'db.example.com' },
@@ -74,5 +74,48 @@ describe('phone host routes', () => {
     const q = new URLSearchParams(u.hash.slice(1))
     expect(Object.fromEntries(q)).toEqual({ v: '1', host: 'h'.repeat(16), room: 'r'.repeat(22), key: 'k'.repeat(43), name: 'My Mac' })
     expect(link).not.toContain('s'.repeat(43))
+  })
+  it('fails fast for a while after a failed open, then tries again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const { deps } = shell(null)
+      let opens = 0
+      const r = makePhoneRoutes({
+        ...deps,
+        connections: () => [{ ...conns[0], id: 'broken' }],
+        open: async () => { opens++; throw new Error('Connection refused') },
+      })
+      await expect(r['/tables']({ connection: 'broken' })).rejects.toThrow(/refused/)
+      await expect(r['/tables']({ connection: 'broken' })).rejects.toThrow(/refused/)
+      expect(opens).toBe(1)
+      vi.advanceTimersByTime(OPEN_COOLDOWN_MS + 1)
+      await expect(r['/tables']({ connection: 'broken' })).rejects.toThrow(/refused/)
+      expect(opens).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives up on an open that hangs, and the next call still runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      let active = /** @type {string | null} */ (null)
+      const { deps } = shell(null)
+      const r = makePhoneRoutes({
+        ...deps,
+        activeId: () => active,
+        open: (id) => (id === 'a' ? new Promise(() => {}) : Promise.resolve().then(() => { active = id })),
+      })
+      const hung = r['/tables']({ connection: 'a' })
+      const next = r['/tables']({ connection: 'b' })
+      const both = Promise.allSettled([hung, next])
+      await vi.advanceTimersByTimeAsync(OPEN_TIMEOUT_MS + 1)
+      const [h, n] = await both
+      expect(h.status).toBe('rejected')
+      expect(n).toMatchObject({ status: 'fulfilled', value: [{ on: 'b' }] })
+      expect(active).toBe('b')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

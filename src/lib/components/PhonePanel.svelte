@@ -56,7 +56,7 @@
     if (!signIn) return;
     const timer = setInterval(() => {
       now = Date.now();
-      if (signIn && now >= signIn.expiresAt) signIn = null;
+      if (signIn && now >= signIn.expiresAt) clearInterval(timer);
     }, 1000);
     return () => clearInterval(timer);
   });
@@ -73,11 +73,17 @@
     try {
       if (phoneAccess.on) stopPhoneAccess();
       else await startPhoneAccess();
-      if (phoneAccess.error) toast.error(phoneAccess.error);
     } finally {
       toggling = false;
     }
   }
+
+  // The confirm step lapses by itself, so a stray click later can't reset.
+  $effect(() => {
+    if (!confirmReset) return;
+    const t = setTimeout(() => (confirmReset = false), 4000);
+    return () => clearTimeout(t);
+  });
 
   async function reset() {
     if (!confirmReset) { confirmReset = true; return; }
@@ -111,6 +117,7 @@
     await openUrl(APP_URL).catch(() => {});
   }
 
+  const expired = $derived(!!signIn && now >= signIn.expiresAt);
   const remaining = $derived.by(() => {
     if (!signIn) return "";
     const s = Math.max(0, Math.round((signIn.expiresAt - now) / 1000));
@@ -177,12 +184,18 @@
         </Button>
       </div>
 
+      {#if phoneAccess.error}
+        <p class="border-b border-border/30 px-6 py-3 text-ui-xs leading-snug text-destructive" role="alert">{phoneAccess.error}</p>
+      {/if}
+
       {#if phoneAccess.on}
         <!-- Pair by QR: works with or without an account. -->
         <div class="flex gap-5 border-b border-border/30 px-6 py-5">
           <div class="flex size-36 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white p-1.5">
             {#if pairQr}
               <img src={pairQr} alt="Pairing QR code for this computer" class="size-full" />
+            {:else}
+              <div class="size-full animate-pulse rounded-md bg-black/10" aria-hidden="true"></div>
             {/if}
           </div>
           <div class="flex min-w-0 flex-1 flex-col gap-2">
@@ -239,7 +252,7 @@
         </div>
         {#if signIn}
           <div class="flex items-center gap-4 rounded-lg border border-border/40 bg-muted/20 p-3">
-            <div class="size-28 shrink-0 overflow-hidden rounded-md bg-white p-1">
+            <div class={cn("size-28 shrink-0 overflow-hidden rounded-md bg-white p-1 transition-opacity", expired && "opacity-15")}>
               <img src={signIn.qr} alt="Sign-in QR code for the Stroke app" class="size-full" />
             </div>
             <div class="flex min-w-0 flex-1 flex-col gap-1">
@@ -248,8 +261,13 @@
                 {signIn.withKey ? "Your sync key goes along, encrypted, so the phone needs no passphrase." : "The phone asks for your sync passphrase once."}
               </p>
               <div class="flex items-center gap-2">
-                <span class="font-mono text-ui-xs tabular-nums text-muted-foreground">{remaining}</span>
-                <Button type="button" variant="ghost" size="sm" class="ml-auto" onclick={() => (signIn = null)}>Hide</Button>
+                {#if expired}
+                  <span class="text-ui-xs text-muted-foreground">Expired</span>
+                  <Button type="button" size="sm" class="ml-auto" disabled={signInBusy} onclick={() => void showSignIn()}>New code</Button>
+                {:else}
+                  <span class="font-mono text-ui-xs tabular-nums text-muted-foreground">{remaining}</span>
+                  <Button type="button" variant="ghost" size="sm" class="ml-auto" onclick={() => (signIn = null)}>Hide</Button>
+                {/if}
               </div>
             </div>
           </div>
