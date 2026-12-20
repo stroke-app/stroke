@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.7] - 2026-12-20
+
+### Changes
+- Fix the connect dialog jumping sideways and editing the wrong connection (#508)
+
+
 ## [3.10.6] - 2026-12-19
 
 ### Changes
