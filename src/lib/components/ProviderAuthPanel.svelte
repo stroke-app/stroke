@@ -63,7 +63,9 @@
     <div class="relative size-8 shrink-0" aria-hidden="true">
       <div
         class={cn(
-          'flex size-8 items-center justify-center',
+          // The same tile as the Read-only row under it, so the two cards
+          // start their text on one edge.
+          'flex size-8 items-center justify-center rounded-lg border border-border/50 bg-muted/35',
           tone === 'error' && 'text-destructive',
         )}
       >

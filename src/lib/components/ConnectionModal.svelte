@@ -1056,6 +1056,18 @@
     if (entryMode === "manual") void tick().then(() => focusField("cn-host"));
   }
 
+  /**
+   * A tile on step 1. Going back from editing a saved connection and picking a
+   * different engine is a new connection: it kept `editingId`, so the header
+   * still read the old name and Save overwrote the saved entry with the new
+   * engine. The same engine keeps the edit.
+   * @param {string} id
+   */
+  function pickNew(id) {
+    if (editingId && id !== dbType) resetForm(null);
+    pickEngine(id);
+  }
+
   /** Back to the picker, keeping whatever has been typed so far. */
   // The mouse's back/forward buttons, inside the dialog.
   //
@@ -3241,7 +3253,7 @@
     if (["sqlite", "sqlite-memory", "duckdb", "duckdb-memory"].includes(dbType))
       return filePath || ":memory:";
     if (dbType === "libsql") return uriHost(libsqlUrl.replace(/^libsql:/, "https:")) || libsqlUrl || "—";
-    if (dbType === "d1") return databaseId ? `${databaseId.slice(0, 8)}…` : "—";
+    if (dbType === "d1") return databaseId ? name || `${databaseId.slice(0, 8)}…` : "—";
     if (dbType === "couchdb" || dbType === "elasticsearch" || dbType === "opensearch" || dbType === "neo4j") return couchUrl || "—";
     if (dbType === "influxdb") return [couchUrl, database].filter(Boolean).join(" · ") || "—";
     if (isCqlForm) return cqlHosts || "—";
@@ -4427,15 +4439,15 @@
              the title becomes that choice in step 2, with the back arrow as the
              way to change it - so there is never a form on screen for a database
              nobody has picked yet. -->
-          <!-- The header lines up with whatever is under it: the tile column on
-               step 1, the full-width form on step 2. -->
+          <!-- One column on every step: the header, the form and the footer
+               share max-w-6xl, so the back arrow, the cards and the footer
+               start on the same edge as the picker's title. The provider
+               step used to narrow to max-w-2xl and centre, and the whole page
+               jumped sideways on every pick. -->
           <!-- The same top inset on both steps, so going from the list to the
                form doesn't nudge the page up (it was pt-4, then pt-2). -->
           <div
-            class={cn(
-              "mx-auto w-full shrink-0 px-6 pt-3 md:px-10",
-              step === "form" && (isProvider || dbType === "d1") ? "max-w-2xl" : "max-w-6xl",
-            )}
+            class="mx-auto w-full max-w-6xl shrink-0 px-6 pt-3 md:px-10"
           >
             {#if step === "pick"}
               <!-- pe-6 keeps the rescan button clear of the dialog's own close
@@ -4755,7 +4767,7 @@
                           type="button"
                           disabled={off}
                           title={off ? `${d.label} - coming soon` : `${d.label} - ${d.desc}`}
-                          onclick={() => pickEngine(id)}
+                          onclick={() => pickNew(id)}
                           class={cn(
                             "group flex h-10 items-center gap-2.5 rounded-xl bg-muted/30 px-3 text-left outline-none transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
                             off
@@ -6212,7 +6224,7 @@
                       </div>
                     <!-- /manual column -->
                   {:else if isProvider}
-                    <div class="mx-auto mt-4 flex w-full max-w-2xl flex-col gap-3.5">
+                    <div class="flex w-full max-w-2xl flex-col gap-3.5">
                       <!-- Keyed on the provider so switching fully remounts the flow:
                          re-checks sign-in status and clears the previous provider's
                          database list (otherwise a stale pick hits the wrong account). -->
@@ -6246,7 +6258,7 @@
                       {@render readOnlyRow()}
                     </div>
                   {:else if dbType === "d1"}
-                    <div class="mx-auto mt-4 flex w-full max-w-2xl flex-col gap-3.5">
+                    <div class="flex w-full max-w-2xl flex-col gap-3.5">
                       {#key dbType}
                         <CloudflareLogin
                           onselect={connectD1Selection}
