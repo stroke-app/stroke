@@ -606,7 +606,7 @@
         subtitle={meta?.token?.help ?? `Paste your ${meta?.name} credentials.`}
         hint="Stored in this machine's keychain"
       >
-        {#snippet mark()}<DbIcon id={provider} class="size-5 shrink-0" />{/snippet}
+        {#snippet mark()}<DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />{/snippet}
         {#snippet action()}
           {#if meta?.token?.helpUrl}
             <Button
@@ -678,7 +678,7 @@
         subtitle="Opens your browser to authorize. Your {meta?.name} password never passes through Stroke."
         hint={meta?.signIn ?? ''}
       >
-        {#snippet mark()}<DbIcon id={provider} class="size-5 shrink-0" />{/snippet}
+        {#snippet mark()}<DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />{/snippet}
         {#snippet action()}
           <Button class="group" onclick={startAuth}>
             Sign in
@@ -698,7 +698,7 @@
         : `Approve Stroke in the ${meta?.name} tab in your browser. This page carries on by itself.`}
       timeout={300}
     >
-      {#snippet mark()}<DbIcon id={provider} class="size-5 shrink-0" />{/snippet}
+      {#snippet mark()}<DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />{/snippet}
       {#snippet action()}
         <Button variant="ghost" size="sm" onclick={cancelAuth}>Cancel</Button>
       {/snippet}
