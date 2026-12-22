@@ -18,9 +18,9 @@
   import Check from '@lucide/svelte/icons/check'
 
   /**
-   * @type {{ open?: boolean, connections?: { workspaceId?: string | null }[], onchanged?: () => void }}
+   * @type {{ open?: boolean, connections?: { workspaceId?: string | null }[], onchanged?: () => void, onclosed?: () => void }}
    */
-  let { open = $bindable(false), connections = [], onchanged = () => {} } = $props()
+  let { open = $bindable(false), connections = [], onchanged = () => {}, onclosed } = $props()
 
   let query = $state('')
   let editOpen = $state(false)
@@ -62,7 +62,16 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content showCloseButton={false} class="lit-sheet w-[min(30rem,calc(100vw-2rem))] gap-0 overflow-hidden p-0 sm:max-w-none">
+  <Dialog.Content
+    showCloseButton={false}
+    class="lit-sheet w-[min(30rem,calc(100vw-2rem))] gap-0 overflow-hidden p-0 sm:max-w-none"
+    onCloseAutoFocus={(e) => {
+      // bits-ui also calls this once while it opens.
+      if (open || !onclosed) return
+      e.preventDefault()
+      onclosed()
+    }}
+  >
     <Dialog.Title class="sr-only">Workspaces</Dialog.Title>
     <Dialog.Description class="sr-only">Switch, create, rename, recolour or delete workspaces</Dialog.Description>
     <div class="lit-sheet-body">

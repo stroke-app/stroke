@@ -15,6 +15,7 @@
    * so there it stays still.
    */
   import { detectOs } from '$lib/platform.js'
+  import { motionReduced } from '$lib/panel-motion.js'
 
   /**
    * @type {{
@@ -24,7 +25,7 @@
    */
   let { field, children, bar, strip, sources } = $props()
 
-  const rich = typeof window !== 'undefined' && detectOs() !== 'linux' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  const gpu = detectOs() !== 'linux'
 
   /** @type {HTMLElement | null} */
   let cardEl = $state(null)
@@ -34,7 +35,7 @@
   let frame = 0
   /** @param {PointerEvent} e */
   function follow(e) {
-    if (frame) return
+    if (frame || motionReduced()) return
     const { clientX, clientY } = e
     frame = requestAnimationFrame(() => {
       frame = 0
@@ -48,15 +49,15 @@
 
   /** Each keystroke lifts the light and lets it settle. */
   function pulse() {
-    if (rich) lightEl?.animate([{ opacity: 1 }, { opacity: 0.7 }], { duration: 700, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' })
+    if (gpu && !motionReduced()) lightEl?.animate([{ opacity: 1 }, { opacity: 0.7 }], { duration: 700, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' })
   }
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="backdrop relative min-h-0 flex-1 overflow-hidden" onpointermove={rich ? follow : undefined}>
+<div class="backdrop relative min-h-0 flex-1 overflow-hidden" onpointermove={gpu ? follow : undefined}>
   <div class="page h-full overflow-x-hidden overflow-y-auto overscroll-contain px-6">
     <div class="relative mx-auto flex min-h-0 w-full max-w-[42rem] flex-col">
-      <div bind:this={lightEl} class={['light', rich && 'grain']} aria-hidden="true">
+      <div bind:this={lightEl} class={['light', gpu && 'grain']} aria-hidden="true">
         <span class="glow"></span>
       </div>
 

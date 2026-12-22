@@ -4,7 +4,7 @@
   // in its colour with its initial). Counts are its connections, from the full
   // saved list. `mark` is the tile alone, for the title bar; `pill` adds the
   // name, for the connect card's field. `onclosed` takes the focus back when the
-  // menu closes without opening a dialog.
+  // menu, or a dialog opened from it, closes.
   import { workspaces, activeWorkspaceId, setActiveWorkspace, inWorkspace } from '$lib/stores/workspaces.js'
   import WorkspaceDialog from './WorkspaceDialog.svelte'
   import WorkspaceMark from './WorkspaceMark.svelte'
@@ -102,5 +102,5 @@
   </DropdownMenu.Content>
 </DropdownMenu.Root>
 
-<WorkspaceDialog bind:open={dialogOpen} workspace={editing} {onchanged} />
-<WorkspacesManager bind:open={managerOpen} {connections} {onchanged} />
+<WorkspaceDialog bind:open={dialogOpen} workspace={editing} {onchanged} {onclosed} />
+<WorkspacesManager bind:open={managerOpen} {connections} {onchanged} {onclosed} />

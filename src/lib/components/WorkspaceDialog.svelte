@@ -15,9 +15,10 @@
    *   open?: boolean,
    *   workspace?: import('$lib/stores/workspaces.js').Workspace | null,
    *   onchanged?: () => void,
+   *   onclosed?: () => void,
    * }}
    */
-  let { open = $bindable(false), workspace = null, onchanged = () => {} } = $props()
+  let { open = $bindable(false), workspace = null, onchanged = () => {}, onclosed } = $props()
 
   let name = $state('')
   let color = $state(/** @type {import('$lib/stores/workspaces.js').ColorId} */ ('blue'))
@@ -55,7 +56,16 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content showCloseButton={false} class="lit-sheet w-[min(26rem,calc(100vw-2rem))] gap-0 overflow-hidden p-0 sm:max-w-none">
+  <Dialog.Content
+    showCloseButton={false}
+    class="lit-sheet w-[min(26rem,calc(100vw-2rem))] gap-0 overflow-hidden p-0 sm:max-w-none"
+    onCloseAutoFocus={(e) => {
+      // bits-ui also calls this once while it opens.
+      if (open || !onclosed) return
+      e.preventDefault()
+      onclosed()
+    }}
+  >
     <form onsubmit={(e) => { e.preventDefault(); submit() }}>
       <div class="lit-sheet-body flex flex-col gap-5 px-5 pt-5 pb-5">
         <div>

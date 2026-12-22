@@ -443,8 +443,8 @@ that are the list's tabs.
   light ones, where blue over cream or grey turns to mud. The light themes have no
   accent on the edge or the logo either. It never takes the engine's colour:
   red behind Redis reads as an error. On macOS and Windows it answers typing and
-  follows the pointer along the edge. It stays still on Linux and with reduced
-  motion.
+  follows the pointer along the edge, unless Stroke's Motion setting (or the OS's,
+  on System) says reduced. It stays still on Linux.
 - The dark themes get no shadow. Without a GPU a large blur is redrawn on every
   keystroke and doubled the frame time.
 - Rows are `h-10 rounded-lg`: engine mark in its own tint, name, `Engine · where`,
