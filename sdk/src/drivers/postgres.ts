@@ -135,7 +135,8 @@ export function postgresJs(sql: any): Driver {
       const conn: Conn = {
         simple: (q) => c.unsafe(q).simple(),
         one: async (q, params = []) => {
-          const r = await c.unsafe(q, params).raw()
+          // Without this it sends a text with no parameters in the way that allows several statements.
+          const r = await c.unsafe(q, params, { simple: false }).raw()
           return {
             fields: (r.columns ?? []).map((f: any) => ({ name: f.name, oid: f.type })),
             rows: [...r].map((row: (Uint8Array | null)[]) => row.map((v) => (v === null ? null : new TextDecoder().decode(v)))),

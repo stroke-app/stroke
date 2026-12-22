@@ -279,11 +279,13 @@ export async function openPostgres(uri, { readOnly = false } = {}) {
  */
 export async function openMysql(uri, { readOnly = false } = {}) {
   const mysql = await import('mysql2/promise')
-  const pool = mysql.createPool({ uri: uri.replace(/^(mariadb|mysql2):/i, 'mysql:'), connectionLimit: 4, dateStrings: true, supportBigNumbers: true, bigNumberStrings: true, connectTimeout: 15_000 })
+  // What the address says beats an option given here, so this one has to come out of it.
+  const one = uri.replace(/^(mariadb|mysql2):/i, 'mysql:').replace(/([?&])multipleStatements=[^&]*&?/gi, '$1')
+  const pool = mysql.createPool({ uri: one, connectionLimit: 4, dateStrings: true, supportBigNumbers: true, bigNumberStrings: true, connectTimeout: 15_000 })
   await (await pool.getConnection()).release()
   /**
    * Every query this engine runs. Read-only (a shared studio): one statement
-   * per call (mysql2 keeps multipleStatements off) inside its own
+   * per call (multipleStatements is off, whatever the address says) inside its own
    * `START TRANSACTION READ ONLY`, always rolled back.
    * @param {any} cfg @param {unknown[]} [values]
    */

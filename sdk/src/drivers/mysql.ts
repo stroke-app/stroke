@@ -49,6 +49,8 @@ export function mysql2(given: any): Driver {
         const out: Raw[] = []
         if (mode !== 'raw') await c.query(mode === 'read' ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION')
         for (const s of steps) {
+          // Such a pool would run `select 1; commit; delete ...` whole, and the transaction is what makes this a read.
+          if (mode === 'read' && cfg.multipleStatements && s.sql.includes(';')) throw new Error('This connection takes several statements at once, so a read can\'t have a semicolon in it, not even in quotes.')
           if (s.max !== undefined) await c.query(`SET SESSION sql_select_limit = ${s.max}`)
           let answer
           try {

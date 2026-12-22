@@ -16,6 +16,9 @@ interface Token {
 
 const WORD = /[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*/y
 
+/** A dollar quote's opening, whose name can be of any length and in any alphabet. */
+const TAG = /\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/y
+
 /** The end of a quoted run that starts at `i`. The quote doubled is the quote itself. */
 function endQuote(s: string, i: number, q: string, backslash: boolean) {
   for (let j = i + 1; j < s.length; j++) {
@@ -33,9 +36,10 @@ function* tokens(s: string, dialect: Dialect): Generator<Token> {
   for (let i = 0; i < s.length; ) {
     const c = s[i]!
     if (/\s/.test(c)) i++
-    else if ((c === '-' && s[i + 1] === '-') || (c === '#' && dialect === 'mysql')) {
-      const e = s.indexOf('\n', i)
-      i = e < 0 ? s.length : e + 1
+    // In MySQL `5--1` is a sum: a comment needs a space after the dashes.
+    else if ((c === '-' && s[i + 1] === '-' && (dialect !== 'mysql' || /^[\0-\x20\x7f]?$/.test(s.slice(i + 2, i + 3)))) || (c === '#' && dialect === 'mysql')) {
+      // Postgres ends one at a carriage return too.
+      while (i < s.length && s[i] !== '\n' && (s[i] !== '\r' || dialect !== 'postgres')) i++
     } else if (c === '/' && s[i + 1] === '*') {
       // MySQL runs what is inside /*! ... */, so it has to be read, not skipped.
       if (dialect === 'mysql' && (s[i + 2] === '!' || s.startsWith('M!', i + 2))) {
@@ -52,7 +56,7 @@ function* tokens(s: string, dialect: Dialect): Generator<Token> {
         else j++
       }
       i = j
-    } else if (c === "'" || c === '"' || c === '`') {
+    } else if (c === "'" || c === '"' || (c === '`' && dialect !== 'postgres')) {
       // In Postgres a backslash escapes only in E'...'; SQLite has none.
       const e = dialect === 'mysql' ? c !== '`' : dialect === 'postgres' && c === "'" && /(^|[^\w$])e$/i.test(s.slice(Math.max(0, i - 2), i))
       const end = endQuote(s, i, c, e)
@@ -62,8 +66,8 @@ function* tokens(s: string, dialect: Dialect): Generator<Token> {
       const e = s.indexOf(']', i)
       yield { t: '"', depth, at: i }
       i = e < 0 ? s.length : e + 1
-    } else if (c === '$' && dialect === 'postgres' && /^\$([A-Za-z_]\w*)?\$/.test(s.slice(i, i + 66))) {
-      const tag = /^\$([A-Za-z_]\w*)?\$/.exec(s.slice(i, i + 66))![0]
+    } else if (c === '$' && dialect === 'postgres' && (TAG.lastIndex = i, TAG.test(s))) {
+      const tag = s.slice(i, TAG.lastIndex)
       const e = s.indexOf(tag, i + tag.length)
       yield { t: "'", depth, at: i }
       i = e < 0 ? s.length : e + tag.length
