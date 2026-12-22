@@ -472,10 +472,8 @@ that are the list's tabs.
 
 - Engines and providers are cards (`EngineCard.svelte`): `h-21` with a second line
   that says what a provider runs, `h-11` for a plain engine. A green dot means
-  signed in. The highlighted card has its border in the engine's own colour and a
-  thin smoke (`smoke.js`) just outside it. The card's face does not change, and the
-  smoke stays within about 15px, because the cards around it have text. It moves for
-  12 seconds and stops. With Motion reduced it is one still picture.
+  signed in. The highlighted card has its border in the engine's own colour, over
+  the same grey as a highlighted row. No glow and no effect round it.
 - The first-run tour (`Onboarding.svelte`) is this page: the same backdrop and card
   at the same place, so its last step becomes the connect page without a move.
 

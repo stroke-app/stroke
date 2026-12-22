@@ -188,10 +188,6 @@
 
   /** @type {HTMLElement | null} */
   let listEl = $state(null)
-  let listH = $state(0)
-  let gridH = $state(0)
-  /** The cards fit without scrolling, so their smoke may leave the list. */
-  const roomy = $derived(view === 'providers' && gridH > 0 && gridH <= listH)
   // Back from a form: the row it was opened from is in view again.
   onMount(() => {
     if (activeId) document.getElementById(domId(activeId))?.scrollIntoView({ block: 'nearest' })
@@ -385,8 +381,7 @@
 {/snippet}
 
 {#snippet engineGrid(/** @type {Engine[]} */ list)}
-  <!-- Clipped, or the smoke of a card in the last row would make the list longer. -->
-  <div bind:offsetHeight={gridH} class={cn('grid gap-2 p-2', searching && '-mx-2', !roomy && 'overflow-clip', view === 'providers' ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3')}>
+  <div class={cn('grid gap-2 p-2', searching && '-mx-2', view === 'providers' ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3')}>
     {#each list as e (e.value)}
       {@const id = `engine-${e.value}`}
       <EngineCard id={domId(id)} engine={view === 'providers' ? e : { ...e, runs: undefined }} on={active?.id === id} onpick={() => onpick(e.value)} />
@@ -457,8 +452,7 @@
           role="listbox"
           aria-label="Databases"
           tabindex="-1"
-          bind:clientHeight={listH}
-          class={cn('min-h-0 flex-1 outline-none', roomy ? 'overflow-visible' : 'results overflow-y-auto overscroll-contain', !searching && engineRows.length ? 'cards' : 'px-2 pb-2')}
+          class={cn('results min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none', (searching || !engineRows.length) && 'px-2 pb-2')}
           onpointermove={point}
           oncontextmenu={(e) => {
             const key = /** @type {HTMLElement} */ (e.target).closest?.('[data-row]')?.getAttribute('data-row') ?? ''
@@ -623,6 +617,4 @@
 <style>
   /* The last few pixels fade, so a row cut by the edge reads as more to scroll. */
   .results { mask-image: linear-gradient(to bottom, #000 calc(100% - 0.75rem), transparent); }
-  /* A card at the top is as close to the edge, and has smoke. */
-  .results.cards { mask-image: linear-gradient(to bottom, transparent, #000 0.5rem calc(100% - 0.75rem), transparent); }
 </style>

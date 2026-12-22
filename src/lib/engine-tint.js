@@ -69,7 +69,7 @@ export function engineTint(id) {
   return ENGINE_TINT[id] ?? "text-muted-foreground";
 }
 
-/** The providers' own brand colours, for the light round a selected card. */
+/** The providers' own brand colours, for the border of a highlighted card. */
 const BRAND = {
   neon: '#00e599',
   supabase: '#3ecf8e',
@@ -85,7 +85,7 @@ const BRAND = {
   d1: '#f6821f',
 }
 
-/** The colour an engine's card lights up in, as CSS. @param {string} id */
+/** The border colour of an engine's highlighted card, as CSS. @param {string} id */
 export function engineGlow(id) {
   if (id in BRAND) return BRAND[/** @type {keyof typeof BRAND} */ (id)]
   const names = [...engineTint(id).matchAll(/text-([a-z]+-\d{3})/g)]
