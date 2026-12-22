@@ -1,0 +1,65 @@
+# The studio package (sdk/) and the strokedb command (cli/): types, sizes, and
+# the tests against real databases and real browsers.
+
+name: Studio package
+
+on:
+  pull_request:
+    paths: [sdk/**, cli/**, .github/workflows/sdk.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: pw, POSTGRES_DB: app }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env: { MYSQL_ROOT_PASSWORD: pw, MYSQL_DATABASE: app }
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -ppw" --health-interval 3s --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env: { MARIADB_ROOT_PASSWORD: pw, MARIADB_DATABASE: app }
+        ports: ['3307:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 3s --health-retries 30
+    env:
+      TEST_PG: postgres://postgres:pw@127.0.0.1:5432/app
+      TEST_MYSQL: mysql://root:pw@127.0.0.1:3306/app?allowPublicKeyRetrieval=true
+      TEST_MARIA: mariadb://root:pw@127.0.0.1:3307/app
+    defaults:
+      run: { working-directory: sdk }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build && npm run size
+      - run: npm test
+      # Outside the package, so its lock file stays about the package.
+      - name: Browsers
+        working-directory: ${{ runner.temp }}
+        run: npm i playwright-core@1 && npx playwright-core install --with-deps chromium firefox webkit
+      - name: The page in each browser
+        env: { TEST_PLAYWRIGHT: '${{ runner.temp }}/node_modules/playwright-core' }
+        run: |
+          for b in chromium firefox webkit; do TEST_BROWSER=$b node --test test/page.test.ts; done
+      - name: The command
+        working-directory: cli
+        run: npm i --no-save ../sdk && npm test

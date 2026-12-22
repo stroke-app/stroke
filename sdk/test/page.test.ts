@@ -1,7 +1,7 @@
 /**
- * The page in a real browser. It needs two paths, so it only runs when they are given:
- * TEST_PLAYWRIGHT=<folder of playwright-core> TEST_CHROME=<chrome> npm test
- * With TEST_BROWSER=firefox or webkit it uses the copy Playwright installed.
+ * The page in a real browser. Playwright is not a dependency, so this only runs when told where it is:
+ * TEST_PLAYWRIGHT=<folder of playwright-core> npm test
+ * TEST_BROWSER is chromium, firefox or webkit. TEST_CHROME=<chrome> uses that one instead of Playwright's.
  */
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
@@ -13,7 +13,7 @@ import { createStudio } from '../src/index.ts'
 const { TEST_PLAYWRIGHT: lib, TEST_CHROME: executablePath, TEST_BROWSER: kind = 'chromium' } = process.env
 const chromium = kind === 'chromium'
 
-describe('page', { skip: !lib || (chromium && !executablePath), concurrency: 4 }, () => {
+describe('page', { skip: !lib, concurrency: 4 }, () => {
   let browser: any
   const servers: Server[] = []
   before(async () => {
