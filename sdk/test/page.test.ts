@@ -136,7 +136,33 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.keyboard.press('Control+s')
     await p.waitForSelector('.savebar', { state: 'detached' })
     assert.deepEqual({ ...get("select age, twice from users where name = 'New'") }, { age: 41, twice: 82 })
+    assert.equal(await p.locator('.toasts .bad').count(), 0, 'an old refusal does not stay beside a save')
     await done()
+  })
+
+  it('keeps the edits when the server goes away, and reads again when it is back', async () => {
+    const { p, cell, shows, ready, view } = await open('?table=users')
+    await ready()
+    await p.route('**/api/{save,rows}', (r: any) => r.abort())
+    await (await cell(2, 'name')).dblclick()
+    await p.keyboard.type('Kept')
+    await p.keyboard.press('Enter')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector('.toasts .bad >> text="Not saved"')
+    await p.click('[title="Add a row"]')
+    await p.keyboard.press('Control+s')
+    // A new row may have gone in before the line broke. Saying it did not would be a guess.
+    await p.waitForSelector('.toasts .bad >> text="Perhaps not saved"')
+    const [bar, note] = [await p.locator(`${view}.savebar`).boundingBox(), await p.locator('.toasts .bad').boundingBox()]
+    assert.ok(note.y + note.height <= bar.y, 'the notice is not over Save')
+    await shows(3, 'name', 'Kept')
+    await p.click('.side nav >> text=posts')
+    await p.waitForSelector(`${view}.note.bad`)
+    await p.click('.tabs [role=tab] >> nth=0')
+    await p.unroute('**/api/{save,rows}')
+    await p.click('.tabs [role=tab] >> nth=1')
+    await ready()
+    await p.context().close()
   })
 
   // WebKit without a window has no clipboard to paste from.

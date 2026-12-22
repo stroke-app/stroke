@@ -122,10 +122,10 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     g.setSort(m.sort.peek())
   })
   useSignalEffect(() => { m.tick.value; grid.current?.refresh() })
-  // Rows changed elsewhere: read them again once this is in front, unless there are edits to keep.
+  // Rows changed elsewhere, or could not be read: read them again once this is in front, unless there are edits to keep.
   const seen = useRef(touched.peek())
   useSignalEffect(() => {
-    if (activeId.value !== tab.id || seen.current === touched.value) return
+    if (activeId.value !== tab.id || (seen.current === touched.value && !m.error.peek())) return
     seen.current = touched.value
     if (!m.changes.peek()) void m.reload(true)
   })

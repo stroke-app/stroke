@@ -1,7 +1,8 @@
 /** The rows of one table as the page holds them: loaded a part at a time, with edits kept apart until they are saved. */
 import { signal, type Signal } from '@preact/signals'
 import type { Cell, Change, Column, Filter, RowsRequest, SchemaTable, Sort, Values } from '../src/protocol.ts'
-import { api, complain, find, keyOf, learn, reloadTables, tables, toast, unsaved, type TableView } from './state.ts'
+import { ApiError } from './api.ts'
+import { api, complain, find, keyOf, learn, reloadTables, tables, toast, toasts, unsaved, type TableView } from './state.ts'
 
 const FIRST = 100
 const NEXT = 400
@@ -288,6 +289,8 @@ export class Rows {
     const changes = this.pending()
     if (!changes.length || this.saving.value) return false
     this.saving.value = true
+    // What was wrong the last time is no longer news.
+    toasts.value = toasts.value.filter((t) => !t.bad)
     try {
       await api.save(changes)
       const counted = changes.some((c) => c.op !== 'update')
@@ -297,7 +300,9 @@ export class Rows {
       if (counted) void reloadTables()
       return true
     } catch (e) {
-      complain('Not saved', e)
+      // With no answer, or a proxy's, the save may have gone through before the line broke. Only new rows would be there twice.
+      const twice = e instanceof ApiError && (e.offline || e.status > 501) && changes.some((c) => c.op === 'insert')
+      complain(twice ? 'Perhaps not saved' : 'Not saved', twice ? `${e.message} The new rows may be in the table already: look before you save again.` : e)
       return false
     } finally {
       this.saving.value = false
