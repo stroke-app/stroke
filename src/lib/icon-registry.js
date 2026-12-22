@@ -80,6 +80,7 @@ import ChevronsUp from '@lucide/svelte/icons/chevrons-up'
 import Cloud from '@lucide/svelte/icons/cloud'
 import Command from '@lucide/svelte/icons/command'
 import HardDrive from '@lucide/svelte/icons/hard-drive'
+import Laptop from '@lucide/svelte/icons/laptop'
 import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard'
 import LockOpen from '@lucide/svelte/icons/lock-open'
 import Moon from '@lucide/svelte/icons/moon'
@@ -164,7 +165,7 @@ import {
   FlashIcon, Settings01Icon, Maximize01Icon, FilterIcon, MoreHorizontalIcon,
   Menu01Icon, FolderOpenIcon, Folder01Icon, FolderAddIcon, FileScriptIcon, Archive01Icon, CircleArrowUp01Icon, ArrowDownDoubleIcon,
   ArrowLeftDoubleIcon, ArrowRightDoubleIcon, ArrowUpDoubleIcon, CloudIcon, CommandIcon,
-  HardDriveIcon, DashboardSquare02Icon, SquareUnlock01Icon, Moon02Icon, RadioIcon,
+  HardDriveIcon, LaptopIcon, DashboardSquare02Icon, SquareUnlock01Icon, Moon02Icon, RadioIcon,
   ServerStack01Icon, Settings02Icon, Sun03Icon, ArrowTurnBackwardIcon, Unlink01Icon,
   WifiConnected01Icon, WifiDisconnected01Icon, TestTubeIcon, WorkflowSquare02Icon,
   Share08Icon, GitCompareIcon, GitMergeIcon, PuzzleIcon, PlugSocketIcon, NoteEditIcon, ChartBarLineIcon, GlobalIcon, UserMultipleIcon,
@@ -251,6 +252,7 @@ export const ICON_MAP = {
   'cloud':          { lucide: Cloud,         huge: CloudIcon },
   'command':        { lucide: Command,       huge: CommandIcon },
   'hard-drive':     { lucide: HardDrive,     huge: HardDriveIcon },
+  'laptop':         { lucide: Laptop,        huge: LaptopIcon },
   'layout-dashboard':{ lucide: LayoutDashboard, huge: DashboardSquare02Icon },
   'lock-open':      { lucide: LockOpen,      huge: SquareUnlock01Icon },
   'moon':           { lucide: Moon,          huge: Moon02Icon },

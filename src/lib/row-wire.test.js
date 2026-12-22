@@ -100,6 +100,11 @@ describe('row-wire binary TableRows decoder', () => {
     expect(decoded.rows).toEqual([['x'], ['y', 99]])
   })
 
+  it('keeps text exactly, around the length where the decoder changes and past ASCII', () => {
+    const row = ['', 'a', 'x'.repeat(15), 'x'.repeat(16), 'x'.repeat(17), 'naïve', 'é', '日本', '\u0000\u007f\u0080', '\ufeffbom', '\ufeff' + 'y'.repeat(300), 'tail😀']
+    expect(decodeTableRowsBinary(buildWire({ columns: [], total: 1 }, [row])).rows).toEqual([row])
+  })
+
   it('rejects truncated or corrupted headers', () => {
     expect(() => decodeTableRowsBinary(new Uint8Array(8))).toThrow(/truncated/i)
     expect(() => decodeTableRowsBinary(new Uint8Array(24))).toThrow(/magic/i)

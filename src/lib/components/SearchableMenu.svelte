@@ -44,6 +44,9 @@
     /** The value chosen now. With nothing typed the menu opens on that row,
      *  scrolled into view, instead of the first one. */
     current = undefined,
+    /** As high as this many rows whatever the list holds, for a menu whose header
+     *  changes the list: it would grow and shrink under the pointer. */
+    minRows = 0,
   } = $props();
 
   let search = $state("");
@@ -199,7 +202,7 @@
         contentClass,
       )}
     >
-      <Command.Root loop shouldFilter={false} bind:value={highlighted} class="flex max-h-72 flex-col">
+      <Command.Root loop shouldFilter={false} bind:value={highlighted} class={cn("flex flex-col", minRows ? "max-h-112" : "max-h-72")}>
         <!-- Input stays mounted (Command needs it for keyboard nav) but is only
              shown for longer lists; short menus hide it and are just scannable. -->
         <!-- The shared outlined search box (DESIGN_SYSTEM.md), inset in the
@@ -220,7 +223,7 @@
           </Command.Input>
         </div>
         {@render header?.()}
-        <Command.List bind:ref={listEl} class="sm-item-list min-h-0 flex-1 overflow-y-auto p-1">
+        <Command.List bind:ref={listEl} class="sm-item-list min-h-0 flex-1 overflow-y-auto p-1" style={minRows ? `flex: none; height: calc(${minRows} * 1.9rem + 0.5rem)` : undefined}>
           <Command.Empty class="px-2 py-5 text-center text-ui-xs text-muted-foreground">{empty}</Command.Empty>
           {#each shown as it, i (it.value)}
             <!-- Group labels (plain case, per the menu recipe) when the list is

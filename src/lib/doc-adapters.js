@@ -941,7 +941,9 @@ export function docGrid(docs, keys, timeColumns = []) {
       const f = docField(d?.[n])
       if (f.type) {
         const t = types[i]
-        types[i] = !t || t === f.type ? f.type : (t === 'int' && f.type === 'double') || (t === 'double' && f.type === 'int') ? 'double' : 'mixed'
+        // The same integer field, short in one document and past 2^53 in another.
+        const ints = (t === 'int' && f.type === 'long') || (t === 'long' && f.type === 'int')
+        types[i] = !t || t === f.type ? f.type : ints ? 'long' : (t === 'int' && f.type === 'double') || (t === 'double' && f.type === 'int') ? 'double' : 'mixed'
       }
       return f.value
     }),

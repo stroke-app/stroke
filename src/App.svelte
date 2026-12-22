@@ -118,7 +118,7 @@
 <ZoomIndicator />
 <Toaster
   position={$toastPosition}
-  offset={{ top: '42px', bottom: '40px', left: '16px', right: '16px' }}
+  offset={{ top: 'calc(var(--app-titlebar-h, 38px) + 8px)', bottom: 'calc(var(--app-statusbar-h, 32px) + 8px)', left: '12px', right: '12px' }}
   closeButton
 />
 <AppErrorBoundary>

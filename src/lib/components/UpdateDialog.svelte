@@ -109,8 +109,21 @@
     } else if (status === 'idle') {
       let v = ''
       try { v = await (await import('@tauri-apps/api/app')).getVersion() } catch { /* dev */ }
-      toast.success('Stroke is up to date', { description: v ? `You're on v${v}.` : undefined })
+      toast.success('Stroke is up to date', {
+        key: 'up-to-date',
+        description: v ? `You're on v${v}.` : undefined,
+        duration: 8000,
+        action: { label: 'Star us on GitHub', icon: 'star', onClick: () => void openRepo() },
+      })
     }
+  }
+
+  async function openRepo() {
+    const url = 'https://github.com/stroke-app/stroke'
+    try {
+      const { openUrl } = await import('@tauri-apps/plugin-opener')
+      await openUrl(url)
+    } catch { window.open(url, '_blank', 'noopener') }
   }
 
   // Settings → Updates shows the same state.

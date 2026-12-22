@@ -23,7 +23,34 @@ const TAG_STR_SHORT = 5
 const TAG_STR_LONG = 6
 const TAG_JSON = 7
 
-const utf8 = new TextDecoder()
+// Without ignoreBOM a cell that starts with U+FEFF would lose it, and saving the
+// row would then write the shortened text back.
+const utf8 = new TextDecoder('utf-8', { ignoreBOM: true })
+
+/** Up to this many bytes, building the string by hand beats a TextDecoder call. */
+const SHORT_TEXT = 16
+
+/**
+ * One text cell. A `TextDecoder.decode` call costs about 1 µs in WebKit however
+ * short the text is, and most cells are ids, dates and statuses: for those,
+ * appending the characters is about six times faster. Anything that is not
+ * plain ASCII goes to the decoder.
+ * @param {Uint8Array} bytes @param {number} at @param {number} len
+ */
+function readText(bytes, at, len) {
+  const end = at + len
+  if (len <= SHORT_TEXT) {
+    let s = ''
+    let i = at
+    for (; i < end; i++) {
+      const c = bytes[i]
+      if (c > 127) break
+      s += String.fromCharCode(c)
+    }
+    if (i === end) return s
+  }
+  return utf8.decode(bytes.subarray(at, end))
+}
 
 /**
  * Decode a `STRW` v1 binary buffer (`ArrayBuffer` or `Uint8Array`) into a
@@ -80,14 +107,14 @@ export function decodeTableRowsBinary(input) {
           break
         case TAG_STR_SHORT: {
           const len = bytes[pos++]
-          row[c] = len === 0 ? '' : utf8.decode(bytes.subarray(pos, pos + len))
+          row[c] = readText(bytes, pos, len)
           pos += len
           break
         }
         case TAG_STR_LONG: {
           const len = view.getUint32(pos, true)
           pos += 4
-          row[c] = len === 0 ? '' : utf8.decode(bytes.subarray(pos, pos + len))
+          row[c] = readText(bytes, pos, len)
           pos += len
           break
         }

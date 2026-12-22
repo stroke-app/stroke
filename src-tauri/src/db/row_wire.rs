@@ -100,6 +100,14 @@ fn encode_cell(cell: &Value, out: &mut Vec<u8>) -> Result<(), String> {
                     out.extend_from_slice(&i32_val.to_le_bytes());
                     return Ok(());
                 }
+                // The f64 below would round it, and a rounded key edits another
+                // row. The engines already ship these as text; this holds for
+                // any that doesn't.
+                if i.unsigned_abs() > super::pg_wire::JS_MAX_SAFE_INT {
+                    return encode_cell(&Value::String(i.to_string()), out);
+                }
+            } else if let Some(u) = n.as_u64() {
+                return encode_cell(&Value::String(u.to_string()), out);
             }
             if let Some(f) = n.as_f64() {
                 out.push(TAG_F64);
@@ -177,6 +185,19 @@ mod tests {
         assert_eq!(meta["primaryKey"][0], "id");
         let col_count = u32::from_le_bytes(bytes[16 + meta_len..20 + meta_len].try_into().unwrap());
         assert_eq!(col_count, 5);
+    }
+
+    #[test]
+    fn integers_past_js_precision_travel_as_text() {
+        for (n, want) in [(json!(9_007_199_254_740_993_i64), "9007199254740993"), (json!(i64::MIN), "-9223372036854775808"), (json!(u64::MAX), "18446744073709551615")] {
+            let mut out = Vec::new();
+            encode_cell(&n, &mut out).unwrap();
+            assert_eq!(out[0], TAG_STR_SHORT);
+            assert_eq!(&out[2..], want.as_bytes());
+        }
+        let mut out = Vec::new();
+        encode_cell(&json!(9_007_199_254_740_991_i64), &mut out).unwrap();
+        assert_eq!(out[0], TAG_F64);
     }
 
     #[test]

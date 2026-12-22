@@ -2,28 +2,21 @@
   // One-flow provider sign-in: authorize (OAuth) or paste a token, list every
   // database on the account, and hand a ready-to-connect spec to the parent.
   // Generalized from CloudflareLogin.svelte across all provider adapters.
-  import { onMount, onDestroy } from 'svelte'
+  import { onMount, onDestroy, tick } from 'svelte'
   import Check from '@lucide/svelte/icons/check'
-  import Loader2 from '@lucide/svelte/icons/loader-2'
-  import LogOut from '@lucide/svelte/icons/log-out'
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle'
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw'
   import ArrowRight from '@lucide/svelte/icons/arrow-right'
-  import Plus from '@lucide/svelte/icons/plus'
   import ExternalLink from '@lucide/svelte/icons/external-link'
   import DbIcon from './DbIcon.svelte'
   import ProviderCreateDatabase from './ProviderCreateDatabase.svelte'
   import { createSpec, CREATE_ELSEWHERE } from '$lib/provider-create.js'
   import ProviderAuthPanel from './ProviderAuthPanel.svelte'
+  import { PILL, SUBMIT_PILL } from './connect-pills.js'
   import { Button } from '$lib/components/ui/button/index.js'
   import ConfirmDialog from './ConfirmDialog.svelte'
   import { Input } from '$lib/components/ui/input/index.js'
   import PasswordInput from './PasswordInput.svelte'
-  import ChevronDown from '@lucide/svelte/icons/chevron-down'
-  import SearchableMenu from './SearchableMenu.svelte'
-  import KeyRound from '@lucide/svelte/icons/key-round'
-  import Eye from '@lucide/svelte/icons/eye'
-  import EyeOff from '@lucide/svelte/icons/eye-off'
+  import ProviderDatabases from './ProviderDatabases.svelte'
   import { cn } from '$lib/utils.js'
   import { engineTint } from '$lib/engine-tint.js'
   import { toast } from '$lib/components/ui/sonner/toast.svelte.js'
@@ -54,6 +47,8 @@
      */
     onselect = () => {},
     ondisconnect = () => {},
+    /** The step on screen, for the line under the card. */
+    onphase = (/** @type {string} */ _phase) => {},
     /**
      * Look up the saved connection for a database, by the provider's own
      * reference (`db_ref`), so picking it again connects with no API call and
@@ -74,9 +69,11 @@
   } = $props()
 
   const meta = $derived(providerMeta(provider))
+  const LABEL = 'mb-1.5 block text-ui-xs font-medium text-foreground/80'
 
-  /** @type {'idle'|'authorizing'|'fetching'|'selecting'|'building'|'password'|'error'} */
-  let phase = $state('idle')
+  /** @type {'checking'|'idle'|'authorizing'|'fetching'|'selecting'|'building'|'password'|'error'} */
+  let phase = $state('checking')
+  $effect(() => onphase(creatingDb && phase === 'selecting' ? 'creating' : phase))
   let errorMsg = $state('')
   let tokenInput = $state('')
   const tokenFields = $derived(meta?.token?.fields ?? [])
@@ -98,7 +95,6 @@
   /** Resolved spec awaiting a password (providers that don't expose it, e.g. Supabase). */
   let resolved = $state(/** @type {import('$lib/providers.js').ProviderConnection | null} */ (null))
   let pw = $state('')
-  let showPw = $state(false)
 
   /** @type {import('$lib/providers.js').ProviderDatabase[]} */
   let databases = $state([])
@@ -108,24 +104,7 @@
   // Picking is always yours, even with one database on the account: opening it
   // unasked connected to something you may only have wanted to look at.
 
-  // `SearchableMenu` owns the query, the filtering and the keyboard: the input
-  // autofocuses on open, Arrow keys move the highlight, Enter selects, Esc closes.
-  // This file used to hand-roll all of that around an always-open list, which is
-  // why the same picker behaved differently here and in the D1 flow.
-  //
-  // `value` is the db_ref because that is what selection needs, and cmdk scores a
-  // row against its value and keywords rather than its rendered content — so the
-  // label goes in `keywords` too, or typing a database's name would filter it out.
-  const dbItems = $derived(
-    databases.map((d) => ({
-      value: d.db_ref,
-      label: d.name,
-      keywords: d.region ? [d.name, d.region] : [d.name],
-      region: d.region,
-      kind: d.kind,
-    })),
-  )
-  const selectedDbName = $derived(databases.find((d) => d.db_ref === selectedRef)?.name ?? '')
+  const dbItems = $derived(databases.map((d) => ({ value: d.db_ref, label: d.name, meta: d.region })))
 
   /**
    * The provider's credential fields as words for a sentence: "team access
@@ -180,8 +159,10 @@
       if (status.connected) {
         phase = 'fetching'
         await loadDatabases()
+        return
       }
-    } catch { /* stay idle */ }
+    } catch { /* not signed in */ }
+    if (phase === 'checking') phase = 'idle'
   })
 
   // Unmounting mid-authorize (dialog closed, provider switched via {#key}) must
@@ -417,6 +398,23 @@
   const elsewhere = $derived(CREATE_ELSEWHERE[provider] ?? null)
   /** The create form is open in place of the picker. */
   let creatingDb = $state(false)
+  /** @type {ReturnType<typeof ProviderCreateDatabase> | null} */
+  let createEl = $state(null)
+
+  /** Back from a step inside this page. False when there is none, and Back leaves it. */
+  export function stepBack() {
+    if (phase === 'authorizing') { cancelAuth(); return true }
+    if (phase === 'password') { leavePassword(); return true }
+    if (creatingDb && phase === 'selecting') return createEl?.stepBack() ?? false
+    return false
+  }
+
+  function leavePassword() {
+    phase = 'selecting'
+    selectedRef = ''
+    resolved = null
+    pw = ''
+  }
 
   /**
    * The new database is ready: refresh the list so it shows, then connect to
@@ -511,7 +509,6 @@
       // about the others: keep the picker and report it in a toast, so the next
       // pick is one click away instead of behind "Try again".
       phase = 'selecting'
-      selectedRef = ''
       const dbName = databases.find((d) => d.db_ref === ref)?.name ?? ''
       // An adapter can end its message with the console page that fixes the
       // problem (Railway: the service's Networking settings). Offer it as a
@@ -567,7 +564,7 @@
       warming = false
     }
   }
-  /** A new database is being waited on: the trigger says "Starting…". */
+  /** A new database is being waited on: its row says "Starting". */
   let warming = $state(false)
 
   /** Merge the entered password into the resolved spec and connect. */
@@ -575,6 +572,10 @@
     if (!resolved || !pw.trim()) return
     onselect({ ...resolved, password: pw })
   }
+
+  $effect(() => {
+    if (phase === 'password') void tick().then(() => document.getElementById('pc-password')?.focus())
+  })
 
   /** Sign-out asks first: it can't be undone from here without the browser. */
   let confirmSignOut = $state(false)
@@ -595,248 +596,156 @@
   }
 </script>
 
-<div class="flex flex-col gap-3">
-  {#if phase === 'idle'}
-    {#if meta?.mode === 'token'}
-      <!-- Providers with no OAuth for third-party apps: the provider's own
-           fields (declared in providers.js), labelled, in one form so Enter
-           submits from any of them. -->
-      <ProviderAuthPanel
-        title="Connect to {meta?.name}"
-        subtitle={meta?.token?.help ?? `Paste your ${meta?.name} credentials.`}
-        hint="Stored in this machine's keychain"
-      >
-        {#snippet mark()}<DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />{/snippet}
-        {#snippet action()}
-          {#if meta?.token?.helpUrl}
-            <Button
-              variant="ghost"
-              size="sm"
-              class="text-muted-foreground"
-              onclick={async () => {
-                try {
-                  const { openUrl } = await import('@tauri-apps/plugin-opener')
-                  await openUrl(meta.token.helpUrl)
-                } catch { /* the help text says where to go */ }
-              }}
-            >
-              Get a key
-              <ArrowRight class="size-3.5 shrink-0" aria-hidden="true" />
-            </Button>
-          {/if}
-        {/snippet}
-      </ProviderAuthPanel>
-      <form
-        class="flex flex-col gap-3 ps-11"
-        onsubmit={(e) => { e.preventDefault(); void saveToken() }}
-      >
-        {#if tokenFields.length}
-          <div class="grid gap-3 sm:grid-cols-2">
-            {#each tokenFields as f (f.key)}
-              <div class="flex min-w-0 flex-col gap-1.5">
-                <label for="tok-{provider}-{f.key}" class="text-ui-2xs font-medium text-muted-foreground">{f.label}</label>
-                {#if f.type === 'password'}
-                  <PasswordInput
-                    id="tok-{provider}-{f.key}"
-                    bind:value={tokenValues[f.key]}
-                    placeholder={f.placeholder}
-                    autocomplete={f.autocomplete}
-                    class={cn('h-9', f.mono && 'font-mono text-ui-2xs')}
-                  />
-                {:else}
-                  <Input
-                    id="tok-{provider}-{f.key}"
-                    type={f.type}
-                    bind:value={tokenValues[f.key]}
-                    placeholder={f.placeholder}
-                    autocomplete={f.autocomplete}
-                    spellcheck="false"
-                    class={cn('h-9', f.mono && 'font-mono text-ui-2xs')}
-                  />
-                {/if}
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <Input
-            bind:value={tokenInput}
-            placeholder="postgres://…"
-            aria-label="{meta?.name} connection string"
-            spellcheck="false"
-            class="h-9 font-mono text-ui-2xs"
-          />
-        {/if}
-        <div>
-          <Button type="submit" disabled={!tokenReady}>
-            <KeyRound class="size-3.5 shrink-0" aria-hidden="true" /> Continue
-          </Button>
-        </div>
-      </form>
-    {:else}
-      <ProviderAuthPanel
-        title="Sign in with {meta?.name}"
-        subtitle="Opens your browser to authorize. Your {meta?.name} password never passes through Stroke."
-        hint={meta?.signIn ?? ''}
-      >
-        {#snippet mark()}<DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />{/snippet}
-        {#snippet action()}
-          <Button class="group" onclick={startAuth}>
-            Sign in
-            <ArrowRight class="size-3.5 shrink-0 transition-transform duration-150 ease-out group-hover:translate-x-0.5" />
-          </Button>
-        {/snippet}
-      </ProviderAuthPanel>
-    {/if}
-
-  {:else if phase === 'authorizing'}
-    <ProviderAuthPanel
-      tone="busy"
-      progress
-      title="Waiting for {meta?.name}"
-      subtitle={deviceCode
-        ? `Confirm this code on the ${meta?.name} page in your browser. This page carries on by itself.`
-        : `Approve Stroke in the ${meta?.name} tab in your browser. This page carries on by itself.`}
-      timeout={300}
-    >
-      {#snippet mark()}<DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />{/snippet}
-      {#snippet action()}
-        <Button variant="ghost" size="sm" onclick={cancelAuth}>Cancel</Button>
-      {/snippet}
-      {#snippet footer()}
-        {#if deviceCode}
-          <output
-            aria-label="Confirmation code"
-            class="me-2 rounded-md border border-border/60 bg-background px-2.5 py-1 font-mono text-ui-sm font-semibold tracking-[0.2em] tabular-nums text-foreground select-all"
-          >{deviceCode.userCode}</output>
-          <Button variant="ghost" size="xs" onclick={copyDeviceCode}>
-            {#if codeCopied}<Check class="size-3 shrink-0 text-success" aria-hidden="true" /> Copied{:else}Copy code{/if}
-          </Button>
-          <Button variant="ghost" size="xs" onclick={reopenDevicePage}>Open the page again</Button>
-          <span class="sr-only" role="status">{codeCopied ? 'Code copied' : ''}</span>
-        {:else if authUrl}
-          <span class="me-1">Browser didn't open?</span>
-          <Button variant="ghost" size="xs" onclick={reopenAuthPage}>Open again</Button>
-          <Button variant="ghost" size="xs" onclick={copyAuthLink}>
-            {#if linkCopied}<Check class="size-3 shrink-0 text-success" aria-hidden="true" /> Copied{:else}Copy link{/if}
-          </Button>
-          <span class="sr-only" role="status">{linkCopied ? 'Link copied' : ''}</span>
-        {:else}
-          <Loader2 class="size-3 shrink-0 animate-spin" aria-hidden="true" />
-          <span class="ms-1">Opening your browser</span>
-        {/if}
-      {/snippet}
-    </ProviderAuthPanel>
-
-  {:else if phase === 'fetching'}
-    <ProviderAuthPanel
-      tone="busy"
-      progress
-      title="Signed in"
-      subtitle="Loading your databases…"
-      hint={meta?.name ?? ''}
-    >
-      {#snippet mark()}<Check class="size-5 shrink-0 text-success" />{/snippet}
-    </ProviderAuthPanel>
-
-  {:else if phase === 'error'}
-    <!-- Retry the step that failed. Dropping back to 'idle' made the user sign
-         in through the browser again even when the sign-in was fine and only
-         the database list fell over. -->
-    <ProviderAuthPanel tone="error" title={shownError.title} subtitle={shownError.detail} hint="Nothing was saved">
-      {#snippet mark()}<AlertTriangle class="size-5 shrink-0 text-destructive" />{/snippet}
-      {#snippet action()}
-        <div class="flex shrink-0 items-center gap-2">
-          {#if sessionExpired && meta?.mode === 'token'}
-            <Button onclick={() => (phase = 'idle')}>Enter again</Button>
-          {:else if sessionExpired}
-            <Button onclick={startAuth}>Sign in again</Button>
-          {:else}
-            <Button variant="outline" class="group" onclick={() => loadDatabases()}>
-              <RefreshCw class="size-3.5 shrink-0" />
-              Try again
-            </Button>
-          {/if}
-          <!-- Sign out, not "Start over": going back to idle kept the stored
-               session, so a sign-in with the wrong scopes or the wrong org
-               could only be replaced, never removed. -->
-          <Button variant="ghost" class="text-muted-foreground" onclick={() => (confirmSignOut = true)}>
-            <LogOut class="size-3.5 shrink-0" aria-hidden="true" />
-            Sign out
-          </Button>
-        </div>
-      {/snippet}
-    </ProviderAuthPanel>
-
-  {:else if phase === 'selecting' || phase === 'building' || phase === 'password'}
-    <!-- Connected account card matching CloudflareLogin's clean surface hierarchy. -->
-    <div class="flex items-center gap-3 rounded-lg border border-border/60 bg-card/45 px-4 py-3">
-      <div class="grid size-9 shrink-0 place-items-center rounded-lg border border-border/50 bg-muted/35">
-        <DbIcon id={provider} class={cn('size-4.5 shrink-0', engineTint(provider))} />
-      </div>
-      <div class="min-w-0 flex-1">
-        <p class="flex items-center gap-2 text-ui-sm font-medium text-foreground">
-          {meta?.name}
-          <span class="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-ui-3xs font-medium text-success"><span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>Connected</span>
-        </p>
-        <p class="mt-0.5 truncate text-ui-xs text-muted-foreground">{creatingDb ? 'Create a database' : 'Pick a database to connect'}</p>
-      </div>
-      <Button variant="ghost" size="sm" class="shrink-0 text-muted-foreground hover:text-foreground" onclick={() => (confirmSignOut = true)}>
-        <LogOut class="size-3.5 shrink-0" aria-hidden="true" />
-        Sign out
-      </Button>
-    </div>
-
-    {#if phase === 'password'}
-      <!-- Inline password step, providers that don't expose the DB password -->
-      <div class="flex flex-col gap-2.5">
-        <p class="text-ui-xs text-foreground">
-          Database password for <span class="font-medium">{resolved?.name}</span>
-        </p>
-        <p class="text-ui-2xs leading-relaxed text-muted-foreground">
-          {meta?.name} doesn't expose the database password through its API, enter it once.
-          Find or reset it in your {meta?.name} dashboard under Database settings.
-        </p>
-        <div class="relative">
-          <!-- svelte-ignore a11y_autofocus -->
-          <input
-            type={showPw ? 'text' : 'password'}
-            bind:value={pw}
-            autocomplete="current-password"
-            autofocus
-            placeholder="Database password"
-            class="field-surface h-9 w-full rounded-lg bg-background/60 pl-3 pr-9 text-ui-xs outline-none transition-[border-color] focus:border-ring"
-            onkeydown={(e) => { if (e.key === 'Enter') confirmPassword() }}
-          />
+{#if phase === 'idle'}
+  {#if meta?.mode === 'token'}
+    <!-- Providers with no OAuth for third-party apps: the provider's own
+         fields (declared in providers.js), in one form so Enter submits from
+         any of them. -->
+    <form class="flex flex-col gap-4 pt-1" onsubmit={(e) => { e.preventDefault(); void saveToken() }}>
+      <p class="max-w-[60ch] text-pretty text-ui-sm text-muted-foreground">
+        {meta?.token?.help ?? `Paste your ${meta?.name} credentials.`}
+        {#if meta?.token?.helpUrl}
           <button
             type="button"
-            tabindex={-1}
-            aria-label={showPw ? 'Hide password' : 'Show password'}
-            class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-            onclick={() => (showPw = !showPw)}
-          >
-            {#if showPw}<EyeOff class="size-3.5 shrink-0" />{:else}<Eye class="size-3.5 shrink-0" />{/if}
-          </button>
+            class="inline-flex items-center gap-1 rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            onclick={async () => {
+              try {
+                const { openUrl } = await import('@tauri-apps/plugin-opener')
+                await openUrl(meta.token.helpUrl)
+              } catch { /* the help text says where to go */ }
+            }}
+          >Get a key<ExternalLink class="size-3 shrink-0" aria-hidden="true" /></button>
+        {/if}
+      </p>
+      {#if tokenFields.length}
+        <div class={cn('grid gap-4', tokenFields.length > 1 && 'sm:grid-cols-2')}>
+          {#each tokenFields as f (f.key)}
+            <div class="min-w-0">
+              <label for="tok-{provider}-{f.key}" class={LABEL}>{f.label}</label>
+              {#if f.type === 'password'}
+                <PasswordInput
+                  id="tok-{provider}-{f.key}"
+                  bind:value={tokenValues[f.key]}
+                  placeholder={f.placeholder}
+                  autocomplete={f.autocomplete}
+                  class={cn('h-9', f.mono && 'font-mono text-ui-2xs')}
+                />
+              {:else}
+                <Input
+                  id="tok-{provider}-{f.key}"
+                  type={f.type}
+                  bind:value={tokenValues[f.key]}
+                  placeholder={f.placeholder}
+                  autocomplete={f.autocomplete}
+                  spellcheck="false"
+                  class={cn('h-9', f.mono && 'font-mono text-ui-2xs')}
+                />
+              {/if}
+            </div>
+          {/each}
         </div>
-        <div class="flex gap-2">
-          <button
-            type="button"
-            class="flex-1 rounded-md border border-border px-3 py-2 text-center text-ui-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            onclick={() => { phase = 'selecting'; selectedRef = ''; resolved = null }}
-          >
-            Back
-          </button>
-          <Button
-            class="flex-[2]" size="lg"
-            disabled={!pw.trim() || phase === 'building'}
-            onclick={confirmPassword}
->
-            {#if phase === 'building'}<Loader2 class="size-3.5 shrink-0 animate-spin" />Connecting…{:else}Connect{/if}
-          </Button>
-        </div>
+      {:else}
+        <Input
+          bind:value={tokenInput}
+          placeholder="postgres://…"
+          aria-label="{meta?.name} connection string"
+          spellcheck="false"
+          class="h-9 font-mono text-ui-2xs"
+        />
+      {/if}
+      <div class="flex items-center gap-3">
+        <button type="submit" class={SUBMIT_PILL} disabled={!tokenReady}>Continue<ArrowRight class="size-3.5 shrink-0" aria-hidden="true" /></button>
+        <span class="text-ui-xs text-muted-foreground">Stored in this machine's keychain</span>
       </div>
+    </form>
+  {:else}
+    <ProviderAuthPanel
+      title="Sign in with {meta?.name}"
+      subtitle="Your browser opens to approve access. Your {meta?.name} password never passes through Stroke."
+      hint={meta?.signIn ?? ''}
+    >
+      {#snippet mark()}<DbIcon id={provider} class={cn('size-6 shrink-0', engineTint(provider))} />{/snippet}
+      {#snippet action()}
+        <button type="button" class={SUBMIT_PILL} onclick={startAuth}>Sign in<ArrowRight class="size-3.5 shrink-0" aria-hidden="true" /></button>
+      {/snippet}
+    </ProviderAuthPanel>
+  {/if}
 
-    {:else if creatingDb && spec}
+{:else if phase === 'authorizing'}
+  <ProviderAuthPanel
+    tone="busy"
+    progress
+    title="Waiting for {meta?.name}"
+    subtitle={deviceCode
+      ? `Confirm this code on the ${meta?.name} page in your browser. This page carries on by itself.`
+      : `Approve access in your browser. This page carries on by itself.`}
+    timeout={300}
+  >
+    {#snippet mark()}<DbIcon id={provider} class={cn('size-6 shrink-0', engineTint(provider))} />{/snippet}
+    {#snippet action()}<button type="button" class={cn(PILL, 'px-4')} onclick={cancelAuth}>Cancel</button>{/snippet}
+    {#snippet footer()}
+      {#if deviceCode}
+        <output
+          aria-label="Confirmation code"
+          class="me-2 rounded-md border border-border/60 bg-background px-2.5 py-1 font-mono text-ui-sm font-semibold tracking-[0.2em] tabular-nums text-foreground select-all"
+        >{deviceCode.userCode}</output>
+        <Button variant="ghost" size="xs" onclick={copyDeviceCode}>
+          {#if codeCopied}<Check class="size-3 shrink-0 text-success" aria-hidden="true" /> Copied{:else}Copy code{/if}
+        </Button>
+        <Button variant="ghost" size="xs" onclick={reopenDevicePage}>Open the page again</Button>
+        <span class="sr-only" role="status">{codeCopied ? 'Code copied' : ''}</span>
+      {:else if authUrl}
+        <span class="me-1">Browser didn't open?</span>
+        <Button variant="ghost" size="xs" onclick={reopenAuthPage}>Open again</Button>
+        <Button variant="ghost" size="xs" onclick={copyAuthLink}>
+          {#if linkCopied}<Check class="size-3 shrink-0 text-success" aria-hidden="true" /> Copied{:else}Copy link{/if}
+        </Button>
+        <span class="sr-only" role="status">{linkCopied ? 'Link copied' : ''}</span>
+      {/if}
+    {/snippet}
+  </ProviderAuthPanel>
+
+{:else if phase === 'error'}
+  <!-- Retry the step that failed. Dropping back to 'idle' made the user sign
+       in through the browser again even when the sign-in was fine and only
+       the database list fell over. Sign out, not "Start over": going back to
+       idle kept the stored session, so a sign-in with the wrong scopes or the
+       wrong org could only be replaced, never removed. -->
+  <ProviderAuthPanel tone="error" title={shownError.title} subtitle={shownError.detail}>
+    {#snippet mark()}<AlertTriangle class="size-6 shrink-0 text-destructive" />{/snippet}
+    {#snippet action()}
+      <button type="button" class={cn(PILL, 'px-4')} onclick={() => (confirmSignOut = true)}>Sign out</button>
+      {#if sessionExpired && meta?.mode === 'token'}
+        <button type="button" class={cn(SUBMIT_PILL, 'pe-4')} onclick={() => (phase = 'idle')}>Enter again</button>
+      {:else if sessionExpired}
+        <button type="button" class={cn(SUBMIT_PILL, 'pe-4')} onclick={startAuth}>Sign in again</button>
+      {:else}
+        <button type="button" class={cn(SUBMIT_PILL, 'pe-4')} onclick={() => loadDatabases()}>Try again</button>
+      {/if}
+    {/snippet}
+  </ProviderAuthPanel>
+
+{:else if phase !== 'checking'}
+  {#snippet passwordStep()}
+    <!-- Providers that don't hand out the database password (Supabase). -->
+    <form class="flex flex-col gap-4" onsubmit={(e) => { e.preventDefault(); confirmPassword() }}>
+      <div>
+        <label for="pc-password" class={LABEL}>Password for {resolved?.name}</label>
+        <PasswordInput id="pc-password" bind:value={pw} autocomplete="current-password" class="h-9" />
+        <p class="mt-2 max-w-[60ch] text-pretty text-ui-xs text-muted-foreground">
+          {meta?.name} doesn't share it, so enter it once. Find or reset it in the {meta?.name} dashboard, under Database settings.
+        </p>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button type="submit" class={cn(SUBMIT_PILL, 'pe-4')} disabled={!pw.trim()}>Connect</button>
+        <button type="button" class={cn(PILL, 'px-4')} onclick={leavePassword}>Cancel</button>
+      </div>
+    </form>
+  {/snippet}
+  {#snippet createForm()}
+    {#if spec}
       <ProviderCreateDatabase
+        bind:this={createEl}
         providerName={meta?.name ?? provider}
         iconId={provider}
         {spec}
@@ -847,120 +756,43 @@
         oncreated={(db, extra) => void onDatabaseCreated(db, extra)}
         onclose={onCreateClosed}
       />
-
-    <!-- Database picker: the same searchable dropdown the D1 flow uses. -->
-    {:else if databases.length > 0}
-      <div class="flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-card/30 p-4">
-        <div class="flex h-7 items-center gap-1.5">
-          <span id="pc-db-label" class="flex items-center gap-1.5 text-ui-xs font-medium text-foreground/85">
-            Database
-            <span class="rounded-md bg-muted/60 px-1.5 py-px font-mono text-ui-3xs tabular-nums text-muted-foreground">{databases.length}</span>
-          </span>
-          <div class="ml-auto flex items-center gap-1">
-            {#if spec}
-              <Button
-                variant="ghost"
-                size="xs"
-                class="h-6 px-2 text-muted-foreground hover:text-foreground"
-                disabled={phase === 'building'}
-                onclick={() => (creatingDb = true)}
-              >
-                <Plus class="size-3 shrink-0" aria-hidden="true" />
-                New
-              </Button>
-            {/if}
-            <button
-              type="button"
-              class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-              title="Refresh databases"
-              aria-label="Refresh databases"
-              disabled={refreshing}
-              onclick={async () => { refreshing = true; try { await loadDatabases({ quiet: true }) } finally { refreshing = false } }}
-            ><RefreshCw class={cn('size-3.5 shrink-0', refreshing && 'animate-spin')} /></button>
-          </div>
-        </div>
-        <SearchableMenu
-          items={dbItems}
-          placeholder="Search {databases.length} databases…"
-          empty="No matching database"
-          contentClass="w-[var(--bits-popover-anchor-width)] min-w-[17.5rem]"
-          align="start"
-          onselect={(it) => { clearTimeout(hoverTimer); pick(it.value) }}
-          onhover={(it) => hoverRow(it.value)}
-        >
-          {#snippet trigger(props)}
-            <button
-              {...props}
-              type="button"
-              aria-labelledby="pc-db-label"
-              disabled={phase === 'building'}
-              class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/60 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none disabled:opacity-60 data-[state=open]:border-ring"
-            >
-              <DbIcon id={provider} class={cn('size-4 shrink-0', selectedDbName ? 'text-foreground' : 'text-muted-foreground')} />
-              <span class={cn('min-w-0 flex-1 truncate', selectedDbName ? 'font-medium text-foreground' : 'text-muted-foreground')}>
-                {warming ? `Starting ${selectedDbName || 'the database'}…` : selectedDbName || 'Select a database'}
-              </span>
-              <!-- The spinner belongs on the trigger now. It used to sit on the
-                   selected row, which the dropdown closes over on select, so
-                   connecting would have looked like nothing happening. -->
-              {#if phase === 'building'}
-                <Loader2 class="size-3.5 shrink-0 animate-spin text-primary" />
-              {:else}
-                <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" />
-              {/if}
-            </button>
-          {/snippet}
-          {#snippet item(it)}
-            <!-- Names in the UI face: they are project names ("Fantastic Jade
-                 Beluga"), not identifiers, and mono made a list of them read as
-                 code. Region and kind trail in muted text, the check last. -->
-            <DbIcon id={provider} class={cn('size-4 shrink-0', it.value === selectedRef ? 'text-foreground' : 'text-muted-foreground')} />
-            <span class="min-w-0 flex-1 truncate leading-snug">{it.label}</span>
-            {#if it.region}<span class="shrink-0 font-mono text-ui-3xs text-muted-foreground">{it.region}</span>{/if}
-            {#if it.value === selectedRef}<Check class="size-3.5 shrink-0 text-primary" />{/if}
-          {/snippet}
-        </SearchableMenu>
-      </div>
-    {:else}
-      <!-- The same shape as the sidebar's empty tabs: a mark, a title, one
-     line on what to do, one button. Generous padding, because this block is
-     the whole content of the panel when it shows. -->
-      <div class="flex flex-col items-center gap-4 px-6 py-10 text-center">
-        <DbIcon id={provider} class="size-7 text-muted-foreground" />
-        <div class="flex max-w-[36ch] flex-col gap-1">
-          <p class="text-ui-sm font-medium text-foreground">No databases yet</p>
-          <p class="text-pretty text-ui-xs leading-relaxed text-muted-foreground">
-            {#if spec}
-              Nothing on this {meta?.name ?? ''} account yet. Create one here and Stroke connects to it when it's ready.
-            {:else if elsewhere}
-              {elsewhere.reason}
-            {:else}
-              Nothing on this {meta?.name ?? ''} account yet. Create one in the {meta?.name ?? 'provider'} dashboard, then refresh.
-            {/if}
-          </p>
-        </div>
-        <div class="flex flex-wrap items-center justify-center gap-2">
-          {#if spec}
-            <Button onclick={() => (creatingDb = true)}>
-              <Plus class="size-3.5 shrink-0" aria-hidden="true" />
-              Create database
-            </Button>
-          {:else if elsewhere}
-            <Button variant="outline" onclick={openDashboard}>
-              Open {meta?.name} dashboard
-              <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
-            </Button>
-          {/if}
-          <Button variant={spec || elsewhere ? 'ghost' : 'outline'} class="group" onclick={() => loadDatabases()}>
-            <RefreshCw class="size-3.5 shrink-0" aria-hidden="true" />
-            Refresh
-          </Button>
-        </div>
-      </div>
     {/if}
-
-  {/if}
-</div>
+  {/snippet}
+  <ProviderDatabases
+    {provider}
+    providerName={meta?.name ?? provider}
+    rows={dbItems}
+    loading={phase === 'fetching'}
+    {refreshing}
+    selected={selectedRef}
+    busy={phase === 'building'}
+    busyLabel={warming ? 'Starting' : 'Connecting'}
+    onpick={(ref) => { clearTimeout(hoverTimer); void pick(ref) }}
+    onhover={hoverRow}
+    onnew={spec ? () => (creatingDb = true) : null}
+    onrefresh={async () => { refreshing = true; try { await loadDatabases({ quiet: true }) } finally { refreshing = false } }}
+    onsignout={() => (confirmSignOut = true)}
+    body={phase === 'password' ? passwordStep : creatingDb && spec ? createForm : undefined}
+  >
+    {#snippet empty()}
+      <div class="flex flex-col items-center gap-1 px-6 py-10 text-center">
+        <p class="text-ui-sm font-medium text-foreground">No databases yet</p>
+        <p class="max-w-[44ch] text-pretty text-ui-sm text-muted-foreground">
+          {#if spec}
+            Nothing on this {meta?.name ?? ''} account yet. Create one here and Stroke connects to it when it's ready.
+          {:else if elsewhere}
+            {elsewhere.reason}
+          {:else}
+            Nothing on this {meta?.name ?? ''} account yet. Create one in the {meta?.name ?? 'provider'} dashboard, then refresh.
+          {/if}
+        </p>
+        {#if !spec && elsewhere}
+          <button type="button" class={cn(PILL, 'mt-3 px-3.5')} onclick={openDashboard}>Open {meta?.name} dashboard<ExternalLink class="size-3.5 shrink-0" aria-hidden="true" /></button>
+        {/if}
+      </div>
+    {/snippet}
+  </ProviderDatabases>
+{/if}
 
 <ConfirmDialog
   bind:open={confirmSignOut}

@@ -6,6 +6,7 @@
   import { detectOs } from '$lib/platform.js'
   import Logo from './Logo.svelte'
   import AppMenuBar from './AppMenuBar.svelte'
+  import { workspaces } from '$lib/stores/workspaces.js'
   import { appMenuBar } from '$lib/stores/settings.js'
   import WindowControls from './WindowControls.svelte'
   import TitleBarMenu from './TitleBarMenu.svelte'
@@ -47,6 +48,8 @@
     activeTab = null,
     /** Every saved connection, for the workspace switcher's counts. @type {{ workspaceId?: string | null }[]} */
     connections = [],
+    /** The connect page runs up under the bar: no fill, no line. */
+    flush = false,
     /** The sidebar's drawn width in screen px (0 when hidden), for the full-height sidebar look. */
     sidebarWidth = 0,
     /** The open tabs, rendered in this row (single pane). @type {import('svelte').Snippet | undefined} */
@@ -104,11 +107,17 @@
   bar: it's the drag region and, on Windows/Linux, draws its own minimize /
   maximize / close. macOS keeps the real OS-drawn traffic lights (Overlay
   style) floating over this bar, so it only reserves space for them here.
+
+  On macOS the bar keeps its height while the UI zooms, because the lights can't
+  move. So the picture in the corner (`--chrome-mark`) stops growing 8px short of
+  the bar's edges, and the padding beside it is the gap above it: it sits the same
+  distance from the top and the right at every zoom.
 -->
 <div
-  class="studio-chrome relative flex shrink-0 items-center border-b border-border/50 bg-panel h-(--app-titlebar-h) {isMac ? 'pr-[calc(12px*var(--app-scale))]' : 'pl-[calc(12px*var(--app-scale))] pr-0'} select-none"
+  class="studio-chrome relative flex shrink-0 items-center border-b h-(--app-titlebar-h) {flush ? 'z-20 border-transparent bg-transparent' : 'border-border/50 bg-panel'} {isMac ? 'pr-[calc((var(--app-titlebar-h)-1px-var(--chrome-mark)-6px)/2)]' : 'pl-[calc(12px*var(--app-scale))] pr-0'} select-none"
   data-studio-chrome
   style:--spacing="calc(4px * var(--app-scale, 1))"
+  style:--chrome-mark={isMac ? 'min(calc(20px * var(--app-scale, 1)), calc(var(--app-titlebar-h) - 16px))' : 'calc(20px * var(--app-scale, 1))'}
   data-studio-region="titlebar"
   bind:clientWidth={barW}
   data-tauri-drag-region="deep"
@@ -176,8 +185,9 @@
   <div class="flex shrink-0 items-center gap-[calc(6px*var(--app-scale))] self-stretch" bind:clientWidth={rightW}>
 
     <!-- Workspace, then the app menu (account, settings, theme, help). -->
-    <WorkspaceSwitcher {connections} compact />
-    <TitleBarMenu actions={menuActions} class="size-[calc(26px*var(--app-scale))]" />
+    <!-- The connect page has its own switcher, next to the list it filters. -->
+    {#if !flush || $workspaces.length < 2}<WorkspaceSwitcher {connections} look="mark" />{/if}
+    <TitleBarMenu actions={menuActions} class={isMac ? 'size-[calc(var(--chrome-mark)+6px)]' : 'size-[calc(26px*var(--app-scale))]'} />
 
     {#if isTauri && !isMac}
       <!-- Windows/Linux caption buttons: full height, separated cleanly from the account cluster. -->

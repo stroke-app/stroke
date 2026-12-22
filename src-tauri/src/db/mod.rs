@@ -39,6 +39,7 @@ pub mod landmarks;
 mod query;
 pub mod result_store;
 pub mod row_wire;
+pub mod long_json;
 mod schema;
 pub mod sql_util;
 pub mod wide_columns;

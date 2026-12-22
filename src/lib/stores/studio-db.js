@@ -36,3 +36,12 @@ export function getStudioDb() {
     },
   })
 }
+
+/** File one connection's query history and schema snapshots under another. @param {string} from @param {string} to */
+export async function moveConnectionRows(from, to) {
+  const db = await getStudioDb()
+  for (const store of [STORES.queryHistory, STORES.schemaSnapshots]) {
+    const all = await db.getAllFromIndex(store, 'connectionId', from)
+    await Promise.all(all.map((row) => db.put(store, { ...row, connectionId: to })))
+  }
+}
