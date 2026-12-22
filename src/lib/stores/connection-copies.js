@@ -7,7 +7,7 @@
  * settings. A read-only twin or one with another name was made on purpose.
  */
 import {
-  SECRET_FIELDS, connectionTargetKey, getLastConnectionId, loadSavedConnections, removeConnection, secretsReady, setLastConnectionId, upsertConnection,
+  SECRET_FIELDS, connectionTargetKey, getLastConnectionId, loadSavedConnections, removeConnection, secretsRead, secretsReady, setLastConnectionId, upsertConnection,
 } from './connections.js'
 import { loadSavedSnapshot, savedSnapshot } from './query-history.js'
 import { moveConnectionRows } from './studio-db.js'
@@ -18,26 +18,30 @@ const OWN = new Set(['id', 'lastConnectedAt', 'pinned'])
 /** @param {any} conn */
 const isFile = (conn) => conn.type === 'sqlite' || conn.type === 'duckdb'
 
-/** @param {any} conn @returns {string} '' when a copy of it can't be told for sure */
-function fingerprint(conn) {
+/** @param {any} conn @param {boolean} known @returns {string} '' when a copy of it can't be told for sure */
+function fingerprint(conn, known) {
   const target = connectionTargetKey(conn)
   if (!target || conn.origin) return ''
-  // Without a password to compare, two rows for a server may be two logins.
-  if (!isFile(conn) && !SECRET_FIELDS.some((f) => conn[f])) return ''
-  return JSON.stringify(Object.keys(conn).filter((k) => !OWN.has(k) && conn[k] != null && conn[k] !== '' && conn[k] !== false).sort().map((k) => [k, conn[k]]))
+  // A D1 row made by signing in keeps that sign-in's token, which lasts ten
+  // minutes and is replaced on connect: no two rows ever have the same one.
+  const signedIn = conn.type === 'd1' && conn.oauth
+  // No password on the row can also mean the keychain has not answered.
+  if (!known && !isFile(conn) && !signedIn && !SECRET_FIELDS.some((f) => conn[f])) return ''
+  return JSON.stringify(Object.keys(conn).filter((k) => !OWN.has(k) && !(signedIn && k === 'apiToken') && conn[k] != null && conn[k] !== '' && conn[k] !== false).sort().map((k) => [k, conn[k]]))
 }
 
 /**
  * Which rows to drop, and the one that stays for each.
  * @param {any[]} list
  * @param {(id: string) => boolean} holdsWork saved queries, charts or dashboards are filed under this id
+ * @param {boolean} [known] the keychain was read, so a row without a password has none
  * @returns {{ keep: string, drop: string }[]}
  */
-export function exactCopies(list, holdsWork) {
+export function exactCopies(list, holdsWork, known = false) {
   /** @type {Map<string, any[]>} */
   const groups = new Map()
   for (const c of list) {
-    const key = fingerprint(c)
+    const key = fingerprint(c, known)
     if (key) groups.set(key, [...(groups.get(key) ?? []), c])
   }
   /** @type {{ keep: string, drop: string }[]} */
@@ -91,12 +95,12 @@ function moveEditors(from, to) {
 export async function mergeExactCopies({ files = false, openId = '' } = {}) {
   const rows = () => loadSavedConnections().filter((c) => !files || isFile(c))
   if (!files) await secretsReady()
-  if (!exactCopies(rows(), () => false).length) return 0
+  if (!exactCopies(rows(), () => false, secretsRead()).length) return 0
   await loadSavedSnapshot()
   const queries = new Set(savedSnapshot().map((q) => q.connectionId))
   // Every connection that was opened has the built-in chart group.
   const has = (/** @type {string} */ key) => !['', '[]', '{}', '["Default"]'].includes(localStorage.getItem(key) ?? '')
-  const pairs = exactCopies(rows(), (id) => queries.has(id) || LIBRARY.some((k) => has(`stroke:${k}:${id}`)))
+  const pairs = exactCopies(rows(), (id) => queries.has(id) || LIBRARY.some((k) => has(`stroke:${k}:${id}`)), secretsRead())
   let gone = 0
   for (const { keep, drop } of pairs) {
     if (drop === openId || keep === openId) continue

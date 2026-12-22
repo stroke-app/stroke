@@ -353,6 +353,9 @@ export function secretsReady() {
   return _secretsPromise
 }
 
+/** Did the keychain answer? If not, a row without a password may still have one. */
+export const secretsRead = () => _vaultReady
+
 /**
  * A connection with its saved secrets filled in, once the keychain has
  * answered. A connection read from the list before then has none, and would

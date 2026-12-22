@@ -39,9 +39,19 @@ describe('exact copies of a saved connection', () => {
     expect(exactCopies([server('a'), server('b', { password: 'q' })], none)).toEqual([])
   })
 
-  it('leaves servers alone when there is no password to compare', () => {
-    expect(exactCopies([server('a', { password: '' }), server('b', { password: '' })], none)).toEqual([])
+  it('leaves servers without a password alone until the keychain was read', () => {
+    const open = [server('a', { password: '' }), server('b', { password: '' })]
+    expect(exactCopies(open, none)).toEqual([])
+    expect(exactCopies(open, none, true)).toEqual([{ keep: 'a', drop: 'b' }])
+    expect(exactCopies([server('a', { password: '' }), server('b')], none, true)).toEqual([])
     expect(exactCopies([server('a'), server('b')], none)).toHaveLength(1)
+  })
+
+  it('ignores the short token of a D1 sign-in, and no other token', () => {
+    const d1 = (/** @type {string} */ id, more = {}) => ({ id, type: 'd1', name: 'app', accountId: 'x', databaseId: 'y', apiToken: id, ...more })
+    expect(exactCopies([d1('a', { oauth: true }), d1('b', { oauth: true })], none)).toEqual([{ keep: 'a', drop: 'b' }])
+    expect(exactCopies([d1('a'), d1('b')], none, true)).toEqual([])
+    expect(exactCopies([d1('a', { oauth: true }), d1('b', { oauth: true, databaseId: 'z' })], none)).toEqual([])
   })
 
   it('keeps the one with saved work, and both when both have some', () => {
