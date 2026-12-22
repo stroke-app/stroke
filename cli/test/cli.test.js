@@ -232,6 +232,24 @@ test('the newer page gets its own calls, and the old ones stay as they were', as
   await engine.close()
 })
 
+test('a page that goes away stops what it asked for', async () => {
+  const { startBridge } = await import('../src/bridge.js')
+  /** @type {AbortSignal | undefined} */
+  let signal
+  const stopped = new Promise((resolve) => {
+    const studio = /** @type {any} */ ({ call: (_n, _b, by) => new Promise((_, no) => by.signal.addEventListener('abort', () => { signal = by.signal; no(new Error('gone')); resolve(true) })) })
+    void startBridge({ engine: /** @type {any} */ ({}), studio, name: 'x', origins: ['http://a.test'] }).then(async (b) => {
+      const page = new AbortController()
+      setTimeout(() => page.abort(), 150)
+      await fetch(`http://127.0.0.1:${b.port}/studio/query`, { method: 'POST', headers: { origin: 'http://a.test', authorization: b.token, 'content-type': 'application/json' }, body: '{"sql":"select 1"}', signal: page.signal }).catch(() => {})
+      await stopped
+      await b.close()
+    })
+  })
+  assert.equal(await stopped, true)
+  assert.equal(signal?.aborted, true)
+})
+
 test('share: sealed calls round-trip with the link key and fail with another', async () => {
   const { newShare, importKey, seal, open, shareUrl } = await import('../src/relay.js')
   const a = newShare()

@@ -22,6 +22,8 @@ export interface RunOptions {
   timeout: number
   /** A `raw` statement leaves something on the connection (SET, BEGIN), so the app's pool must not get it back. */
   sticky?: boolean
+  /** Aborted when nobody waits for the answer any more. */
+  signal?: AbortSignal
 }
 
 export interface Raw {
@@ -45,6 +47,30 @@ export interface Driver {
   /** No read-only mode in the database (D1): only what the statement's text says can be checked. */
   textOnly?: boolean
   close?(): Promise<void> | void
+}
+
+/**
+ * Stops a statement from a second connection. Only while it runs: later, that
+ * connection has the app's next query on it. So `end` says whether a stop went
+ * out, after it has arrived, and such a connection is not given back.
+ */
+export function stopper(open: () => Promise<{ query(): Promise<unknown>; release(): void }>): { stop(): void; end(): Promise<boolean> } {
+  let over = false
+  let sent: Promise<unknown> | undefined
+  return {
+    stop() {
+      open().then(async (k) => {
+        // The pool may have had none free until now.
+        if (!over) await (sent = k.query().catch(() => {}))
+        k.release()
+      }).catch(() => {})
+    },
+    async end() {
+      over = true
+      await sent
+      return !!sent
+    },
+  }
 }
 
 export class ExpectError extends Error {

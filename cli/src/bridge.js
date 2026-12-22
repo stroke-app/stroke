@@ -73,7 +73,10 @@ export async function startBridge({ engine, name, studio, origins = [STUDIO_ORIG
     if (!route) return send(res, 404, { error: 'Not found' })
     try {
       const body = await readJson(req)
-      send(res, 200, await route(body))
+      // The page went away, or its Stop was pressed.
+      const gone = new AbortController()
+      res.on('close', () => res.writableEnded || gone.abort())
+      send(res, 200, await route(body, gone.signal))
     } catch (e) {
       const { code, position, hint, detail } = /** @type {any} */ (e ?? {})
       send(res, 400, { error: e instanceof Error ? e.message : String(e), code, position: Number(position) || undefined, hint, detail })
@@ -106,10 +109,10 @@ export async function startBridge({ engine, name, studio, origins = [STUDIO_ORIG
  * the diagram) under `/studio/<name>`. The paths without it stay as they were:
  * the desktop app and the phone app call those.
  * @param {{ engine: import('./engines.js').Engine, name: string, studio?: Studio, shared?: boolean, write?: boolean }} o
- * @returns {Record<string, (body: any) => Promise<unknown>>}
+ * @returns {Record<string, (body: any, signal?: AbortSignal) => Promise<unknown>>}
  */
 export function makeRoutes({ engine, name, studio, shared = false, write = true }) {
-  /** @type {Record<string, (body: any) => Promise<unknown>>} */
+  /** @type {Record<string, (body: any, signal?: AbortSignal) => Promise<unknown>>} */
   const routes = {
     '/info': async () => ({
       ...(await engine.info()),
@@ -154,7 +157,7 @@ export function makeRoutes({ engine, name, studio, shared = false, write = true 
     }
   }
   if (studio) {
-    for (const call of ['schema', 'structure', 'rows', 'count', 'cell', 'query', ...(write ? ['save'] : [])]) routes[`/studio/${call}`] = (b) => studio.call(call, b, { write })
+    for (const call of ['schema', 'structure', 'rows', 'count', 'cell', 'query', ...(write ? ['save'] : [])]) routes[`/studio/${call}`] = (b, signal) => studio.call(call, b, { write, signal })
   }
   return routes
 }

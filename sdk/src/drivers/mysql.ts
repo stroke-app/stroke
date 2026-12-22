@@ -1,5 +1,5 @@
 import type { Cell } from '../protocol.ts'
-import { checkStep, exact, hex, type Driver, type Raw } from './types.ts'
+import { checkStep, exact, hex, stopper, type Driver, type Raw } from './types.ts'
 
 const NAMES: Record<number, string> = {
   0: 'decimal', 1: 'tinyint', 2: 'smallint', 3: 'int', 4: 'float', 5: 'double', 7: 'timestamp', 8: 'bigint', 9: 'mediumint', 10: 'date', 11: 'time',
@@ -34,8 +34,16 @@ export function mysql2(given: any): Driver {
     dialect: 'mysql',
     host: cfg.host,
     database: cfg.database,
-    async run(steps, { mode, timeout, sticky }) {
+    async run(steps, { mode, timeout, sticky, signal }) {
       const c = await pool.getConnection()
+      if (signal?.aborted) {
+        c.release()
+        throw signal.reason
+      }
+      const { stop, end } = stopper(async () => {
+        const k = await pool.getConnection()
+        return { query: () => k.query(`KILL QUERY ${Number(c.threadId)}`), release: () => k.release() }
+      })
       let bad = !!sticky
       let late = false
       let closing: Promise<unknown> = Promise.resolve()
@@ -43,8 +51,9 @@ export function mysql2(given: any): Driver {
       // MariaDB, so a late one is killed from another connection.
       const timer = setTimeout(() => {
         late = true
-        void pool.query(`KILL QUERY ${Number(c.threadId)}`).catch(() => c.destroy())
+        stop()
       }, timeout)
+      signal?.addEventListener('abort', stop)
       try {
         const out: Raw[] = []
         if (mode !== 'raw') await c.query(mode === 'read' ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION')
@@ -82,6 +91,8 @@ export function mysql2(given: any): Driver {
         throw e
       } finally {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', stop)
+        if (await end()) bad = true
         void closing.then(() => (bad ? c.destroy() : c.release()))
       }
     },

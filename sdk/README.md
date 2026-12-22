@@ -24,7 +24,7 @@ Open `/studio`. That is the whole setup: there is no build step, there are no as
 
 - PostgreSQL, MySQL, MariaDB, SQLite, libSQL, PGlite and Cloudflare D1.
 - Node 20.19 and later, Bun, Deno and Cloudflare Workers.
-- No dependencies. The server code is 16 KB gzipped and the page is 52 KB over the wire, once. After that the browser has it cached.
+- No dependencies. The server code is 17 KB gzipped and the page is 52 KB over the wire, once. After that the browser has it cached.
 
 ## Mount it
 
@@ -105,6 +105,7 @@ createStudio({ db, auth: false })
 What else holds:
 
 - Read-only is the default, and the database enforces it: PostgreSQL and MySQL run each read in a `READ ONLY` transaction, SQLite with `query_only` on. A function that writes fails too. D1 has no such mode, so there the text of the statement decides.
+- A statement nobody waits for stops in the database. Pressing Stop, closing the page or typing on in the search is enough, on PostgreSQL, MySQL and MariaDB. The app's own queries on the same pool are left alone.
 - A save is one transaction. If one row in it is gone, or the database refuses one, nothing is saved. An import of more than 1,000 rows goes in 1,000 at a time.
 - Other sites can't call it from someone's browser, ten wrong passwords in a minute stop further tries until the minute is over, and the page runs under a strict content security policy.
 
@@ -141,7 +142,7 @@ createStudio({
 ```ts
 import { http, mountStudio } from 'stroke-studio/client'
 
-const unmount = mountStudio(document.getElementById('studio'), {
+const unmount = mountStudio(document.getElementById('studio')!, {
   transport: http('/studio/'),
   theme: 'dark',
 })

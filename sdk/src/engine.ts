@@ -34,11 +34,11 @@ export interface Engine {
   info(): Promise<Pick<Info, 'engine' | 'database' | 'host' | 'version'>>
   schema(): Promise<{ tables: SchemaTable[] }>
   structure(b: Scope): Promise<Structure>
-  rows(b: RowsRequest): Promise<RowsResult & { total: null; estimated: boolean }>
-  count(b: Scope & { exact?: boolean }): Promise<CountResult>
+  rows(b: RowsRequest, signal?: AbortSignal): Promise<RowsResult & { total: null; estimated: boolean }>
+  count(b: Scope & { exact?: boolean }, signal?: AbortSignal): Promise<CountResult>
   cell(b: { schema: string; table: string; key: Values; column: string }): Promise<{ value: Cell }>
   save(b: { changes: Change[]; dry?: boolean }, ran: (s: Ran[]) => void): Promise<{ rowCount: number; sql?: string[] }>
-  query(b: { sql: string; max?: number }, write: boolean, ran: (s: Ran[]) => void): Promise<QueryResult>
+  query(b: { sql: string; max?: number }, write: boolean, ran: (s: Ran[]) => void, signal?: AbortSignal): Promise<QueryResult>
   close(): Promise<void> | void
 }
 
@@ -47,8 +47,11 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
   let catalog: Promise<Map<string, Table>> | null = null
   let at = 0
 
-  const run = (steps: Step[], mode: RunOptions['mode'], sticky = false) => driver.run(steps, { mode, timeout: o.timeout, sticky })
-  const one = async (step: Step) => (await run([step], 'read'))[0]!
+  const run = async (steps: Step[], mode: RunOptions['mode'], signal?: AbortSignal, sticky = false) => {
+    signal?.throwIfAborted()
+    return driver.run(steps, { mode, timeout: o.timeout, sticky, signal })
+  }
+  const one = async (step: Step, signal?: AbortSignal) => (await run([step], 'read', signal))[0]!
 
   function load(force = false) {
     if (!force && catalog && Date.now() - at < FRESH) return catalog
@@ -119,20 +122,20 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
       const idx = readIndexes(d, (await run(indexes(d, t), 'read'))[0]!.rows)
       return { columns: t.columns, indexes: idx, foreignKeys: t.foreignKeys }
     },
-    async rows(b: RowsRequest): Promise<RowsResult & { total: null; estimated: boolean }> {
+    async rows(b: RowsRequest, signal?: AbortSignal): Promise<RowsResult & { total: null; estimated: boolean }> {
       check(b)
       const t = await table(b.schema, b.table)
-      const r = await one(page(d, t, b))
+      const r = await one(page(d, t, b), signal)
       const cut = b.full ? [] : markCut(r.rows)
       return { columns: r.columns, types: t.columns.length ? t.columns.map((c) => c.type) : r.types, rows: r.rows, total: null, estimated: false, ...(cut.length ? { cut } : {}) }
     },
-    async count(b: Scope & { exact?: boolean }): Promise<CountResult> {
+    async count(b: Scope & { exact?: boolean }, signal?: AbortSignal): Promise<CountResult> {
       check(b)
       const t = await table(b.schema, b.table)
       const plain = !b.filters?.length && !b.search?.trim() && !b.where?.trim()
-      if (b.exact) return { total: Number((await one(count(d, t, b))).rows[0]![0]), estimated: false }
+      if (b.exact) return { total: Number((await one(count(d, t, b), signal)).rows[0]![0]), estimated: false }
       if (plain && t.kind === 'table' && (t.rows ?? 0) > EXACT) return { total: t.rows!, estimated: true }
-      const n = Number((await one(count(d, t, b, EXACT + 1))).rows[0]![0])
+      const n = Number((await one(count(d, t, b, EXACT + 1), signal)).rows[0]![0])
       return n > EXACT ? { total: EXACT, estimated: true } : { total: n, estimated: false }
     },
     async cell(b: { schema: string; table: string; key: Values; column: string }) {
@@ -174,7 +177,7 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
       const done = await run(steps, 'write')
       return { rowCount: done.reduce((n, r) => n + (r.changed ?? 0), 0) }
     },
-    async query(b: { sql: string; max?: number }, write: boolean, ran: (s: Ran[]) => void): Promise<QueryResult> {
+    async query(b: { sql: string; max?: number }, write: boolean, ran: (s: Ran[]) => void, signal?: AbortSignal): Promise<QueryResult> {
       if (typeof b.sql !== 'string') throw new StudioError('Expected sql.')
       const list = splitSql(b.sql, d)
       if (!list.length) throw new StudioError('Nothing to run.')
@@ -195,11 +198,11 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
         return e
       }
       try {
-        if (list.length === 1 && kinds[0]!.reads) last = (await run(steps, write && kinds[0]!.verb !== 'explain' ? 'write' : 'read'))[0]!
+        if (list.length === 1 && kinds[0]!.reads) last = (await run(steps, write && kinds[0]!.verb !== 'explain' ? 'write' : 'read', signal))[0]!
         else {
           // A row limit here would need a transaction, which the text may be managing itself.
           const sticky = kinds.some((k) => /^(set|begin|start|prepare|listen|lock|use|declare|discard|reset|load|savepoint|handler|create)$/.test(k.verb))
-          last = (await run(steps.map((s) => ({ sql: s.sql })), 'raw', sticky)).at(-1)!
+          last = (await run(steps.map((s) => ({ sql: s.sql })), 'raw', signal, sticky)).at(-1)!
           catalog = null
         }
       } catch (e) {

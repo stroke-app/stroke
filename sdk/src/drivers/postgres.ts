@@ -1,5 +1,5 @@
 import type { Cell } from '../protocol.ts'
-import { checkStep, exact, type Driver, type Raw, type RunOptions, type Step } from './types.ts'
+import { checkStep, exact, stopper, type Driver, type Raw, type RunOptions, type Step } from './types.ts'
 
 /** The built-in types worth a name in a result's header, as a table shows them. */
 const NAMES: Record<number, string> = {
@@ -25,10 +25,14 @@ interface Answer {
 }
 
 interface Conn {
-  /** Without `params` it may hold several statements of my own. */
+  /** Several statements of my own. Gives the last one's `pid`, if it has one. */
   simple(sql: string): Promise<unknown>
   /** Exactly one statement: the extended protocol refuses `select 1; drop table x`. */
   one(sql: string, params?: unknown[]): Promise<Answer>
+  /** The process the server named when this connected. A pooler in between makes one up. */
+  pid?(): unknown
+  /** A second connection, to stop what this one runs. */
+  other?(): Promise<{ query(sql: string): Promise<unknown>; release(): void }>
 }
 
 const raw = (a: Answer): Raw => ({
@@ -64,29 +68,45 @@ const all = async (c: Conn, steps: Step[]) => {
  * its answer before its transaction is closed, so the page doesn't wait for
  * that last trip to the database; the connection does.
  */
-async function onConn(c: Conn, steps: Step[], { mode, timeout }: RunOptions, release: (error?: unknown) => void): Promise<Raw[]> {
-  if (mode === 'raw') {
-    const out: Raw[] = []
-    try {
-      for (const s of steps) out.push(raw(await c.one(s.sql, s.params)))
-    } catch (e) {
-      release(e)
-      throw e
-    }
+async function onConn(c: Conn, steps: Step[], { mode, timeout, signal }: RunOptions, release: (error?: unknown, drop?: boolean) => void): Promise<Raw[]> {
+  if (signal?.aborted) {
     release()
-    return out
+    throw signal.reason
   }
+  let pid: unknown
+  const { stop, end } = stopper(async () => {
+    const k = await c.other!()
+    return { query: () => k.query(`SELECT pg_cancel_backend(${Number(pid)})`), release: k.release }
+  })
+  const listen = () => {
+    if (!signal || !Number(pid)) return
+    signal.addEventListener('abort', stop)
+    if (signal.aborted) stop()
+  }
+  const ask = signal && c.other ? 'SELECT pg_backend_pid() AS pid' : ''
   try {
-    await c.simple(`BEGIN${mode === 'read' ? ' READ ONLY' : ''}; SET LOCAL statement_timeout = ${Math.round(timeout)}`)
-    const out = await all(c, steps)
-    if (mode === 'write') {
-      await c.simple('COMMIT')
-      release()
-    } else void c.simple('ROLLBACK').then(() => release(), release)
+    let out: Raw[] = []
+    if (mode === 'raw') {
+      // With no transaction a pooler may run each statement in another process, so only the one that answered at the start will do.
+      if (ask && (pid = await c.simple(ask)) !== c.pid?.()) pid = 0
+      listen()
+      for (const s of steps) out.push(raw(await c.one(s.sql, s.params)))
+    } else {
+      pid = await c.simple(`BEGIN${mode === 'read' ? ' READ ONLY' : ''}; SET LOCAL statement_timeout = ${Math.round(timeout)}; ${ask}`)
+      listen()
+      out = await all(c, steps)
+      if (mode === 'write') await c.simple('COMMIT')
+    }
+    signal?.removeEventListener('abort', stop)
+    if (await end()) release(undefined, true)
+    else if (mode === 'read') void c.simple('ROLLBACK').then(() => release(), release)
+    else release()
     return out
   } catch (e) {
-    await c.simple('ROLLBACK').catch(() => {})
-    release(e)
+    signal?.removeEventListener('abort', stop)
+    const drop = await end()
+    if (mode !== 'raw') await c.simple('ROLLBACK').catch(() => {})
+    release(e, drop)
     throw e
   }
 }
@@ -110,14 +130,16 @@ export function pgPool(pool: any): Driver {
     async run(steps, options) {
       const client = await pool.connect()
       const conn: Conn = {
-        simple: (sql) => client.query(sql),
+        simple: async (sql) => [await client.query(sql)].flat().at(-1)?.rows?.[0]?.pid,
+        pid: () => client.processID,
+        other: () => pool.connect().then((k: any) => ({ query: (q: string) => k.query(q), release: () => k.release() })),
         one: async (sql, params) => {
           const r = await client.query({ text: sql, values: params, rowMode: 'array', types: text, queryMode: 'extended' })
           return { fields: r.fields.map((f: any) => ({ name: f.name, oid: f.dataTypeID })), rows: r.rows, count: r.rowCount, command: r.command }
         },
       }
       // Without an SQLSTATE the connection itself may have failed, and then the pool must not keep it.
-      return onConn(conn, steps, options, (e: any) => client.release(!!options.sticky || (!!e && String(e.code ?? '').length !== 5 && /connection|socket|ECONN|terminat/i.test(e.message))))
+      return onConn(conn, steps, options, (e: any, drop) => client.release(!!drop || !!options.sticky || (!!e && String(e.code ?? '').length !== 5 && /connection|socket|ECONN|terminat/i.test(e.message))))
     },
     close: () => pool.end(),
   }
@@ -132,8 +154,16 @@ export function postgresJs(sql: any): Driver {
     database: o.database,
     async run(steps, options) {
       const c = await sql.reserve()
+      let pid: unknown
       const conn: Conn = {
-        simple: (q) => c.unsafe(q).simple(),
+        simple: async (q) => {
+          const r = await c.unsafe(q).simple()
+          const last = r.at(-1)
+          pid = (last?.state ?? r.state)?.pid
+          return last?.pid ?? last?.[0]?.pid
+        },
+        pid: () => pid,
+        other: () => sql.reserve().then((k: any) => ({ query: (x: string) => k.unsafe(x), release: () => k.release() })),
         one: async (q, params = []) => {
           // Without this it sends a text with no parameters in the way that allows several statements.
           const r = await c.unsafe(q, params, { simple: false }).raw()
@@ -145,9 +175,9 @@ export function postgresJs(sql: any): Driver {
           }
         },
       }
-      return onConn(conn, steps, options, () => {
-        // postgres.js can't drop one connection, so what a SET left is reset.
-        if (options.sticky) void c.unsafe('ROLLBACK; RESET ALL').simple().catch(() => {}).then(() => c.release())
+      return onConn(conn, steps, options, (_, drop) => {
+        // postgres.js can't drop one connection, so what a SET or a stop left is cleared.
+        if (options.sticky || drop) void c.unsafe('ROLLBACK; RESET ALL').simple().catch(() => {}).then(() => c.release())
         else c.release()
       })
     },

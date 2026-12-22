@@ -16,6 +16,7 @@ const page = Buffer.from(js, 'base64').length + gzipSync(css).length
 console.log('page, over the wire'.padEnd(22), kb(page))
 const server = gzipSync(readFileSync(new URL('index.js', dist)), { level: 9 }).length
 // The limits this package keeps to. A change that breaks one has to say why.
-const over = [['server', server, 17 * 1024], ['page', page, 52 * 1024]].filter(([, n, max]) => n > max)
+// The server's went from 17 to 17.5 for stopping statements nobody waits for.
+const over = [['server', server, 17.5 * 1024], ['page', page, 52 * 1024]].filter(([, n, max]) => n > max)
 for (const [what, n, max] of over) console.error(`${what} is ${kb(n).trim()}, over its limit of ${kb(max).trim()}`)
 process.exit(over.length ? 1 : 0)

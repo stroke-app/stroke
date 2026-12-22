@@ -90,9 +90,9 @@ export interface Studio {
    * One call without HTTP, for a page that reaches you over a socket or RPC
    * (`mountStudio` in `stroke-studio/client` takes any transport). Nothing
    * checks who is asking: do that before you call it. `write` is the option
-   * above unless it is given here.
+   * above unless it is given here, and `signal` stops a read or a statement.
    */
-  call(name: string, body?: unknown, by?: { write?: boolean; user?: string }, context?: any): Promise<unknown>
+  call(name: string, body?: unknown, by?: { write?: boolean; user?: string; signal?: AbortSignal }, context?: any): Promise<unknown>
   /** Closes connections the studio opened itself. */
   close(): Promise<void>
 }
@@ -143,7 +143,6 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
   const clients = new WeakMap<object, Engine>()
   async function engine(context: Context): Promise<Engine> {
     let db = options.db
-    // A postgres.js client is a function too, with methods on it.
     // Some clients are functions too, with their methods on them.
     if (typeof db === 'function' && !Object.keys(db).length) db = (await (db as (c: Context) => unknown)(context)) as object
     if (typeof db === 'string' && db) {
@@ -189,7 +188,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
     }
   }
 
-  async function call(name: string, body: any, context: Context, who: Access): Promise<unknown> {
+  async function call(name: string, body: any, context: Context, who: Access, signal?: AbortSignal): Promise<unknown> {
     if (!body || typeof body !== 'object') throw new StudioError('Expected an object.')
     const e = await engine(context)
     if (!sql && (name === 'query' || body.where)) throw new StudioError('SQL is turned off in this studio.', 403)
@@ -223,11 +222,12 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
       }
       case 'schema': return e.schema()
       case 'structure': return e.structure(body)
-      case 'rows': return e.rows(body)
-      case 'count': return e.count(body)
+      // These stop when nobody waits for them. A save does not: closing the page right after it must not undo it.
+      case 'rows': return e.rows(body, signal)
+      case 'count': return e.count(body, signal)
       case 'cell': return e.cell(body)
       case 'save': return body.dry ? e.save(body, () => {}) : logged('save', (ran) => e.save(body, ran))
-      case 'query': return logged('query', (ran) => e.query(body, who.write, ran))
+      case 'query': return logged('query', (ran) => e.query(body, who.write, ran, signal))
       default: throw new StudioError('Not found.', 404)
     }
   }
@@ -256,7 +256,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
         const who = await access(request, context)
         if (who instanceof Response) return who
         if (!who) return reply({ error: gate ? 'Enter the password.' : 'Not signed in.', login: !!gate } satisfies ErrorBody, 401)
-        return answer(await call(api[1]!, await read(request), context, who), request, host)
+        return answer(await call(api[1]!, await read(request), context, who, request.signal), request, host)
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return reply({ error: 'Not found.' }, 404)
       const { page, script } = await import('./page.ts')
@@ -274,7 +274,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
   }
 
   const node: Studio['node'] = (req, res, next) => {
-    void toRequest(req)
+    void toRequest(req, res)
       .then((r) => fetch(r, req))
       .then((r) => send(res, r))
       .catch((err) => (next ? next(err) : res.headersSent ? res.destroy() : res.writeHead(500).end()))
@@ -288,7 +288,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
     fastify(app, _options, done) {
       const handle = async (req: any, rep: any) => {
         // Fastify has read the body already, and `request` is where its plugins put the session.
-        const r = await fetch(await toRequest(req.raw, req.body), req)
+        const r = await fetch(await toRequest(req.raw, rep.raw, req.body), req)
         // Not before: until then an error is still Fastify's to answer.
         rep.hijack()
         await send(rep.raw, r).catch(() => rep.raw.destroy())
@@ -297,7 +297,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
       app.route({ method: ['GET', 'POST'], url: '/*', handler: handle })
       done()
     },
-    call: (name, body = {}, by, context) => call(name, body, context, { write: by?.write ?? write, user: by?.user }),
+    call: (name, body = {}, by, context) => call(name, body, context, { write: by?.write ?? write, user: by?.user }, by?.signal),
     async close() {
       await Promise.all([...urls.values()].map((e) => e.then((x) => x.close(), () => {})))
       urls.clear()
@@ -319,7 +319,7 @@ function failure(err: unknown): Response {
   } satisfies ErrorBody, status)
 }
 
-async function toRequest(req: any, parsed: unknown = req.body): Promise<Request> {
+async function toRequest(req: any, res: any, parsed: unknown = req.body): Promise<Request> {
   const headers = new Headers()
   for (const [k, v] of Object.entries(req.headers as Record<string, string | string[] | undefined>)) {
     // `:authority` and friends, from HTTP/2.
@@ -342,7 +342,9 @@ async function toRequest(req: any, parsed: unknown = req.body): Promise<Request>
       body = new TextDecoder().decode(await new Blob(chunks as BlobPart[]).arrayBuffer())
     }
   }
-  return new Request(new URL(req.url || '/', `${req.socket?.encrypted ? 'https' : 'http'}://${host}`), { method: req.method, headers, body })
+  const gone = new AbortController()
+  res.on('close', () => res.writableEnded || gone.abort())
+  return new Request(new URL(req.url || '/', `${req.socket?.encrypted ? 'https' : 'http'}://${host}`), { method: req.method, headers, body, signal: gone.signal })
 }
 
 async function send(res: any, r: Response) {
