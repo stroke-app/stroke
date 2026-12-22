@@ -406,7 +406,7 @@ pub fn unmarshall(v: &serde_json::Value) -> serde_json::Value {
 
 fn number(n: &str) -> serde_json::Value {
     if let Ok(i) = n.parse::<i64>() {
-        return i.into();
+        return super::pg_wire::int_json(i);
     }
     match n.parse::<f64>() {
         // Keep the exact text when f64 would round it.
@@ -765,6 +765,12 @@ mod tests {
              SignedHeaders=host;x-amz-date, \
              Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
         );
+    }
+
+    #[test]
+    fn integers_past_js_precision_stay_text() {
+        assert_eq!(number("9007199254740993"), serde_json::json!("9007199254740993"));
+        assert_eq!(number("-9007199254740991"), serde_json::json!(-9007199254740991_i64));
     }
 
     #[test]

@@ -227,8 +227,8 @@ fn typed(kind: &str, s: &str) -> Value {
         return Value::Null;
     }
     match kind {
-        "long" => s.parse::<i64>().map(Value::from).unwrap_or_else(|_| json!(s)),
-        "unsignedLong" => s.parse::<u64>().map(Value::from).unwrap_or_else(|_| json!(s)),
+        "long" => s.parse::<i64>().map(super::pg_wire::int_json).unwrap_or_else(|_| json!(s)),
+        "unsignedLong" => s.parse::<u64>().map(super::pg_wire::uint_json).unwrap_or_else(|_| json!(s)),
         "double" => s.parse::<f64>().ok().and_then(|f| serde_json::Number::from_f64(f).map(Value::Number)).unwrap_or_else(|| json!(s)),
         "boolean" => json!(s == "true"),
         _ => json!(s),
@@ -561,6 +561,13 @@ pub async fn page(cfg: &InfluxConfig, m: &str, filter: &str, skip: i64, limit: i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integers_past_js_precision_stay_text() {
+        assert_eq!(typed("long", "9007199254740993"), json!("9007199254740993"));
+        assert_eq!(typed("unsignedLong", "18446744073709551615"), json!("18446744073709551615"));
+        assert_eq!(typed("long", "7"), json!(7));
+    }
 
     fn cfg(version: &str) -> InfluxConfig {
         InfluxConfig { name: "t".into(), url: "localhost:8086".into(), version: version.into(), database: "db".into(), org: Some("o".into()), token: None, user: None, password: None }

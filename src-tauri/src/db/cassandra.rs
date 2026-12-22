@@ -428,7 +428,7 @@ pub fn to_json(v: &Option<CqlValue>) -> Value {
         CqlValue::Ascii(s) | CqlValue::Text(s) => Value::String(s.clone()),
         CqlValue::Boolean(b) => Value::Bool(*b),
         CqlValue::Int(i) => json!(i),
-        CqlValue::BigInt(i) => json!(i),
+        CqlValue::BigInt(i) => super::pg_wire::int_json(*i),
         CqlValue::SmallInt(i) => json!(i),
         CqlValue::TinyInt(i) => json!(i),
         CqlValue::Float(f) => json!(f),
@@ -508,6 +508,12 @@ pub async fn query(s: &Session, stmt: &str) -> Result<super::query::SqlResult, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bigints_past_js_precision_stay_text() {
+        assert_eq!(to_json(&Some(CqlValue::BigInt(1_234_567_890_123_456_789))), json!("1234567890123456789"));
+        assert_eq!(to_json(&Some(CqlValue::BigInt(42))), json!(42));
+    }
 
     fn col(table: &str, name: &str, kind: &str, position: i32, ty: &str, order: &str) -> CatalogColumn {
         CatalogColumn { table: table.into(), name: name.into(), kind: kind.into(), position, cql_type: ty.into(), order: order.into() }
