@@ -74,15 +74,35 @@
     body,
   } = $props()
 
+  // The page opens on the list from last time and refreshes behind it. What the
+  // refresh brings must not move what is on screen, so both of these are settled
+  // when the rows first show, and again for another account: whether there is a
+  // search field, and the order. New databases go to the end.
   /** A list this long gets a field to search it. */
   const SEARCH_FROM = 8
+  /** @type {{ account: string, search: boolean, order: string[] } | null} */
+  let settled = null
+  const list = $derived.by(() => {
+    if (!rows.length) return { search: false, rows }
+    if (settled?.account !== accountId) settled = { account: accountId, search: rows.length >= SEARCH_FROM, order: [] }
+    const byId = new Map(rows.map((r) => [r.value, r]))
+    const kept = settled.order.filter((v) => byId.has(v))
+    const known = new Set(kept)
+    settled.order = [...kept, ...rows.filter((r) => !known.has(r.value)).map((r) => r.value)]
+    return { search: settled.search, rows: settled.order.map((v) => /** @type {Row} */ (byId.get(v))) }
+  })
   let query = $state('')
-  const searchable = $derived(rows.length >= SEARCH_FROM)
+  const searchable = $derived(list.search)
   const shown = $derived.by(() => {
     const words = searchable ? query.trim().toLowerCase().split(/\s+/).filter(Boolean) : []
-    if (!words.length) return rows
-    return rows.filter((r) => { const t = `${r.label} ${r.meta ?? ''}`.toLowerCase(); return words.every((w) => t.includes(w)) })
+    if (!words.length) return list.rows
+    return list.rows.filter((r) => { const t = `${r.label} ${r.meta ?? ''}`.toLowerCase(); return words.every((w) => t.includes(w)) })
   })
+
+  // One highlight, moved by the pointer and the arrow keys alike, and Enter opens
+  // it. It is state and not :focus: the cursor lands a frame after the rows.
+  let pointed = $state('')
+  const active = $derived((shown.find((r) => r.value === pointed) ?? shown.find((r) => r.value === selected) ?? shown[0])?.value ?? '')
 
   const accountName = $derived(accounts.find((a) => a.id === accountId)?.name ?? '')
   const ICON = 'inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-50'
@@ -93,14 +113,16 @@
 
   /** Up and down walk the rows, and off the top into the search field. @param {KeyboardEvent} e */
   function onKey(e) {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && !(e.key === 'Enter' && e.target instanceof HTMLInputElement)) return
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
     const els = rowEls()
     if (!els.length) return
     e.preventDefault()
-    if (e.key === 'Enter') { els[0].click(); return }
-    const at = els.indexOf(/** @type {HTMLElement} */ (document.activeElement))
+    const at = shown.findIndex((r) => r.value === active)
+    if (e.key === 'Enter') { els[at]?.click(); return }
     if (e.key === 'ArrowUp' && at === 0) { /** @type {HTMLElement | null} */ (root?.querySelector('input'))?.focus(); return }
-    els[Math.min(els.length - 1, Math.max(0, at + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus()
+    const to = Math.min(els.length - 1, Math.max(0, at + (e.key === 'ArrowDown' ? 1 : -1)))
+    pointed = shown[to].value
+    els[to]?.focus()
   }
 
   // The keyboard goes to the row last picked, else the search field, else the
@@ -114,7 +136,7 @@
     void tick().then(() => {
       const a = document.activeElement
       if (a && a !== document.body && !a.matches('[data-connection-modal]')) return
-      const to = /** @type {HTMLElement | null} */ (root?.querySelector('[data-db-row][aria-current]') ?? root?.querySelector('input') ?? rowEls()[0])
+      const to = /** @type {HTMLElement | null} */ ((selected ? null : root?.querySelector('input')) ?? rowEls()[shown.findIndex((r) => r.value === active)])
       to?.focus({ preventScroll: true })
     })
   })
@@ -206,12 +228,12 @@
             disabled={busy}
             aria-current={r.value === selected ? 'true' : undefined}
             class={cn(
-              'group flex h-10 w-full scroll-mt-22 scroll-mb-5 min-w-0 items-center gap-3 rounded-lg px-3 text-left outline-none hover:bg-foreground/[0.06] focus:bg-foreground/[0.06] dark:hover:bg-foreground/[0.09] dark:focus:bg-foreground/[0.09]',
-              on && 'bg-foreground/[0.06] dark:bg-foreground/[0.09]',
+              'flex h-10 w-full min-w-0 scroll-mt-22 scroll-mb-5 items-center gap-3 rounded-lg px-3 text-left outline-none',
+              (busy ? on : r.value === active) && 'bg-foreground/[0.06] dark:bg-foreground/[0.09]',
               busy && !on && 'opacity-50',
             )}
-            onpointerenter={() => onhover(r.value)}
-            onfocus={() => onhover(r.value)}
+            onpointermove={(e) => { if ((e.movementX || e.movementY) && active !== r.value) { pointed = r.value; onhover(r.value) } }}
+            onfocus={() => { pointed = r.value; onhover(r.value) }}
             onclick={() => onpick(r.value)}
           >
             {#if on}<Loader2 class="size-4.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
@@ -220,8 +242,7 @@
             {#if r.meta}<span class="min-w-0 shrink truncate text-ui-xs text-muted-foreground">{r.meta}</span>{/if}
             <span class="ms-auto flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
               {#if on}{busyLabel}
-              {:else}
-                <span class="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 group-focus:opacity-100" aria-hidden="true">Connect<CornerDownLeft class="size-3.5 shrink-0" /></span>
+              {:else if r.value === active}<span class="flex items-center gap-1.5" aria-hidden="true">Connect<CornerDownLeft class="size-3.5 shrink-0" /></span>
               {/if}
             </span>
           </button>

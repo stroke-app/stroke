@@ -7,6 +7,7 @@
   import ProviderConnect from "./ProviderConnect.svelte";
   import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
   import ConnectCard from "./ConnectCard.svelte";
+  import ConnectPage from "./ConnectPage.svelte";
   import { PILL, STRIP_PILL, SUBMIT_PILL } from "./connect-pills.js";
   import ConnectHome from "./ConnectHome.svelte";
   import DbIcon from "./DbIcon.svelte";
@@ -101,7 +102,7 @@
   import { toast } from "$lib/components/ui/sonner/toast.svelte.js";
   import { parseConnectionUri, detectConnectionUri, connectionUrl } from "$lib/connection-uri.js";
   import { PROVIDERS, providerBuildConnection, providerWarm, providerToSaved, AUTH_FAILURE } from "$lib/providers.js";
-  import { knownDatabaseCount } from "$lib/provider-list-cache.js";
+  import { knownSignIn } from "$lib/provider-list-cache.js";
   import { appBoringConnectionBar } from "$lib/stores/settings.js";
   import { providerOf, engineLabel, engineId } from "$lib/connection-provider.js";
   import { engineTint } from "$lib/engine-tint.js";
@@ -111,7 +112,10 @@
   // macOS: the dialog takes the whole window like the app's own layout - the
   // rail runs to the top with the traffic lights inside its title row.
   const isMacChrome = typeof document !== "undefined" && document.documentElement.dataset.os === "macos";
-  const modalInset = isMacChrome ? "top: 0; bottom: 0;" : "top: var(--app-titlebar-h, 38px); bottom: var(--app-statusbar-h, 0px);";
+  // `--page-h` is the height those leave, for ConnectPage.
+  const modalInset = isMacChrome
+    ? "top: 0; bottom: 0; --page-h: 100vh;"
+    : "top: var(--app-titlebar-h, 38px); bottom: var(--app-statusbar-h, 0px); --page-h: calc(100vh - var(--app-titlebar-h, 38px) - var(--app-statusbar-h, 0px));";
 
   let {
     open = $bindable(false),
@@ -773,7 +777,7 @@
   let step = $state("pick");
 
 
-  /** What each provider runs, under its name. @type {Record<string, string>} */
+  /** What each provider runs, under its name on the tile. @type {Record<string, string>} */
   const PROVIDER_RUNS = {
     neon: "Postgres", supabase: "Postgres", prisma: "Postgres", planetscale: "MySQL", tidb: "MySQL",
     turso: "SQLite", railway: "Postgres, MySQL, Redis", nile: "Postgres", upstash: "Redis",
@@ -988,7 +992,7 @@
     ),
     ...PROVIDER_CARDS.map((id) => {
       const d = driverById(id);
-      return { value: id, label: d.label, keywords: ["provider", id], provider: true, runs: PROVIDER_RUNS[id], count: step === "pick" && shown ? knownDatabaseCount(id) : null };
+      return { value: id, label: d.label, keywords: ["provider", id], provider: true, runs: PROVIDER_RUNS[id], signedIn: step === "pick" && shown && knownSignIn(id) };
     }),
   ].filter((e) => !DISABLED_TABS.has(e.value)));
 
@@ -4093,6 +4097,7 @@
             </div>
           {/if}
           <!-- ── The form: the list's card, with the engine for a title ── -->
+          <ConnectPage>
           {#if step === "form"}
           <ConnectCard bar={isProviderTab ? providerBar : formBar}>
             {#snippet field()}
@@ -5672,6 +5677,7 @@
             </ConnectHome>
 
           {/if}
+          </ConnectPage>
         </div>
 
       <!-- Duplicate-target confirmation. Same shape as the discard prompt: this
@@ -5763,7 +5769,7 @@
   <div
     bind:this={pageEl}
     data-connection-modal
-    style="top: 0; bottom: var(--app-statusbar-h, 0px);"
+    style="top: 0; bottom: var(--app-statusbar-h, 0px); --page-h: calc(100vh - var(--app-statusbar-h, 0px));"
     class={cn("fixed inset-x-0 flex bg-background text-foreground outline-none", confirmDiscardOpen || duplicatePrompt ? "z-50" : "z-10")}
     tabindex="-1"
     onkeydown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) onEscape(e); }}

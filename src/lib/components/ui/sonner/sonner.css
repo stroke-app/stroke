@@ -64,7 +64,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .studio-toaster [data-sonner-toast] {
-    transition-duration: 0.01ms !important;
+    transition: none !important;
   }
 }
 

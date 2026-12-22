@@ -3,7 +3,7 @@
 #### Connections
 - **New connect page** - One card with your last connections under a single field. Type to search saved connections, local databases and every engine, or paste a connection string. Docker, this machine and the hosting providers each have a tab, and New connection lists every engine. The window opens on this page when nothing is connected, in place of the old start screen.
 - **Connect page shortcuts** - Ctrl+1 to Ctrl+4 (Cmd on macOS) switch between Connections, Docker, This machine and Providers. The last one used is open the next time.
-- **Hosting providers** - Each one lists your databases on one page, and a click connects. The tile says which database the provider runs, or how many you have once you are signed in. Long lists can be searched.
+- **Hosting providers** - Each one lists your databases on one page, and a click connects. The tile says which database the provider runs, with a green dot once you are signed in. Long lists can be searched.
 - **New connection form** - The same card, with the address and name first. SSL, tunnel, read-only, parameters and colour are under More options, which lists the ones that are on.
 - **Connection errors** - Shown under the form, with the cursor in the field to change and the driver's message under Details. Test shows its result there too.
 - **Rejected passwords** - A saved connection that fails opens in its own form with the cursor in the password.
@@ -31,7 +31,11 @@
 - **Cassandra console** - Dates, times, decimals, varints, durations and counters print as values.
 - **Byte order marks** - A cell that starts with one keeps it.
 
+#### Interface
+- **Flicker with Reduce motion on** - Highlights, hovers, colours and sizes change in the same frame as the click or the pointer. With Reduce motion on, every one of them was drawn once with its old value first, in the whole app.
+
 #### Connections
+- **Provider lists** - Refreshing keeps every row where it is and adds new databases at the end. Only one row is highlighted at a time.
 - **Linux without a keyring** - Passwords and sign-ins are kept after a restart, in a file only the current user can read, and move to the keychain once there is one.
 - **Escape and Back** - Go back from a connection form to the list, and ask before dropping unsaved changes.
 - **Cloudflare D1 with an API token** - The account, database and token fields have a Connect button. There was no way to use them before.

@@ -422,7 +422,7 @@ grid of bordered cards. The AI landing puts the composer directly under the
 headline in one centred column (max ~44rem), with at most four suggestion rows
 below it.
 
-### The connect page (`ConnectCard.svelte`, `ConnectHome.svelte`, `ConnectionModal.svelte`)
+### The connect page (`ConnectPage.svelte`, `ConnectCard.svelte`, `ConnectHome.svelte`, `ConnectionModal.svelte`)
 
 This page is what the window shows when nothing is connected, and the same page
 opens as a dialog over an open connection. One centred card, `max-w-[42rem]`.
@@ -435,6 +435,11 @@ that are the list's tabs.
 - Nothing on the page moves. The window sets the card's height and its contents
   never do. The logo and the card's top edge are at the same place on the list,
   the form and the provider pages, and longer content scrolls inside the card.
+- `ConnectPage.svelte` holds the backdrop, the logo and the sizes, and stays mounted
+  while the card inside it changes. When each page mounted its own, the card was
+  painted once at the wrong size.
+- One highlighted row or tile at a time. The pointer, the arrows and focus all move
+  the same one, so there is no separate `hover:` background.
 - The card's edge is a gradient, bright along the top and bottom and fading round
   the corners. It is a background under a clear border, not a mask, which redraws
   the card on every keystroke. `lit-sheet` in `app.css` gives the same look to the
@@ -459,8 +464,8 @@ that are the list's tabs.
 - Arrow keys walk the rows; left and right go on to the next tab. Escape clears
   the field, then closes.
 
-- Provider tiles are `h-14` with a second line: what the provider runs, or a green
-  dot and the number of databases once signed in.
+- Provider tiles are `h-14` with a second line that says what the provider runs. A
+  green dot after the name means signed in.
 
 The form and the provider pages are the same card without the tiles.
 
@@ -468,6 +473,8 @@ The form and the provider pages are the same card without the tiles.
   the account, sign out, refresh and New database, then a row per database. A click
   connects. From eight databases it has a search field, which stays in place while
   the rows scroll. Read-only is on the bar.
+- A refresh keeps the order of the rows on screen and adds new databases at the end.
+  Whether there is a search field is decided when the rows first show.
 - Whatever arrives late goes after what is already on screen (the account menu
   after the email, the organization field last), and rows load as placeholders of
   the same height.
@@ -485,6 +492,14 @@ The form and the provider pages are the same card without the tiles.
   under "Details".
 - Back and Escape both ask before dropping edits.
 - The buttons come from `connect-pills.js`.
+
+### Reduced motion
+
+Reduced motion sets `transition: none` on everything, never a tiny duration. A
+duration on `*` animates every property, and each change is painted once with its
+old value. Check anything that moves or highlights with Settings, Appearance,
+Motion on Reduced as well as Full, on a recording of every frame. A screenshot of
+the finished state does not show a flash.
 
 ## 10b. Deleting: undo, not confirm
 

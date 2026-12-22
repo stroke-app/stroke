@@ -32,7 +32,7 @@
   /**
    * @typedef {{ conn: any, mark: string, kind: string, detail: string, when: string }} SavedRow
    * @typedef {import('./ConnectionModal.svelte').LocalTarget} LocalTarget
-   * @typedef {{ value: string, label: string, keywords?: string[], beta?: boolean, provider?: boolean, runs?: string, count?: number | null }} Engine
+   * @typedef {{ value: string, label: string, keywords?: string[], beta?: boolean, provider?: boolean, runs?: string, signedIn?: boolean }} Engine
    * @typedef {{ type: string, uri: string, label: string, direct: boolean }} Detected
    * @typedef {{ id: string, label: string, verb: string, run: () => void, edit?: () => void }} Option
    */
@@ -175,7 +175,7 @@
       for (const r of g.rows) out.push({ id: `saved-${r.conn.id}`, label: `Connect to ${r.conn.name || 'this connection'}`, verb: r.conn.id === currentId && !currentLost ? 'Go back' : 'Connect', run: () => onconnect(r.conn), edit: () => onedit(r.conn) })
     }
     for (const t of localRows) if (t.conn) out.push({ id: `local-${t.id}`, label: `Connect to ${t.title}`, verb: 'Connect', run: () => openLocal(t) })
-    for (const e of engineRows) out.push({ id: `engine-${e.value}`, label: `New ${e.label} connection`, verb: !e.provider ? 'Set up' : e.count == null ? 'Sign in' : 'Open', run: () => onpick(e.value) })
+    for (const e of engineRows) out.push({ id: `engine-${e.value}`, label: `New ${e.label} connection`, verb: e.provider ? 'Open' : 'Set up', run: () => onpick(e.value) })
     return out
   })
 
@@ -219,6 +219,20 @@
     if (next < 0) return
     activeId = drawn[next].id
     drawn[next].el.scrollIntoView({ block: 'nearest' })
+  }
+
+  /**
+   * The pointer moves the same highlight the arrow keys do, so there is only ever
+   * one, and it is what Enter and the button open. Not when a row scrolls in under
+   * a pointer that is still.
+   * @param {PointerEvent} e
+   */
+  function point(e) {
+    if (!e.movementX && !e.movementY) return
+    const id = /** @type {HTMLElement} */ (e.target).closest?.('[role="option"]')?.id
+    if (!id || (active && domId(active.id) === id)) return
+    const hit = options.find((o) => domId(o.id) === id)
+    if (hit) activeId = hit.id
   }
 
   /** @param {KeyboardEvent} e */
@@ -270,7 +284,7 @@
   let menuFor = $state(null)
 
   const ROW = 'group relative flex h-10 w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg px-3 text-left outline-none'
-  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'on bg-foreground/[0.06] dark:bg-foreground/[0.09]' : 'hover:bg-foreground/[0.04]')
+  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'on bg-foreground/[0.06] dark:bg-foreground/[0.09]' : '')
   const MARK = 'size-4.5 shrink-0'
   const HEAD = 'flex h-7 items-center px-3 text-ui-xs font-medium text-muted-foreground'
   const META = 'text-ui-xs text-muted-foreground group-[.on]:text-foreground/80'
@@ -364,13 +378,14 @@
       >
         <DbIcon id={e.value} class={cn(MARK, engineTint(e.value))} />
         {#if view === 'providers'}
-          <!-- What it runs, or once signed in, how much is there. -->
+          <!-- The dot is the only thing a sign-in changes. A count of databases
+               here changed under the pointer each time a page was visited. -->
           <span class="flex min-w-0 flex-col gap-0.5">
-            <span class="truncate text-ui">{e.label}</span>
-            <span class={cn(META, 'flex min-w-0 items-center gap-1.5')}>
-              {#if e.count != null}<span class="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true"></span>{/if}
-              <span class="truncate">{e.count == null ? e.runs : `${e.count} database${e.count === 1 ? '' : 's'}`}</span>
+            <span class="flex min-w-0 items-center gap-2">
+              <span class="truncate text-ui">{e.label}</span>
+              {#if e.signedIn}<span class="size-1.5 shrink-0 rounded-full bg-success" title="Signed in"></span><span class="sr-only">Signed in</span>{/if}
             </span>
+            <span class={cn(META, 'truncate')}>{e.runs}</span>
           </span>
         {:else}
           <span class="min-w-0 truncate text-ui">{e.label}</span>
@@ -445,6 +460,7 @@
           aria-label="Databases"
           tabindex="-1"
           class="results min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 outline-none"
+          onpointermove={point}
           oncontextmenu={(e) => {
             const key = /** @type {HTMLElement} */ (e.target).closest?.('[data-row]')?.getAttribute('data-row') ?? ''
             const s = saved.find((r) => `saved-${r.conn.id}` === key)

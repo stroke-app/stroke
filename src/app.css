@@ -1381,7 +1381,11 @@ select optgroup {
    scrollers) ran at full speed regardless of the OS setting. Unlayered and
    `!important` on purpose: for important declarations the cascade reverses layer
    order, so this is the only position that beats a layered `!important`.
-   The canvas grid reads the same media query in JS (DataTable.svelte). */
+   The canvas grid reads the same media query in JS (DataTable.svelte).
+   `transition: none`, never a tiny duration: `transition-property` starts out as
+   `all`, so on `*` a duration of 0.01ms gave every element a transition on every
+   property. Each change was painted once with the old value first, and hovers,
+   selections and sizes all flickered. (reduced-motion.test.js) */
 /* The OS preference, unless Settings → Appearance has overridden it to "Full".
    `data-motion` is absent when the setting is "System", so the media query is
    the only thing deciding then. */
@@ -1397,7 +1401,7 @@ html[data-swapping] :is(*, *::before, *::after) {
   html:not([data-motion="full"]) :is(*, *::before, *::after) {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
     scroll-behavior: auto !important;
   }
   html:not([data-motion="full"]) .animate-spin {
@@ -1420,7 +1424,7 @@ html[data-swapping] :is(*, *::before, *::after) {
 html[data-motion="reduced"] :is(*, *::before, *::after) {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+  transition: none !important;
   scroll-behavior: auto !important;
 }
 /* A spinner or indeterminate bar is the only thing saying the app is still
