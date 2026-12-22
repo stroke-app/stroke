@@ -590,7 +590,7 @@ function Inspector({ m, r }: { m: Rows; r: number }) {
       {id === null ? <p class="quiet">Pick a row to see all of it.</p> : <div class="fields">
         {m.names.map((name, c) => <Field key={name} m={m} r={r} c={c} name={name} />)}
         {api.has('filters') && m.pointers(id).length > 0 && <section>
-          <h3>Points here</h3>
+          <h2>Points here</h2>
           {m.pointers(id).map((x) => <button key={x.name + x.columns} type="button" class="to" onClick={() => openTable(x.schema, x.name, { filters: x.filters })}><Icon name="table" /><span>{x.name}</span><small>{x.columns.join(', ')}</small><Icon name="arrow-up-right" /></button>)}
         </section>}
       </div>}

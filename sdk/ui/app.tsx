@@ -17,7 +17,8 @@ import { score } from './text.ts'
 const find = signal('')
 
 export function App(): JSX.Element {
-  useEffect(() => { loadQueries(); void load() }, [])
+  // Before the first paint, so what is known from the last visit doesn't move in a frame later.
+  useLayoutEffect(() => { loadQueries(); void load() }, [])
   useSignalEffect(() => {
     if (!info.value) return
     const t = active.value

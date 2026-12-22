@@ -645,7 +645,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ready()
     for (const t of ['posts', 'pairs', 'users']) { await p.click(`.side nav >> text=${t}`); await ready() }
     const moved = await p.evaluate('window.moved')
-    assert.ok(moved < 0.01, `moved ${moved}`)
+    assert.ok(moved < 0.0001, `moved ${moved}`)
     await done()
   })
 })
