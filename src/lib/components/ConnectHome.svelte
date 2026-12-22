@@ -17,6 +17,7 @@
   import DbIcon from './DbIcon.svelte'
   import Kbd from './Kbd.svelte'
   import ConnectCard from './ConnectCard.svelte'
+  import { PILL, STRIP_PILL, SUBMIT_PILL } from './connect-pills.js'
   import ConnectSources from './ConnectSources.svelte'
   import WorkspaceSwitcher from './WorkspaceSwitcher.svelte'
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js'
@@ -500,7 +501,7 @@
     <button
       type="button"
       title="Open a SQLite or DuckDB file"
-      class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/12 ps-2.5 pe-3.5 text-ui-sm text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+      class={PILL}
       onclick={onbrowse}
     ><Icon name="folder-open" class="size-3.5 shrink-0" />Open a file</button>
     <span class="flex-1"></span>
@@ -515,7 +516,7 @@
     <button
       type="button" disabled={!active || !!busyId}
       title={active?.label}
-      class="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border border-transparent bg-foreground ps-4 pe-3 text-ui-sm font-semibold text-background outline-none transition-[scale] duration-[120ms] ease-[var(--ease-out)] hover:bg-foreground/90 active:scale-[0.97] disabled:border-foreground/12 disabled:bg-transparent disabled:font-medium disabled:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      class={SUBMIT_PILL}
       onclick={() => active?.run()}
     >{active?.verb ?? 'Connect'}{#if busyId}<Icon name="loader-2" class="size-3.5 shrink-0 animate-spin" />{:else}<CornerDownLeft class="size-3.5 shrink-0 opacity-60" />{/if}</button>
   {/snippet}
@@ -534,7 +535,7 @@
     {/if}
     <button
       type="button" aria-pressed={view === 'new'}
-      class="ms-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/15 bg-foreground/[0.06] ps-3 pe-4 text-ui-sm font-medium text-foreground outline-none hover:bg-foreground/[0.11] aria-pressed:bg-foreground/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+      class={STRIP_PILL}
       onclick={() => show(view === 'new' && saved.length ? 'saved' : 'new')}
     ><Icon name="plus" class="size-3.5 shrink-0" />New connection</button>
   {/snippet}

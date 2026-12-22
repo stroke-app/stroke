@@ -422,7 +422,7 @@ grid of bordered cards. The AI landing puts the composer directly under the
 headline in one centred column (max ~44rem), with at most four suggestion rows
 below it.
 
-### The connect page (`ConnectCard.svelte`, `ConnectHome.svelte`)
+### The connect page (`ConnectCard.svelte`, `ConnectHome.svelte`, `ConnectionModal.svelte`)
 
 One centred card, `max-w-[42rem]`, shared with the launcher so closing the page
 changes nothing but the cursor. Top to bottom: the logo in shades of the page, the card
@@ -444,6 +444,20 @@ that are the list's tabs.
   Set up, Sign in, Go back). "New connection" lists every engine.
 - Arrow keys walk the rows; left and right go on to the next tab. Escape clears
   the field, then closes.
+
+The form and the provider pages are the same card (`<ConnectCard form>`), without
+the logo and the tiles. Its top edge is fixed and the fields scroll inside it.
+
+- The header is the engine, which is also the picker for another one.
+- The fields that say where the database is come first, then the name. SSL,
+  tunnel, read-only, parameters and colour are under "More options", whose row
+  lists the ones that are on.
+- An option that is on or off is a `switchRow`, never a loose checkbox.
+- The strip under the card says what happened: where it will connect, testing, it
+  works, or what failed and the fix. A failure on the form is not also a toast.
+  The cursor goes to the field that has to change, and the driver's own words are
+  under "Details".
+- The buttons come from `connect-pills.js`.
 
 ## 10b. Deleting: undo, not confirm
 

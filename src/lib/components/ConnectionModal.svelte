@@ -5,6 +5,9 @@
   import Icon from "./Icon.svelte";
   import CloudflareLogin from "./CloudflareLogin.svelte";
   import ProviderConnect from "./ProviderConnect.svelte";
+  import CornerDownLeft from "@lucide/svelte/icons/corner-down-left";
+  import ConnectCard from "./ConnectCard.svelte";
+  import { PILL, STRIP_PILL, SUBMIT_PILL } from "./connect-pills.js";
   import ConnectHome from "./ConnectHome.svelte";
   import DbIcon from "./DbIcon.svelte";
   import ConnectOverlay from "./ConnectOverlay.svelte";
@@ -767,6 +770,8 @@
    */
   /** The form's "Import from URL" popover. */
   let importOpen = $state(false);
+  /** The options most connections leave alone: TLS, tunnel, read-only, parameters, colour. */
+  let moreOpen = $state(false);
   let importUri = $state("");
 
   /**
@@ -949,6 +954,7 @@
   /** A card in step 1 was chosen: set the engine and move on. @param {string} id */
   function pickEngine(id) {
     if (DISABLED_TABS.has(id)) return;
+    moreOpen = false;
     entryMode =
       PROVIDER_IDS.includes(id) || id === "d1" ? "provider" : "manual";
     switchDriver(id);
@@ -1394,50 +1400,66 @@
     failureToast = 0;
   }
 
+  /** What the folded options hold: the ones that are on, or what can be set. */
+  const moreSummary = $derived.by(() => {
+    const pgMy = pgWire || dbType === "mysql" || dbType === "mariadb";
+    const on = [
+      pgMy && ssl && "SSL",
+      dbType === "clickhouse" && secure && "HTTPS",
+      isRedisForm && secure && "TLS",
+      dbType === "mssql" && encrypt && "Encrypted",
+      sshEnabled && "Tunnel",
+      readOnly && "Read-only",
+      pgWire && pgParams.trim() && "Parameters",
+      connColor && "Colour",
+    ].filter(Boolean);
+    if (on.length) return on.join(" · ");
+    return pgMy ? "SSL, tunnel, read-only, colour" : "Read-only, colour and more";
+  });
+
+  /** The last failure happened with no network on this computer. */
+  let offlineFailure = $state(false);
+  /** The driver's own words, under the plain reading of them. */
+  let showRaw = $state(false);
+
   /**
-   * Report a failure.
-   *
-   * The alert is a toast, not a panel wedged into the form: a connection error
-   * arrives while you are looking at the field that caused it, and a block that
-   * grows the page (title + advice + button + raw driver text) pushed the fields
-   * around at exactly the wrong moment. `error` is still set, because the footer
-   * chip and the diagnosis both read it.
-   *
+   * Report a failure, once. On the form it goes in the strip under the card,
+   * next to the button that was pressed; from the list, which stays as it was,
+   * it is a toast.
    * @param {string} msg
    */
   function failWith(msg) {
     error = msg;
+    showRaw = false;
     // A network failure with no network is the network. "Nothing answered at
     // that address" sent people to check a host that was fine.
-    if (typeof navigator !== "undefined" && navigator.onLine === false && /refused|timed out|timeout|unreachable|no route|reset|resolve|lookup|dns|network/i.test(msg)) {
-      failureToast = toast.error("You're offline", {
-        key: "connect-failure",
-        description: "This computer has no network connection. Connect again when you're back online.",
-        duration: 9000,
-      });
-      return;
-    }
+    offlineFailure = typeof navigator !== "undefined" && navigator.onLine === false && /refused|timed out|timeout|unreachable|no route|reset|resolve|lookup|dns|network/i.test(msg);
     // errorFix is derived from `error`, so it re-reads against the new message.
     const fix = errorFix;
-    failureToast = toast.error(fix ? fix.title : "Couldn't connect", {
-      // One at a time: a second failure replaces the first instead of stacking
-      // the same "Nothing answered" twice.
-      key: "connect-failure",
-      description: fix ? fix.hint : msg,
-      // Unrecognised failures show the driver's own words, so they get the
-      // monospace treatment the toast already has for raw output.
-      // A sentence of the app's own ("The saved credentials ... were
-      // rejected.") reads as prose; only raw output gets monospace.
-      ...(fix || /^[A-Z][^\n]{0,400}[.!?]$/.test(msg.trim()) ? {} : { code: true }),
-      duration: 9000,
-      ...(fix?.action
-        ? { action: { label: fix.actionLabel, onClick: fix.action } }
-        : {}),
+    void tick().then(() => {
+      if (error !== msg) return;
+      if (step === "form") {
+        // The form says it in its own strip, and the cursor waits in the field
+        // that has to change.
+        if (fix?.field) focusField(fix.field);
+        return;
+      }
+      failureToast = toast.error(fix ? fix.title : "Couldn't connect", {
+        // One at a time: a second failure replaces the first instead of stacking
+        // the same "Nothing answered" twice.
+        key: "connect-failure",
+        description: fix ? fix.hint : msg,
+        // A sentence of the app's own ("The saved credentials ... were
+        // rejected.") reads as prose; only raw driver output gets monospace.
+        ...(fix || isSentence(msg) ? {} : { code: true }),
+        duration: 9000,
+        ...(fix?.action
+          ? { action: { label: fix.actionLabel, onClick: fix.action } }
+          : {}),
+      });
     });
-    // The password is what has to change, so the cursor waits there, on whatever
-    // form this failure ends up showing.
-    if (fix?.actionLabel === "Check password") void tick().then(() => { if (step === "form") fix.action?.(); });
   }
+  const isSentence = (/** @type {string} */ msg) => /^[A-Z][^\n]{0,400}[.!?]$/.test(msg.trim());
 
   /** Normalize a thrown value into a concise, user-facing message (no "Error:"
    * prefix, no raw object noise). */
@@ -1450,6 +1472,7 @@
 
   function resetForm(conn) {
     editingId = conn?.id ?? null;
+    moreOpen = false;
     if (conn) {
       const t =
         conn.filePath === ":memory:" &&
@@ -2133,13 +2156,18 @@
   const errorFix = $derived.by(() => {
     const e = (error || "").toLowerCase();
     if (!e) return null;
+    if (offlineFailure)
+      return {
+        title: "You're offline",
+        hint: "This computer has no network connection. Connect again when you're back online.",
+      };
     // Cloudflare's API not answering (src-tauri cloudflare.rs
     // describe_request_error). Not a credentials or config problem, so it says
     // so and offers the one useful action: dial the same connection again.
     if (/cloudflare didn't answer|couldn't reach cloudflare/.test(e)) {
       return {
         title: "Cloudflare is slow or unreachable",
-        hint: "api.cloudflare.com didn't answer from this network. Nothing is wrong with the connection itself - try again, or check your network, VPN or proxy.",
+        hint: "api.cloudflare.com didn't answer from this network. Nothing is wrong with the connection itself. Try again, or check your network, VPN or proxy.",
         actionLabel: "Try again",
         action: () => {
           if (lastAttempt && !connecting) void connectWith(lastAttempt);
@@ -2150,8 +2178,7 @@
       return {
         title: "Oracle Instant Client is not installed here",
         hint: "Stroke talks to Oracle through Oracle's own client library. Download Instant Client Basic for this platform, unzip it, and point Instant Client folder at it.",
-        actionLabel: "Set Instant Client folder",
-        action: () => focusField("cn-ora-client"),
+        field: "cn-ora-client",
       };
     // A REST 401 comes first: `auth.*error` used to swallow "401 Unauthorized:
     // …\"errors\":[…]" and report a wrong *password* for a token that had simply
@@ -2165,15 +2192,15 @@
         hint: cf
           ? "The access token from your Cloudflare sign-in has expired. Signing in again mints a fresh one."
           : "The endpoint answered but refused the token or key it was given.",
-        actionLabel: cf ? "Reconnect Cloudflare" : "Check credentials",
+        actionLabel: cf ? "Reconnect Cloudflare" : undefined,
         action: cf
           ? () => {
               entryMode = "provider";
               switchDriver("d1");
               step = "form";
             }
-          : () =>
-              focusField(dbType === "libsql" ? "cn-libsql-token" : "cn-pass"),
+          : undefined,
+        field: cf ? undefined : dbType === "libsql" ? "cn-libsql-token" : "cn-pass",
       };
     }
     if (
@@ -2183,12 +2210,21 @@
     )
       return {
         title: "The username or password was rejected",
-        hint: "The server answered, so the address is right - only the credentials were refused.",
-        actionLabel: "Check password",
-        action: () => focusField("cn-pass"),
+        hint: "The server answered, so the address is right. Only the credentials were refused.",
+        field: "cn-pass",
+      };
+    if (/does not support (ssl|tls)|ssl is not enabled/.test(e))
+      return {
+        title: "This server doesn't use encryption",
+        hint: "It has no SSL / TLS to offer. Turn it off for a server you trust, such as one on this computer.",
+        actionLabel: "Turn off SSL & retry",
+        action: () => {
+          ssl = false;
+          void handleTest();
+        },
       };
     if (
-      /does not support ssl|ssl.*required|requires ssl|sslmode|tls.*required/.test(
+      /ssl.*required|requires ssl|sslmode|tls.*required/.test(
         e,
       )
     )
@@ -2208,9 +2244,8 @@
     )
       return {
         title: "That database doesn't exist on the server",
-        hint: 'Check the name - on PostgreSQL the default database is usually "postgres".',
-        actionLabel: "Edit database",
-        action: () => focusField("cn-db"),
+        hint: 'Check the name. On PostgreSQL the default database is usually "postgres".',
+        field: "cn-db",
       };
     if (
       /connection refused|econnrefused|timed out|timeout|no route to host|network is unreachable|connection reset/.test(
@@ -2228,8 +2263,7 @@
         : {
             title: "Nothing answered at that address",
             hint: `Is the server running, and is ${host}:${port} the right host and port?`,
-            actionLabel: "Edit host",
-            action: () => focusField("cn-host"),
+            field: "cn-host",
           };
     if (
       /name or service not known|nodename nor servname|getaddrinfo|failed to lookup|dns/.test(
@@ -2239,8 +2273,7 @@
       return {
         title: "That host name doesn't resolve",
         hint: "Check the spelling, or use an IP address instead.",
-        actionLabel: "Edit host",
-        action: () => focusField("cn-host"),
+        field: "cn-host",
       };
     return null;
   });
@@ -2909,9 +2942,6 @@
       else await testPostgresConnection(p);
       if (myOp !== opId) return; // cancelled by the user
       testOk = true;
-      // Success is a toast for the same reason failure is: the answer belongs
-      // next to the button you pressed, not in a chip you have to go find.
-      toast.success("Connection OK", { description: statusTarget });
     } catch (e) {
       if (myOp === opId) failWith(friendlyError(e));
     } finally {
@@ -3125,7 +3155,7 @@
     // fields behind them would print a meaningless `127.0.0.1:—/`.
     if (isProvider) return "—";
     if (["sqlite", "sqlite-memory", "duckdb", "duckdb-memory"].includes(dbType))
-      return filePath || ":memory:";
+      return filePath || (dbType.endsWith("-memory") ? ":memory:" : "—");
     if (dbType === "libsql") return uriHost(libsqlUrl.replace(/^libsql:/, "https:")) || libsqlUrl || "—";
     if (dbType === "d1") return databaseId ? name || `${databaseId.slice(0, 8)}…` : "—";
     if (dbType === "couchdb" || dbType === "elasticsearch" || dbType === "opensearch" || dbType === "neo4j") return couchUrl || "—";
@@ -3142,7 +3172,7 @@
     if (dbType === "dynamodb") return awsEndpoint || awsRegion || (awsAuth === "profile" ? awsProfile || "default profile" : "AWS");
     if (dbType === "oracle" && oraMode === "connect") return oraConnect || "—";
     if (dbType === "oracle" && oraMode === "sid") return `${host || "—"}:${port || "—"}:${oraSid || ""}`;
-    return `${host || "—"}:${port || "—"}/${database || ""}`;
+    return `${host || "—"}:${port || "—"}${database ? `/${database}` : ""}`;
   });
 
   /** Where a connection is going, for the overlay and footer. @param {any} c */
@@ -3191,6 +3221,10 @@
   // Every field row uses this one 6-column template. Rows that each invented
   // their own split (1fr+110px here, 50/50 there) meant no two column edges in
   // the form lined up, which is most of what made it look thrown together.
+  const roundBtn =
+    "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring";
+  const stripLink =
+    "rounded-sm text-ui-xs font-medium text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
   const row6 = "grid grid-cols-6 gap-x-4";
   const inp =
     "field-surface h-9 w-full bg-transparent px-3 text-ui-sm text-foreground placeholder:text-muted-foreground placeholder:font-normal outline-none";
@@ -3474,6 +3508,98 @@
   </div>
 {/snippet}
 
+<!-- The strip under the card: what happened, in one sentence, with the fix. -->
+{#snippet formStatus()}
+  <div class="flex min-w-0 flex-1 items-center gap-2.5" role="status" aria-live="polite">
+    {#if connecting || testing}
+      <Icon name="loader-2" class="size-4 shrink-0 animate-spin text-muted-foreground" />
+      <span class="text-ui-sm text-muted-foreground">{connecting ? "Connecting" : "Testing"}</span>
+    {:else if error}
+      <Icon name="alert-circle" class="mt-px size-4 shrink-0 self-start text-destructive" />
+      <div class="min-w-0 flex-1 select-text" data-studio-selectable="text">
+        {#if errorFix || isSentence(error)}
+          <p class="text-ui-sm leading-snug text-foreground text-pretty">{errorFix ? errorFix.title : error}</p>
+          {#if errorFix}<p class="mt-0.5 text-ui-xs leading-snug text-muted-foreground text-pretty">{errorFix.hint}</p>{/if}
+        {:else}
+          <p class="text-ui-sm leading-snug text-foreground">Couldn't connect</p>
+        {/if}
+        {#if errorFix ? showRaw : !isSentence(error)}
+          <p class="mt-1 max-h-24 overflow-y-auto break-words font-mono text-ui-2xs leading-relaxed text-muted-foreground">{error}</p>
+        {/if}
+        {#if errorFix}
+          <div class="mt-1.5 flex gap-3">
+            {#if errorFix.action}
+              <button type="button" class={cn(stripLink, "text-foreground")} onclick={errorFix.action}>{errorFix.actionLabel}</button>
+            {/if}
+            <button type="button" class={stripLink} aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}>{showRaw ? "Hide details" : "Details"}</button>
+          </div>
+        {/if}
+      </div>
+    {:else if testOk}
+      <Icon name="check-circle-2" class="size-4 shrink-0 text-success" />
+      <span class="min-w-0 truncate text-ui-sm text-foreground">It works{statusTarget && statusTarget !== "—" ? `: ${statusTarget}` : ""}</span>
+    {:else}
+      <span class="min-w-0 truncate text-ui-xs text-muted-foreground">
+        {#if isProviderTab}Pick a database to connect{:else if editingId && isDirty}Unsaved changes{:else if statusTarget && statusTarget !== "—"}{statusTarget}{:else}No address yet{/if}
+      </span>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet formBar()}
+  {#if hasFieldToggle && entryMode === "manual"}
+    <button
+      type="button" class={cn(PILL, importOpen && "bg-foreground/10 text-foreground")}
+      aria-expanded={importOpen} aria-controls="cn-url-bar"
+      title="Fill this form from a connection string"
+      onclick={() => {
+        importOpen = !importOpen;
+        uriHint = "";
+        if (importOpen) void tick().then(() => document.getElementById("cn-import-uri")?.focus());
+      }}
+    ><Icon name="link-2" class="size-3.5 shrink-0" />Paste a URL</button>
+  {/if}
+  <span class="flex-1"></span>
+  {#if isBusy}
+    <button type="button" class={cn(PILL, "px-4")} onclick={stopOp}>Stop</button>
+  {:else}
+    <button type="button" class={cn(PILL, "px-4")} title="Try it without saving or opening it" onclick={handleTest}>Test</button>
+  {/if}
+  <button
+    type="button" disabled={isBusy}
+    title={editingId && isDirty ? "Save and connect (Enter)" : "Connect (Enter)"}
+    class={SUBMIT_PILL}
+    onclick={() => void handleConnect()}
+  >{editingId && isDirty ? "Save and connect" : "Connect"}{#if connecting}<Icon name="loader-2" class="size-3.5 shrink-0 animate-spin" />{:else}<CornerDownLeft class="size-3.5 shrink-0 opacity-60" />{/if}</button>
+{/snippet}
+
+<!-- One option that is on or off, lined up with the panels that open. -->
+{#snippet switchRow(
+  /** @type {string} */ id,
+  /** @type {string} */ icon,
+  /** @type {string} */ title,
+  /** @type {string} */ hint,
+  /** @type {boolean} */ checked,
+  /** @type {(v: boolean) => void} */ onToggle,
+  /** @type {boolean} */ disabled = false,
+  /** Text on the edge of a sign-in panel's, past its 32px logo. @type {boolean} */ wide = false,
+)}
+  <label
+    class={cn(
+      "flex h-12 select-none items-center gap-3 pe-3.5",
+      wide ? "ps-3" : "ps-3.5",
+      disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer hover:bg-muted/25",
+    )}
+  >
+    <span class={cn("grid shrink-0 place-items-center", wide && "w-8")}><Icon name={icon} class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /></span>
+    <span class="min-w-0 flex-1">
+      <span class="block truncate text-ui-sm font-medium leading-tight text-foreground">{title}</span>
+      <span id="{id}-hint" class="mt-0.5 block truncate text-ui-xs leading-tight text-muted-foreground">{hint}</span>
+    </span>
+    <Switch {id} aria-label={title} aria-describedby="{id}-hint" {checked} {disabled} onCheckedChange={(v) => onToggle(v === true)} />
+  </label>
+{/snippet}
+
 {#snippet advancedFields()}
   {@const isPgMy =
     dbType === "postgres" ||
@@ -3557,61 +3683,21 @@
 
       <!-- ── SSH tunnel ──────────────────────────────────────────────────── -->
     {:else if dbType === "clickhouse"}
-      <label class="flex cursor-pointer select-none items-center gap-2">
-        <Checkbox
-          id="cn-ch-secure"
-          checked={secure}
-          onCheckedChange={(v) => {
-            secure = v === true;
-            if (secure && port === "8123") port = "8443";
-            else if (!secure && port === "8443") port = "8123";
-          }}
-        />
-        <span class="text-ui-xs text-foreground/75">Use HTTPS (TLS)</span>
-      </label>
+      {@render switchRow("cn-ch-secure", "lock", "HTTPS", "Encrypts traffic between Stroke and the server", secure, (v) => {
+        secure = v;
+        if (secure && port === "8123") port = "8443";
+        else if (!secure && port === "8443") port = "8123";
+      })}
+    {:else if isRedisForm}
+      {@render switchRow("cn-redis-tls", "lock", "TLS", "Encrypts traffic between Stroke and the server", secure, (v) => (secure = v))}
     {/if}
 
     <!-- SQL Server carries its own TLS pair rather than a `sslmode`. A row of
          the options group like the panels around it (it was a card inside the
          group), and first, as TLS is for Postgres: then the tunnel. -->
     {#if dbType === "mssql"}
-      <div class="flex flex-col gap-3 ps-3.5 pe-3.5 py-3">
-        <label class="flex cursor-pointer select-none items-start gap-2">
-          <Checkbox
-            id="cn-mssql-encrypt"
-            checked={encrypt}
-            onCheckedChange={(v) => (encrypt = v === true)}
-            class="mt-px"
-          />
-          <span class="flex flex-col">
-            <span class="text-ui-xs text-foreground/75">Encrypt connection (TLS)</span>
-            <span class="text-ui-3xs leading-snug text-muted-foreground"
-              >Encrypts traffic between Stroke and the server.</span
-            >
-          </span>
-        </label>
-        <label
-          class={cn(
-            "flex select-none items-start gap-2",
-            encrypt ? "cursor-pointer" : "cursor-not-allowed opacity-45",
-          )}
-        >
-          <Checkbox
-            id="cn-mssql-trust"
-            checked={trustCert}
-            disabled={!encrypt}
-            onCheckedChange={(v) => (trustCert = v === true)}
-            class="mt-px"
-          />
-          <span class="flex flex-col">
-            <span class="text-ui-xs text-foreground/75">Trust server certificate</span>
-            <span class="text-ui-3xs leading-snug text-muted-foreground"
-              >Accept self-signed or otherwise untrusted certificates. Needed for many local
-              and dev servers.</span
-            >
-          </span>
-        </label>
-      </div>
+      {@render switchRow("cn-mssql-encrypt", "lock", "Encryption (TLS)", "Encrypts traffic between Stroke and the server", encrypt, (v) => (encrypt = v))}
+      {@render switchRow("cn-mssql-trust", "shield-check", "Trust any certificate", "Accepts a self-signed one, as most local servers have", trustCert, (v) => (trustCert = v), !encrypt)}
     {/if}
 
     <!-- Every engine reached by host and port can go through a tunnel. -->
@@ -3632,7 +3718,7 @@
               title={k.desc}
               class={cn(
                 "h-7 flex-1 rounded-md text-ui-xs font-medium transition-colors",
-                tunnelKind === k.value ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                tunnelKind === k.value ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
               )}
               onclick={() => (tunnelKind = /** @type {any} */ (k.value))}
             >{k.label}</button>
@@ -3795,46 +3881,15 @@
 
     <!-- Read-only is a property of the session, not of the transport, so it sits
          outside both panels rather than being a third checkbox in a row. -->
-    <label class="flex h-12 cursor-pointer select-none items-center gap-3 ps-3.5 pe-3.5 transition-colors hover:bg-muted/25">
-      <Icon name="eye" class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <span class="min-w-0 flex-1">
-        <span class="block text-ui-sm font-medium leading-tight text-foreground">Read-only</span>
-        <span class="mt-0.5 block text-ui-xs leading-tight text-muted-foreground">Block writes for this session</span>
-      </span>
-      <Switch
-        id="cn-readonly"
-        checked={readOnly}
-        onCheckedChange={(v) => (readOnly = v === true)}
-      />
-    </label>
+    {@render switchRow("cn-readonly", "eye", "Read-only", "Block writes for this session", readOnly, (v) => (readOnly = v))}
   </div>
 {/snippet}
 
-<!-- Read-only for the provider / D1 flows. It used to sit alone inside a
-     collapsed "Advanced" disclosure: one option behind a click, plus a second
-     divider stacked under the sign-in block's own rule. As a row it shares the
-     sign-in block's 32px icon well and 12px gap, so both line up on one edge. -->
+<!-- Read-only for the provider / D1 flows, where it is the only option. -->
 {#snippet readOnlyRow()}
-  <label
-    for="cn-readonly"
-    class="flex cursor-pointer select-none items-center gap-3 rounded-lg border border-border/60 bg-card/35 px-4 py-3 transition-colors hover:border-border/80 hover:bg-card/55"
-  >
-    <span class="grid size-8 shrink-0 place-items-center rounded-lg border border-border/50 bg-muted/35" aria-hidden="true">
-      <Icon name="eye" class="size-4 shrink-0 text-muted-foreground" />
-    </span>
-    <span class="flex min-w-0 flex-1 flex-col">
-      <span class="text-ui-sm font-medium leading-tight text-foreground">Read-only mode</span>
-      <span id="cn-readonly-hint" class="mt-0.5 text-ui-xs leading-tight text-muted-foreground">
-        Browse and query without changing any data
-      </span>
-    </span>
-    <Switch
-      id="cn-readonly"
-      aria-describedby="cn-readonly-hint"
-      checked={readOnly}
-      onCheckedChange={(v) => (readOnly = v === true)}
-    />
-  </label>
+  <div class="overflow-hidden rounded-lg border border-border/40">
+    {@render switchRow("cn-readonly", "eye", "Read-only", "Block writes for this session", readOnly, (v) => (readOnly = v), false, true)}
+  </div>
 {/snippet}
 
 <DialogPrimitive.Root bind:open>
@@ -3897,7 +3952,7 @@
                lights' centre line instead of floating at an offset. It is also
                the window's drag area here. -->
           <div
-            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", step === "pick" && "absolute inset-x-0 top-0 z-10", isMacChrome && "pe-4 ps-[78px]")}
+            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", "absolute inset-x-0 top-0 z-10", isMacChrome && "pe-4 ps-[78px]")}
             data-tauri-drag-region="deep"
           >
             <span class="flex-1" data-tauri-drag-region></span>
@@ -3933,26 +3988,12 @@
               />
             </div>
           {/if}
-          <!-- ── Header ──────────────────────────────────────────────────────
-             One question per screen. Step 1 asks only what you're connecting to;
-             the title becomes that choice in step 2, with the back arrow as the
-             way to change it - so there is never a form on screen for a database
-             nobody has picked yet. -->
-          <!-- One column on every step, max-w-3xl: the list, the form and the
-               footer share its edges, so nothing moves sideways between them. -->
+          <!-- ── The form: the list's card, with the engine for a title ── -->
           {#if step === "form"}
-          <div class="mx-auto w-full max-w-3xl shrink-0 px-6 pt-[clamp(0.25rem,5vh,3.5rem)]">
-              <!-- No end padding: the close button lives in the titlebar row
-                   above now, so the URL buttons end on the form's right edge,
-                   flush with the fields below. -->
-              <div class="flex items-center gap-2">
-                <button
-                  type="button"
-                  onclick={backToPick}
-                  title="Back"
-                  aria-label="Back"
-                  class="-ms-2 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                >
+          <ConnectCard form bar={isProviderTab ? undefined : formBar}>
+            {#snippet field()}
+              <div class="flex h-15 shrink-0 items-center gap-1.5 px-3">
+                <button type="button" onclick={backToPick} title="Back (Esc)" aria-label="Back" class={roundBtn}>
                   <Icon name="chevron-left" class="size-4 shrink-0" />
                 </button>
 
@@ -3974,16 +4015,14 @@
                       {...props}
                       type="button"
                       aria-label="Database engine"
-                      class="field-surface flex h-8 min-w-0 max-w-[22rem] items-center gap-2 px-2.5 text-left transition-colors hover:bg-accent/40"
-                      title={editingId ? name || activeDriver.label : activeDriver.label}
+                      class="flex h-9 min-w-0 max-w-[22rem] items-center gap-2.5 rounded-full px-3 text-left outline-none hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
+                      title="Change the database type"
                     >
                       <DbIcon
                         id={activeDriver.id}
-                        class={cn("size-4 shrink-0", engineTint(activeDriver.id))}
+                        class={cn("size-4.5 shrink-0", engineTint(activeDriver.id))}
                       />
-                      <span class="min-w-0 truncate text-ui-sm font-medium text-foreground">
-                        {editingId ? name || activeDriver.label : activeDriver.label}
-                      </span>
+                      <span class="min-w-0 truncate text-ui-lg font-medium text-foreground">{activeDriver.label}</span>
                       {#if activeDriver.beta}
                         <span class="shrink-0 text-ui-3xs text-muted-foreground">Beta</span>
                       {/if}
@@ -4006,36 +4045,7 @@
                   {/snippet}
                 </SearchableMenu>
 
-                <!-- Opens the URL bar above the footer. It sat down there beside
-                     the status text, in the row your eye goes to last, wearing
-                     the quietest treatment on the form - so the fastest way to
-                     fill this form was also the hardest thing on it to find. Up
-                     here it is a control among controls; the bar it opens stays
-                     where the fields are. -->
                 {#if entryMode === "manual" && hasFieldToggle}
-                  <button
-                    type="button"
-                    aria-expanded={importOpen}
-                    aria-controls="cn-url-bar"
-                    title="Fill this form from a connection string"
-                    onclick={() => {
-                      importOpen = !importOpen;
-                      uriHint = "";
-                      if (importOpen)
-                        void tick().then(() =>
-                          document.getElementById("cn-import-uri")?.focus(),
-                        );
-                    }}
-                    class={cn(
-                      "field-surface ms-auto inline-flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-ui-2xs transition-colors",
-                      importOpen
-                        ? "bg-accent/60 text-foreground"
-                        : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
-                    )}
-                  >
-                    <Icon name="link-2" class="size-3.5 shrink-0" aria-hidden="true" />
-                    Paste a URL
-                  </button>
                   <!-- The reverse: this form as a connection string, for a .env
                        file, an ORM or another client. -->
                   {@const copyUrl = connectionUrl(formPayload())}
@@ -4053,87 +4063,19 @@
                           toast.error("Couldn't copy the URL");
                         }
                       }}
-                      class="field-surface inline-flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-ui-2xs text-muted-foreground transition-[background-color,color,scale] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent/40 hover:text-foreground active:scale-[0.97]"
+                      aria-label="Copy as a URL"
+                      class={cn(roundBtn, "ms-auto")}
                     >
-                      <Icon name={urlCopied ? "check" : "copy"} class="size-3.5 shrink-0" aria-hidden="true" />
-                      {urlCopied ? "Copied" : "Copy URL"}
+                      <Icon name={urlCopied ? "check" : "copy"} class="size-4 shrink-0" aria-hidden="true" />
                     </button>
                   {/if}
                 {/if}
               </div>
-          </div>
-          {/if}
+            {/snippet}
 
-          <!-- ── Step 1 · what are we connecting to ── -->
-          {#if step === "pick"}
-            <ConnectHome
-              bind:query={quickUri}
-              bind:inputEl={quickUriEl}
-              bind:tab={homeTab}
-              allSaved={saved}
-              saved={savedRows}
-              grouped={$appBoringConnectionBar}
-              local={localTargets}
-              scanning={localPhase === "scanning"}
-              engines={homeEngines}
-              {detected}
-              busyId={connecting ?? ""}
-              currentId={activeConnectionName ? activeConnectionId : ""}
-              currentName={activeConnectionName}
-              currentLost={activeConnectionLost}
-              hint={quickHint}
-              {dockerBusy}
-              onconnect={(conn) => {
-                if (connecting) return;
-                // Already open behind this page: go back to it.
-                if (activeConnectionName && conn.id === activeConnectionId && !activeConnectionLost) open = false;
-                else void connectWith(conn);
-              }}
-              ondisconnect={() => { open = false; ondisconnect(); }}
-              onedit={(conn) => resetForm(conn)}
-              onremove={(conn) => handleDelete(conn.id)}
-              oncopyurl={(conn) => void copySavedUrl(conn)}
-              onlocal={(t) => { if (!connecting) void connectLocal(t); }}
-              onlocalcopy={(t) => void copyText(localUrl(t), "Connection URL copied")}
-              ondocker={(t, action) => void dockerAct(t, action)}
-              onpick={pickNew}
-              onuri={({ review }) => useQuickUri({ connect: !review })}
-              onbrowse={() => void browseQuickFile()}
-              onrescan={() => void refreshLocal()}
-              onfieldclick={() => void prefillFromClipboard()}
-              onfieldinput={() => {
-                quickHint = "";
-                httpAmbiguous = "";
-                // Cleared on purpose: do not hand the same string back on the
-                // next click.
-                if (!quickUri.trim() && clipboardFilled) clipboardDismissed = clipboardFilled;
-              }}
-            >
-              {#snippet choices()}
-                {#if httpAmbiguous}
-                  <div class="flex flex-wrap gap-1.5 pb-3" role="group" aria-label="Engine for this address">
-                    {#each HTTP_ENGINES.filter((e) => !DISABLED_TABS.has(e.id)) as e (e.id)}
-                      <Button variant="outline" size="sm" class="h-7 gap-1.5" onclick={() => useHttpAs(e)}>
-                        <DbIcon id={e.id} class="size-3.5 shrink-0" />
-                        {driverById(e.id).label}
-                      </Button>
-                    {/each}
-                  </div>
-                {/if}
-              {/snippet}
-            </ConnectHome>
-
-            <!-- ── Step 2 · details for the chosen database ── -->
-          {:else}
-            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <!-- No column cap on this step. It had one, at 42rem and then at
-                   64rem, because the fields used to invent their own widths and
-                   a wide window strung five of them out with nothing lining up.
-                   They share one 12-column grid now, so width only makes the
-                   same layout roomier - and the panel already runs the header,
-                   the footer and the URL bar edge to edge, so a capped form in
-                   the middle of them was the odd one out. -->
-              <div class="mx-auto flex w-full max-w-3xl items-start gap-10 px-6 py-6">
+            <!-- Fades out under the bar, so a field cut off by it reads as more to scroll to. -->
+            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain [mask-image:linear-gradient(transparent,#000_0.5rem_calc(100%-1.25rem),transparent)]">
+              <div class="px-5 pt-2 pb-5">
                 <!-- Enter connects, from any field - filling a form and having to go
                  find the button is the one interaction nobody expects here. The
                  paste bar's own Enter handler runs first and marks the event
@@ -4251,7 +4193,7 @@
                             >
                               <button
                                 type="button"
-                                class="h-6 rounded-sm bg-background px-2.5 font-medium text-foreground shadow-sm" role="radio" aria-checked="true"
+                                class="h-6 rounded-sm bg-background px-2.5 font-medium text-foreground shadow-sm dark:bg-foreground/15" role="radio" aria-checked="true"
                                 >Local file</button
                               >
                               <button
@@ -4325,7 +4267,7 @@
                               >
                               <button
                                 type="button"
-                                class="h-6 rounded-sm bg-background px-2.5 font-medium text-foreground shadow-sm" role="radio" aria-checked="true"
+                                class="h-6 rounded-sm bg-background px-2.5 font-medium text-foreground shadow-sm dark:bg-foreground/15" role="radio" aria-checked="true"
                                 >Remote (Turso / libSQL)</button
                               >
                             </div>
@@ -4575,7 +4517,7 @@
                                     aria-pressed={oraMode === m.v}
                                     class={cn(
                                       "inline-flex h-7 flex-1 items-center justify-center rounded-md text-ui-xs font-medium transition-colors",
-                                      oraMode === m.v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                      oraMode === m.v ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
                                     )}
                                     onclick={() => (oraMode = /** @type {'service'|'sid'|'connect'} */ (m.v))}
                                   >{m.l}</button>
@@ -4758,19 +4700,6 @@
                               </p>
                             </div>
 
-                            <label
-                              class="flex cursor-pointer select-none items-center gap-2"
-                            >
-                              <Checkbox
-                                id="cn-redis-tls"
-                                checked={secure}
-                                onCheckedChange={(v) => (secure = v === true)}
-                              />
-                              <span class="text-ui-xs text-muted-foreground"
-                                >Use TLS</span
-                              >
-                            </label>
-
                             <!-- ── Snowflake ──────────────────────────────── -->
                           {:else if dbType === "snowflake"}
                             <div>
@@ -4797,7 +4726,7 @@
                                     aria-pressed={sfAuth === m.v}
                                     class={cn(
                                       "inline-flex h-7 flex-1 items-center justify-center rounded-md text-ui-xs font-medium transition-colors",
-                                      sfAuth === m.v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                      sfAuth === m.v ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
                                     )}
                                     onclick={() => (sfAuth = /** @type {'keypair'|'token'} */ (m.v))}
                                   >{m.l}</button>
@@ -4849,7 +4778,7 @@
                                     aria-pressed={odbcMode === m.v}
                                     class={cn(
                                       "inline-flex h-7 flex-1 items-center justify-center rounded-md text-ui-xs font-medium transition-colors",
-                                      odbcMode === m.v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                      odbcMode === m.v ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
                                     )}
                                     onclick={() => (odbcMode = /** @type {'fields'|'dsn'|'string'} */ (m.v))}
                                   >{m.l}</button>
@@ -5042,7 +4971,7 @@
                                     aria-pressed={fsAuth === m.v}
                                     class={cn(
                                       "inline-flex h-7 flex-1 items-center justify-center rounded-md text-ui-xs font-medium transition-colors",
-                                      fsAuth === m.v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                      fsAuth === m.v ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
                                     )}
                                     onclick={() => (fsAuth = /** @type {'serviceAccount'|'gcloud'|'emulator'} */ (m.v))}
                                   >{m.l}</button>
@@ -5134,7 +5063,7 @@
                                     aria-pressed={ifxVersion === m.v}
                                     class={cn(
                                       "inline-flex h-7 flex-1 items-center justify-center rounded-md text-ui-xs font-medium transition-colors",
-                                      ifxVersion === m.v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                      ifxVersion === m.v ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
                                     )}
                                     onclick={() => {
                                       const was = ifxVersion === "3" ? "http://localhost:8181" : "http://localhost:8086";
@@ -5220,7 +5149,7 @@
                                     aria-pressed={esAuth === m.v}
                                     class={cn(
                                       "inline-flex h-7 flex-1 items-center justify-center rounded-md text-ui-xs font-medium transition-colors",
-                                      esAuth === m.v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                      esAuth === m.v ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
                                     )}
                                     onclick={() => (esAuth = /** @type {'basic'|'apikey'} */ (m.v))}
                                   >{m.l}</button>
@@ -5267,7 +5196,7 @@
                                     aria-pressed={awsAuth === m.v}
                                     class={cn(
                                       "inline-flex h-7 items-center justify-center rounded-md px-3 text-ui-xs font-medium transition-colors",
-                                      awsAuth === m.v ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                                      awsAuth === m.v ? "bg-background text-foreground shadow-sm dark:bg-foreground/15" : "text-muted-foreground hover:text-foreground",
                                     )}
                                     onclick={() => (awsAuth = /** @type {'profile'|'keys'} */ (m.v))}
                                   >{m.l}</button>
@@ -5330,38 +5259,8 @@
                       {/key}
                         </section>
 
-                        <!-- ── 2 · Transport and name ──────────────────────────────────────
-                             Three checkboxes and one optional text field, which is one
-                             band of form between them - they had a rule and a section
-                             each, for four controls. Name still comes last in reading
-                             order: it is the only optional field on the page, and it
-                             used to hold the first and most prominent slot. -->
-                        <section class="pt-2">
-                          <!-- Transport above, name below: at 42rem they are two
-                               bands in reading order rather than two columns, and
-                               Name stops floating off to the right of the SSH
-                               fields it has nothing to do with. -->
-                          <div class="flex flex-col gap-6">
-                            <div class="min-w-0">
-                              <span class={lbl}>Options</span>
-                              {@render advancedFields()}
-                            </div>
-                            {#if pgWire}
-                              <div class="min-w-0">
-                                <label for="cn-params" class={lbl}>
-                                  Parameters
-                                  <span class="font-normal text-muted-foreground">· optional</span>
-                                </label>
-                                <Input
-                                  id="cn-params"
-                                  bind:value={pgParams}
-                                  class={cn(inp, "font-mono")}
-                                  placeholder="application_name=stroke&options=-c%20search_path%3Dapp"
-                                  spellcheck="false"
-                                  autocomplete="off"
-                                />
-                              </div>
-                            {/if}
+                        <!-- ── 2 · Name, then what most connections leave alone ── -->
+                        <section class="flex flex-col gap-3">
                             <div class="flex min-w-0 items-start gap-4">
                             <div class="min-w-0 flex-1">
                               <label for="cn-name" class={lbl}>
@@ -5389,11 +5288,47 @@
                                 </div>
                               {/if}
                             </div>
-                            <div class="min-w-0">
-                              <span class={lbl} id="cn-color-label">Colour</span>
-                              <ColorSwatches value={connColor} allowNone onchange={(c) => (connColor = c)} label="Connection colour" />
+                          <button
+                            type="button"
+                            aria-expanded={moreOpen}
+                            aria-controls="cn-more"
+                            class="-mx-2 flex h-9 min-w-0 items-center gap-2 rounded-lg px-2 text-left outline-none hover:bg-foreground/[0.05] focus-visible:outline-2 focus-visible:outline-ring"
+                            onclick={(e) => {
+                              moreOpen = !moreOpen;
+                              // The options open below the fold of a long form.
+                              const row = e.currentTarget;
+                              if (moreOpen) void tick().then(() => row.scrollIntoView({ block: "start" }));
+                            }}
+                          >
+                            <Icon name="chevron-right" class={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out", moreOpen && "rotate-90")} />
+                            <span class="shrink-0 text-ui-sm font-medium text-foreground">More options</span>
+                            {#if !moreOpen}<span class="min-w-0 truncate text-ui-xs text-muted-foreground">{moreSummary}</span>{/if}
+                          </button>
+                          {#if moreOpen}
+                            <div id="cn-more" class="flex flex-col gap-4">
+                              {@render advancedFields()}
+                            {#if pgWire}
+                              <div class="min-w-0">
+                                <label for="cn-params" class={lbl}>
+                                  Parameters
+                                  <span class="font-normal text-muted-foreground">· optional</span>
+                                </label>
+                                <Input
+                                  id="cn-params"
+                                  bind:value={pgParams}
+                                  class={cn(inp, "font-mono")}
+                                  placeholder="application_name=stroke&options=-c%20search_path%3Dapp"
+                                  spellcheck="false"
+                                  autocomplete="off"
+                                />
+                              </div>
+                            {/if}
+                              <div class="min-w-0">
+                                <span class={lbl} id="cn-color-label">Colour</span>
+                                <ColorSwatches value={connColor} allowNone onchange={(c) => (connColor = c)} label="Connection colour" />
+                              </div>
                             </div>
-                          </div>
+                          {/if}
                         </section>
                       </div>
                     <!-- /manual column -->
@@ -5500,16 +5435,10 @@
                 </div>
               </div>
             </div>
-          {/if}
 
-          <!-- ── URL bar, above the footer and under the control that opens it ──
-               It was inline at the top of the form, opened by a button in the
-               header. On a form long enough to scroll that is a control at one
-               end of the page and its effect at the other: you press "Use URL"
-               and, as far as you can see, nothing happens. Here the bar rises
-               out of the footer the button sits in. -->
-          {#if step === "form" && entryMode === "manual" && hasFieldToggle && importOpen}
-            <div id="cn-url-bar" class="shrink-0 border-t border-border/15 bg-card/30 px-8 py-3">
+          <!-- The URL bar, right above the button that opens it. -->
+          {#if entryMode === "manual" && hasFieldToggle && importOpen}
+            <div id="cn-url-bar" class="shrink-0 border-t border-foreground/8 px-5 py-3">
               <div class="flex items-stretch gap-2">
                 <div class="min-w-0 flex-1">
                   <label for="cn-import-uri" class="sr-only">Connection URL</label>
@@ -5571,178 +5500,80 @@
             </div>
           {/if}
 
-          <!-- ── Footer: inline error alert, status chip, then actions ── -->
-          <!-- The list names the open connection and ends it in its own strip. -->
-          {#if step === "form"}
-          <div class="shrink-0 border-t border-border/15 py-4">
-            <!-- min-h-8: the form's buttons are 32px; without it the bar was 18px
-                 taller on the form than on the list and the content above moved.
-                 Same column as the header and the page above (w-full max-w-3xl
-                 px-10, padding inside the width): with the padding outside, the
-                 bar ran 80px past the tiles, plain to see once the rail is
-                 collapsed and the window is wide. -->
-            <div class="mx-auto flex min-h-8 w-full max-w-3xl flex-col justify-center px-6">
-              <!-- The alert itself is a toast (see failWith). What stays here is the
-                 one-line record of it, so the driver's own words are still
-                 readable after the toast has gone - without a panel that shoves
-                 the form upward every time a connection fails. -->
 
-              <div class="flex items-center gap-3">
-                <!-- Status chip + subtle target preview. Step 1 has no target yet,
-                   so it shows nothing rather than "Ready" for a database nobody
-                   has chosen. -->
-                <div
-                  class="flex min-w-0 flex-1 items-center gap-2 text-ui-2xs"
-                  role="status"
-                  aria-live="polite"
-                >
-                  {#if connecting}
-                    <span
-                      class="flex shrink-0 items-center gap-1.5 font-medium text-muted-foreground"
-                      ><Icon
-                        name="loader-2"
-                        class="size-3 shrink-0 animate-spin"
-                      />Connecting…</span
-                    >
-                  {:else if testing}
-                    <span
-                      class="flex shrink-0 items-center gap-1.5 font-medium text-muted-foreground"
-                      ><Icon
-                        name="loader-2"
-                        class="size-3 shrink-0 animate-spin"
-                      />Testing…</span
-                    >
-                  {:else if error}
-                    <span
-                      class="flex shrink-0 items-center gap-1.5 font-medium text-destructive"
-                      ><span class="size-1.5 rounded-full bg-destructive"
-                      ></span>Failed</span
-                    >
-                    <span
-                      class="min-w-0 flex-1 truncate font-mono text-ui-2xs text-muted-foreground select-text"
-                      title={error}
-                      data-studio-selectable="text">{error}</span
-                    >
-                  {:else if testOk}
-                    <span
-                      class="flex shrink-0 items-center gap-1.5 font-medium text-success"
-                      ><span class="size-1.5 rounded-full bg-success"
-                      ></span>Connection OK</span
-                    >
-                  {:else if isDirty}
-                    <span
-                      class="flex shrink-0 items-center gap-1.5 font-medium text-warning"
-                      ><span class="size-1.5 rounded-full bg-warning"
-                      ></span>Unsaved</span
-                    >
-                  {:else}
-                    <span
-                      class="flex shrink-0 items-center gap-1.5 text-muted-foreground"
-                      ><span
-                        class="size-1.5 rounded-full bg-muted-foreground/30"
-                      ></span>{#if (isProvider || dbType === "d1") && !(statusTarget && statusTarget !== "—")}Pick a database{/if}</span
-                    >
-                  {/if}
-                  {#if !error && (dialing || (statusTarget && statusTarget !== "—"))}
-                    {@const target = dialing ? dialTarget(dialing.conn) : statusTarget}
-                    <span
-                      class="min-w-0 truncate font-mono text-ui-2xs text-muted-foreground"
-                      title={target}>{target}</span
-                    >
-                  {/if}
-                </div>
-
-                <!-- Actions, shared Button variants (Resume ghost · Stop soft-destructive
-                   · Test outline · Connect solid primary), one system app-wide. -->
-                <!-- Two groups, spaced apart rather than run together. Disconnect and
-                   Resume act on the live session; Test, Save and Connect act on the
-                   form in front of you. They read as one undifferentiated row of five
-                   buttons at a single gap, which is how "Resume" ends up looking like
-                   a peer of "Connect". 4px inside a group against 20px between them
-                   is the 1:5 ratio that makes the split legible without a divider. -->
-                <div class="ml-auto flex min-w-0 items-center gap-5">
-                  {#if activeConnectionName}
-                  <div class="flex min-w-0 items-center gap-1">
-                  <!-- Ending the live session belongs next to resuming it: both act
-                     on the current connection rather than on the form. -->
-                  {#if activeConnectionName}
-                    <Button
-                      variant="ghost"
-                      class="max-w-[13.75rem] text-muted-foreground hover:text-destructive"
-                      disabled={isBusy}
-                      title="Disconnect {activeConnectionName}"
-                      onclick={() => {
-                        open = false;
-                        ondisconnect();
-                      }}
-                    >
-                      <Icon name="unplug" class="size-3.5 shrink-0" />Disconnect
-                    </Button>
-                  {/if}
-                  </div>
-                  {/if}
-                  <div class="flex shrink-0 items-center gap-2">
-                  {#if isBusy}
-                    <Button variant="destructive" onclick={stopOp}>
-                      <Icon name="x" class="size-3.5 shrink-0" />Stop
-                    </Button>
-                  {/if}
-                  <!-- Test / Save / Connect belong to a chosen database. On step 1
-                     the only action that makes sense is resuming the last one. -->
-                  {#if step === "form"}
-                    <Button
-                      variant="ghost"
-                      class="text-muted-foreground"
-                      disabled={isBusy}
-                      onclick={handleTest}
-                    >
-                      {#if testing}<Icon
-                          name="loader-2"
-                          class="size-3.5 shrink-0 animate-spin"
-                        />Testing…{:else}Test{/if}
-                    </Button>
-                    <!-- Save only: persists the form and leaves the active session
-                     alone. Paired with the solid Connect button beside it. -->
-                    {#if !editingId || isDirty || justSaved}
-                      <Button
-                        variant="outline"
-                        disabled={isBusy || justSaved || isProviderTab}
-                        onclick={handleSave}
-                      >
-                        {#if justSaved}<Icon
-                            name="check"
-                            class="size-3.5 shrink-0 text-success"
-                          />Saved{:else}Save{/if}
+            {#snippet strip()}
+              {@render formStatus()}
+              <!-- Files the form without connecting. -->
+              {#if !isProviderTab && !isBusy && (!editingId || isDirty || justSaved)}
+                <button
+                  type="button" disabled={justSaved} onclick={handleSave}
+                  title="Save without connecting"
+                  class={cn(STRIP_PILL, "self-start px-4")}
+                >{#if justSaved}<Icon name="check" class="size-3.5 shrink-0 text-success" />Saved{:else}Save{/if}</button>
+              {/if}
+            {/snippet}
+          </ConnectCard>
+          {:else}
+          <!-- ── Step 1 · what are we connecting to ── -->
+            <ConnectHome
+              bind:query={quickUri}
+              bind:inputEl={quickUriEl}
+              bind:tab={homeTab}
+              allSaved={saved}
+              saved={savedRows}
+              grouped={$appBoringConnectionBar}
+              local={localTargets}
+              scanning={localPhase === "scanning"}
+              engines={homeEngines}
+              {detected}
+              busyId={connecting ?? ""}
+              currentId={activeConnectionName ? activeConnectionId : ""}
+              currentName={activeConnectionName}
+              currentLost={activeConnectionLost}
+              hint={quickHint}
+              {dockerBusy}
+              onconnect={(conn) => {
+                if (connecting) return;
+                // Already open behind this page: go back to it.
+                if (activeConnectionName && conn.id === activeConnectionId && !activeConnectionLost) open = false;
+                else void connectWith(conn);
+              }}
+              ondisconnect={() => { open = false; ondisconnect(); }}
+              onedit={(conn) => resetForm(conn)}
+              onremove={(conn) => handleDelete(conn.id)}
+              oncopyurl={(conn) => void copySavedUrl(conn)}
+              onlocal={(t) => { if (!connecting) void connectLocal(t); }}
+              onlocalcopy={(t) => void copyText(localUrl(t), "Connection URL copied")}
+              ondocker={(t, action) => void dockerAct(t, action)}
+              onpick={pickNew}
+              onuri={({ review }) => useQuickUri({ connect: !review })}
+              onbrowse={() => void browseQuickFile()}
+              onrescan={() => void refreshLocal()}
+              onfieldclick={() => void prefillFromClipboard()}
+              onfieldinput={() => {
+                quickHint = "";
+                httpAmbiguous = "";
+                // Cleared on purpose: do not hand the same string back on the
+                // next click.
+                if (!quickUri.trim() && clipboardFilled) clipboardDismissed = clipboardFilled;
+              }}
+            >
+              {#snippet choices()}
+                {#if httpAmbiguous}
+                  <div class="flex flex-wrap gap-1.5 pb-3" role="group" aria-label="Engine for this address">
+                    {#each HTTP_ENGINES.filter((e) => !DISABLED_TABS.has(e.id)) as e (e.id)}
+                      <Button variant="outline" size="sm" class="h-7 gap-1.5" onclick={() => useHttpAs(e)}>
+                        <DbIcon id={e.id} class="size-3.5 shrink-0" />
+                        {driverById(e.id).label}
                       </Button>
-                    {/if}
-                    <Button
-                      class={cn(
-                        "px-5",
-                        connecting === (editingId ?? "__new__") &&
-                          "disabled:opacity-90",
-                      )}
-                      disabled={isBusy || isProviderTab}
-                      title={isProviderTab ? "Pick a database above to connect" : "Connect (↵)"}
-                      onclick={() => void handleConnect()}
-                    >
-                      {#if connecting === (editingId ?? "__new__")}
-                        <Icon
-                          name="loader-2"
-                          class="size-3.5 shrink-0 animate-spin"
-                        />Connecting…
-                      {:else}
-                        {editingId && isDirty ? "Save & connect" : "Connect"}
-                      {/if}
-                    </Button>
-                  {/if}
+                    {/each}
                   </div>
-                </div>
-              </div>
-            </div>
-          </div>
+                {/if}
+              {/snippet}
+            </ConnectHome>
+
           {/if}
         </div>
-
 
       <!-- Duplicate-target confirmation. Same shape as the discard prompt: this
            is the other question the dialog can ask, and two different-looking
@@ -5790,7 +5621,11 @@
                   // From Connect, "Open it" opens it: connect to the saved one.
                   // From Save, it shows the saved one in the form.
                   if (connecting) void connectWith(existing);
-                  else resetForm(existing);
+                  else {
+                    resetForm(existing);
+                    // The prompt took the focus with it, and it fell to Close.
+                    void tick().then(focusFirstFormField);
+                  }
                 }}
                 class="field-surface inline-flex h-8 shrink-0 items-center px-3 text-ui-xs text-muted-foreground transition-[color,background-color,border-color,transform] duration-150 ease-out hover:bg-muted/40 hover:text-foreground active:scale-[0.97]"
               >

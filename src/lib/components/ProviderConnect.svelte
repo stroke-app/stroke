@@ -15,6 +15,7 @@
   import ProviderCreateDatabase from './ProviderCreateDatabase.svelte'
   import { createSpec, CREATE_ELSEWHERE } from '$lib/provider-create.js'
   import ProviderAuthPanel from './ProviderAuthPanel.svelte'
+  import { SUBMIT_PILL } from './connect-pills.js'
   import { Button } from '$lib/components/ui/button/index.js'
   import ConfirmDialog from './ConfirmDialog.svelte'
   import { Input } from '$lib/components/ui/input/index.js'
@@ -667,9 +668,9 @@
           />
         {/if}
         <div>
-          <Button type="submit" disabled={!tokenReady}>
+          <button type="submit" class={SUBMIT_PILL} disabled={!tokenReady}>
             <KeyRound class="size-3.5 shrink-0" aria-hidden="true" /> Continue
-          </Button>
+          </button>
         </div>
       </form>
     {:else}
@@ -680,10 +681,10 @@
       >
         {#snippet mark()}<DbIcon id={provider} class={cn('size-5 shrink-0', engineTint(provider))} />{/snippet}
         {#snippet action()}
-          <Button class="group" onclick={startAuth}>
+          <button type="button" class={cn(SUBMIT_PILL, "group")} onclick={startAuth}>
             Sign in
             <ArrowRight class="size-3.5 shrink-0 transition-transform duration-150 ease-out group-hover:translate-x-0.5" />
-          </Button>
+          </button>
         {/snippet}
       </ProviderAuthPanel>
     {/if}
@@ -749,7 +750,7 @@
           {#if sessionExpired && meta?.mode === 'token'}
             <Button onclick={() => (phase = 'idle')}>Enter again</Button>
           {:else if sessionExpired}
-            <Button onclick={startAuth}>Sign in again</Button>
+            <button type="button" class={cn(SUBMIT_PILL, "pe-4")} onclick={startAuth}>Sign in again</button>
           {:else}
             <Button variant="outline" class="group" onclick={() => loadDatabases()}>
               <RefreshCw class="size-3.5 shrink-0" />

@@ -4,6 +4,7 @@
   // connections, one click back to work, in that page's own card. It takes what
   // it shows and calls back for what it opens.
   import ConnectCard from './ConnectCard.svelte'
+  import { PILL, STRIP_PILL } from './connect-pills.js'
   import ConnectSources from './ConnectSources.svelte'
   import Kbd from './Kbd.svelte'
   import DbIcon from './DbIcon.svelte'
@@ -59,7 +60,6 @@
   })
 
   const ROW = 'flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left outline-none hover:bg-foreground/[0.05] focus-visible:bg-primary/12 dark:focus-visible:bg-primary/30 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
-  const PILL = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/12 ps-2.5 pe-3.5 text-ui-sm text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring'
 </script>
 
 <!-- The same card as the connect page, so opening that page only puts the
@@ -134,7 +134,7 @@
         onclick={oncheckupdates}
       >{checkingUpdate ? $tx('launch.checking', 'Checking') : $tx('launch.checkUpdates', 'Check for updates')}</button>
     </p>
-    <button type="button" class="ms-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/15 bg-foreground/[0.06] ps-3 pe-4 text-ui-sm font-medium text-foreground outline-none hover:bg-foreground/[0.11] aria-pressed:bg-foreground/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" onclick={() => ontab('new')}>
+    <button type="button" class={STRIP_PILL} onclick={() => ontab('new')}>
       <Icon name="plus" class="size-3.5 shrink-0" />{$tx('launch.newConnection', 'New connection')}
     </button>
   {/snippet}

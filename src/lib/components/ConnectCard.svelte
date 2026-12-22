@@ -5,17 +5,36 @@
    * the source tiles. While browsing the list has one height, so nothing moves
    * between tabs or when a scan finishes late. While typing it is as tall as its
    * matches; the card's top edge stays where it is either way.
+   *
+   * `form` is the same card around a form: no mark or tiles, its top edge fixed
+   * and as tall as its fields, which scroll inside it once the window is full.
    */
 
   /**
    * @type {{
-   *   field: import('svelte').Snippet, children: import('svelte').Snippet, bar: import('svelte').Snippet,
-   *   strip: import('svelte').Snippet, sources: import('svelte').Snippet, typing?: boolean,
+   *   field: import('svelte').Snippet, children: import('svelte').Snippet, bar?: import('svelte').Snippet,
+   *   strip: import('svelte').Snippet, sources?: import('svelte').Snippet, typing?: boolean, form?: boolean,
    * }}
    */
-  let { field, children, bar, strip, sources, typing = false } = $props()
+  let { field, children, bar, strip, sources, typing = false, form = false } = $props()
 </script>
 
+{#snippet card()}
+  <div class="shelf flex min-h-0 flex-col">
+    <div class="card flex min-h-0 flex-col text-popover-foreground">
+      {@render field()}
+      {@render children()}
+      {#if bar}<div class="flex h-14 shrink-0 items-center gap-1.5 px-3">{@render bar()}</div>{/if}
+    </div>
+    <div class="flex min-h-13 shrink-0 items-center gap-3 py-2.5 ps-5 pe-3">{@render strip()}</div>
+  </div>
+{/snippet}
+
+{#if form}
+  <div class="backdrop flex min-h-0 flex-1 flex-col px-6 pt-[max(var(--app-titlebar-h),9vh)] pb-6">
+    <div class="mx-auto flex min-h-0 w-full max-w-[42rem] flex-col">{@render card()}</div>
+  </div>
+{:else}
 <div class="backdrop flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-6">
   <!-- my-auto, not justify-center: in a window too short for it the page scrolls
        from the top instead of losing the mark off the edge. -->
@@ -28,20 +47,12 @@
       <path class="lit" d="M55 284 200 368 345 284" />
     </svg>
 
-    <div class="stage">
-      <div class="shelf">
-        <div class="card text-popover-foreground">
-          {@render field()}
-          {@render children()}
-          <div class="flex h-14 items-center gap-1.5 px-3">{@render bar()}</div>
-        </div>
-        <div class="flex h-13 items-center gap-3 ps-5 pe-3">{@render strip()}</div>
-      </div>
-    </div>
+    <div class="stage">{@render card()}</div>
     <!-- Typing searches every source, so there is none to pick. -->
-    <div class={['mt-8', typing && 'invisible']}>{@render sources()}</div>
+    <div class={['mt-8', typing && 'invisible']}>{@render sources?.()}</div>
   </div>
 </div>
+{/if}
 
 <style>
   /* Light from above, enough to lift the card off the page. */

@@ -13,6 +13,7 @@
   import ProviderCreateDatabase from './ProviderCreateDatabase.svelte'
   import { createSpec } from '$lib/provider-create.js'
   import ProviderAuthPanel from './ProviderAuthPanel.svelte'
+  import { SUBMIT_PILL } from './connect-pills.js'
   import { Button } from '$lib/components/ui/button/index.js'
   import ConfirmDialog from './ConfirmDialog.svelte'
   import { cfStartOAuth, cfOAuthStatus, cfLogout, cfGetValidToken, cfRead, cfSessionEnded } from '$lib/cloudflare.js'
@@ -400,10 +401,10 @@
     >
       {#snippet mark()}<DbIcon id="d1" class="size-5 shrink-0" />{/snippet}
       {#snippet action()}
-        <Button class="group" onclick={startAuth}>
+        <button type="button" class={cn(SUBMIT_PILL, "group")} onclick={startAuth}>
           Sign in
           <ArrowRight class="size-3.5 shrink-0 transition-transform duration-150 ease-out group-hover:translate-x-0.5" />
-        </Button>
+        </button>
       {/snippet}
     </ProviderAuthPanel>
 
