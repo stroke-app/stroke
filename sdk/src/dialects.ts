@@ -43,18 +43,22 @@ class Params {
       this.list.push(v === null || v === undefined ? null : typeof v === 'object' ? JSON.stringify(v) : String(v))
       return `$${this.list.length}::text${castOf(c.type)}`
     }
-    const bin = typeof v === 'string' && /^\\x([0-9a-f]{2})*$/i.test(v) && /blob|binary|^$/i.test(c.type)
-    this.list.push(bin ? unhex(v) : v !== null && typeof v === 'object' ? JSON.stringify(v) : v)
-    return '?'
+    this.list.push(isHex(v, c) ? unhex(v) : v !== null && typeof v === 'object' ? JSON.stringify(v) : v)
+    // SQLite drivers send every number as a double. Where the column doesn't turn it back, 5 would be stored as 5.0.
+    return this.d === 'sqlite' && Number.isInteger(v) && (/^$|^any$/i.test(c.type) || (BIN.test(c.type) && !/int/i.test(c.type))) ? 'CAST(? AS INTEGER)' : '?'
   }
 }
+
+const BIN = /bytea|blob|binary|geom|point|linestring|polygon/i
+/** Bytes as the page writes them, for a column that holds bytes. */
+const isHex = (v: unknown, c: Column): v is string => typeof v === 'string' && /^\\x([0-9a-f]{2})*$/i.test(v) && (!c.type || BIN.test(c.type))
 
 function literal(d: Dialect, v: unknown, c: Column) {
   if (v === null || v === undefined) return 'NULL'
   if (typeof v === 'number') return String(v)
   if (typeof v === 'boolean') return d === 'sqlite' ? String(Number(v)) : String(v).toUpperCase()
   const s = typeof v === 'object' ? JSON.stringify(v) : String(v)
-  if (d !== 'postgres' && /^\\x([0-9a-f]{2})*$/i.test(s) && /blob|binary|^$/i.test(c.type)) return `X'${s.slice(2)}'`
+  if (d !== 'postgres' && isHex(s, c)) return `X'${s.slice(2)}'`
   return `'${(d === 'mysql' ? s.replaceAll('\\', '\\\\') : s).replaceAll("'", "''")}'`
 }
 
@@ -63,7 +67,9 @@ function literal(d: Dialect, v: unknown, c: Column) {
  * to varchar(5) cuts a longer value and says nothing; storing it is an error.
  */
 function castOf(type: string) {
-  if (/^(character varying|character|text)(\(\d+\))?$/.test(type)) return ''
+  if (/^(character varying|text)(\(\d+\))?$/.test(type)) return ''
+  // Padded text: without its own type, 'ab' and 'ab   ' are two values.
+  if (/^character(\(\d+\))?$/.test(type)) return '::bpchar'
   return `::${type.replace(/^bit(\(\d+\))?$/, 'bit varying')}`
 }
 
@@ -79,9 +85,8 @@ const col = (t: Table, name: unknown): Column => {
   return c
 }
 
-const BIN = /bytea|blob|binary/i
-/** Types with no `=` of their own in Postgres. */
-const NO_EQUAL = /^(json|xml|point|polygon|path|line|lseg|box)$/
+/** Types with no `=` or no order of their own in Postgres (a circle equals any other of its size). */
+const NO_EQUAL = /^(json|xml|point|polygon|path|line|lseg|box|circle|xid|cid)(\[\])?$/
 
 /** `ref` as text, in each database's words. */
 const asText = (d: Dialect, ref: string) => (d === 'postgres' ? `${ref}::text` : d === 'mysql' ? `CAST(${ref} AS CHAR)` : `CAST(${ref} AS TEXT)`)
@@ -93,15 +98,20 @@ function condition(d: Dialect, t: Table, f: Filter, p: Params): string {
   if (f.op === 'null') return `${ref} IS NULL`
   if (f.op === 'notNull') return `${ref} IS NOT NULL`
   const v = String(f.value ?? '')
-  const match = (pattern: string, not = '') => `${asText(d, ref)} ${not}${d === 'postgres' ? 'ILIKE' : 'LIKE'} ${p.text(pattern)} ESCAPE '!'`
+  // Bytes are shown in hex, so that is how they are looked for.
+  const hex = d !== 'postgres' && /^\\x/i.test(v) && (!c.type || BIN.test(c.type))
+  const match = (pattern: string, not = '') => `${hex ? `HEX(${ref})` : asText(d, ref)} ${not}${d === 'postgres' ? 'ILIKE' : 'LIKE'} ${p.text(pattern)} ESCAPE '!'`
+  const look = like(hex ? v.slice(2) : v)
   switch (f.op) {
-    case 'contains': return match(`%${like(v)}%`)
-    case 'notContains': return `(${ref} IS NULL OR ${match(`%${like(v)}%`, 'NOT ')})`
-    case 'startsWith': return match(`${like(v)}%`)
-    case 'endsWith': return match(`%${like(v)}`)
+    case 'contains': return match(`%${look}%`)
+    case 'notContains': return `(${ref} IS NULL OR ${match(`%${look}%`, 'NOT ')})`
+    case 'startsWith': return match(`${look}%`)
+    case 'endsWith': return match(`%${look}`)
   }
-  const plain = d === 'postgres' && NO_EQUAL.test(c.type)
-  const value = (x: unknown) => (plain ? p.text(String(x)) : p.value(x, c))
+  // A MySQL float is not the decimal it shows: 1.1 is equal to nothing but itself as text.
+  const float = d === 'mysql' && /^float/.test(c.type) && /^(eq|neq|in)$/.test(f.op)
+  const plain = float || (d === 'postgres' && NO_EQUAL.test(c.type))
+  const value = (x: unknown) => (float ? p.text(String(Number(x)).replace('e+', 'e')) : plain ? p.text(String(x)) : d === 'mysql' && c.type === 'json' ? `CAST(${p.value(x, c)} AS JSON)` : p.value(x, c))
   const left = plain ? asText(d, ref) : ref
   if (f.op === 'in') {
     const list = Array.isArray(f.value) ? f.value : v.split(',').map((x) => x.trim())
@@ -138,13 +148,13 @@ function short(d: Dialect, c: Column): string | null {
     return null
   }
   if (d === 'mysql') {
-    if (/blob|binary/.test(c.type)) return `LEFT(${ref}, ${CUT_BYTES + 1})`
+    if (BIN.test(c.type)) return `LEFT(${ref}, ${CUT_BYTES + 1})`
     return /text|json/.test(c.type) ? `LEFT(${ref}, ${CUT + 1})` : null
   }
   // Any SQLite value can have any type, whatever the column says.
   return /int|real|floa|doub|bool|date|time|num|dec/i.test(c.type)
     ? null
-    : `CASE typeof(${ref}) WHEN 'text' THEN substr(${ref}, 1, ${CUT + 1}) WHEN 'blob' THEN substr(${ref}, 1, ${CUT_BYTES + 1}) ELSE ${ref} END`
+    : `CASE typeof(${ref}) WHEN 'text' THEN substr(${ref}, 1, ${CUT + 1}) WHEN 'blob' THEN coalesce(substr(${ref}, 1, ${CUT_BYTES + 1}), x'') ELSE ${ref} END`
 }
 
 /** Shortens the values `short` fetched one past the limit, and says which. */
@@ -168,7 +178,8 @@ export function markCut(rows: unknown[][]): [number, number][] {
 export function page(d: Dialect, t: Table, o: RowsRequest): Step {
   const p = new Params(d)
   const q = (n: string) => quote(d, n)
-  const sort = (o.sort ?? []).map((s) => `t.${q(col(t, s.column).name)} ${s.dir === 'desc' ? 'DESC' : 'ASC'}`)
+  const by = (c: Column) => (d === 'postgres' && NO_EQUAL.test(c.type) ? asText(d, `t.${q(c.name)}`) : `t.${q(c.name)}`)
+  const sort = (o.sort ?? []).map((s) => `${by(col(t, s.column))} ${s.dir === 'desc' ? 'DESC' : 'ASC'}`)
   // Pages need an order that doesn't change between them: the key, last.
   const sorted = new Set((o.sort ?? []).map((s) => s.column))
   const order = [...sort, ...t.key.filter((k) => !sorted.has(k)).map((k) => `t.${q(k)}`)]
