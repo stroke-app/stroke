@@ -221,6 +221,7 @@ export class Rows {
     const key = row && this.keyText(id)
     return () => {
       if (id < 0) return this.added.indexOf(id)
+      if (!row) return -1
       const i = this.rows[id] === row ? id : this.rows.findIndex((_, x) => this.keyText(x) === key)
       return i < 0 ? -1 : i + this.added.length
     }
@@ -254,7 +255,7 @@ export class Rows {
       const id = this.row(r)
       const n = this.names[c]
       const col = this.columns.find((x) => x.name === n)
-      if (r < 0 || !n || !col || col.generated) continue
+      if (r < 0 || r >= this.count_() || !n || !col || col.generated) continue
       if (id < 0 && this.saving.peek()) return toast('That row is being saved')
       const e = this.edits.get(id) ?? {}
       before.push([id, n, n in e, e[n]])

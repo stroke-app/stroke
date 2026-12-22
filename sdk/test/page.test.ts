@@ -213,6 +213,20 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await done()
   })
 
+  it('has nothing to edit in an empty list', async () => {
+    const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    await p.fill(`${view}input[aria-label^="Search"]`, 'no such person')
+    await p.waitForSelector(`${view}.note >> text=Nothing matches.`)
+    await p.keyboard.press('ArrowDown')
+    await p.keyboard.press('Control+a')
+    await p.keyboard.type('x')
+    await p.keyboard.press('Enter')
+    assert.equal(await p.locator(`${view}textarea.edit, ${view}.edit textarea, ${view}.savebar`).count(), 0)
+    await p.keyboard.press('Control+s')
+    await done()
+  })
+
   // WebKit without a window has no clipboard to paste from.
   it('copies and pastes blocks', { skip: kind === 'webkit' }, async () => {
     const { p, cell, shows, ready, done } = await open('?table=users')

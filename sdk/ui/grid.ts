@@ -377,10 +377,8 @@ export class Grid {
 
   /** Moves the focus, and with `extend` the other end of the selection stays. */
   go(p: Pos | null, extend = false, scroll = true): void {
-    if (p) {
-      p = { r: Math.max(0, Math.min(this.src.count() - 1, p.r)), c: Math.max(0, Math.min(this.order.length - 1, p.c)) }
-      if (p.r < 0 || p.c < 0) p = null
-    }
+    const n = this.src.count()
+    p = p && n && this.order.length ? { r: Math.max(0, Math.min(n - 1, p.r)), c: Math.max(0, Math.min(this.order.length - 1, p.c)) } : null
     this.anchor = p && extend ? (this.anchor ?? this.focus) : p
     this.focus = p
     if (p && scroll) this.reveal(p)
@@ -399,6 +397,7 @@ export class Grid {
   }
 
   selectRows(a: number, b: number): void {
+    if (!this.src.count()) return
     this.anchor = { r: a, c: 0 }
     this.focus = { r: b, c: this.order.length - 1 }
     this.drawFocus()
