@@ -50,6 +50,16 @@ const makers: Record<string, [Kind, () => Promise<Made>]> = {
   }],
 }
 
+// Cloudflare's runtime is 100 MB, so it is not a dependency: TEST_D1=<path to miniflare 4> runs this too.
+if (process.env.TEST_D1) {
+  makers.D1 = ['sqlite', async () => {
+    const { Miniflare } = await import(process.env.TEST_D1!)
+    const mf = new Miniflare({ modules: [{ type: 'ESModule', path: 'w.js', contents: 'export default {}' }], compatibilityDate: '2025-06-01', d1Databases: { DB: 'test' } })
+    const db = await mf.getD1Database('DB')
+    return { db, seed: async (s) => { for (const x of s) await db.prepare(x).run() }, ask: async (q) => (await db.prepare(q).all()).results, close: () => mf.dispose() }
+  }]
+}
+
 async function my(uri: string, callbacks = false): Promise<Made> {
   const p = (await import('mysql2/promise')).default.createPool({ uri, connectionLimit: 3 })
   const db = callbacks ? (await import('mysql2')).default.createPool({ uri, connectionLimit: 3 }) : p
@@ -85,7 +95,7 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
     it('says what it is', async () => {
       const i = await call('info')
       assert.equal(i.engine, kind)
-      assert.match(i.version, /^(PostgreSQL|MySQL|MariaDB|SQLite) \d+\.\d+/)
+      assert.match(i.version, name === 'D1' ? /^SQLite$/ : /^(PostgreSQL|MySQL|MariaDB|SQLite) \d+\.\d+/)
       assert.ok(i.features.includes('save'))
       assert.equal((await ro.call('info')).readonly, true)
     })
@@ -206,7 +216,7 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       assert.equal((await call('query', { sql: "insert into nokey values (7)" })).rowCount, 1)
       assert.equal((await call('query', { sql: 'delete from nokey where v = 7; select count(*) as n from nokey' })).rows[0][0], 2)
       assert.equal((await call('query', { sql: 'with a as (select 1 as x) select x from a -- end' })).rows[0][0], 1)
-      if (kind !== 'mysql' && name !== 'libsql') await call('query', { sql: 'vacuum' })
+      if (kind !== 'mysql' && name !== 'libsql' && name !== 'D1') await call('query', { sql: 'vacuum' })
       const bad: any = await call('query', { sql: '\n\nselect nope from users' }).catch((e) => e)
       assert.match(bad.message, /nope/)
       if (kind === 'postgres' && name !== 'pglite') assert.equal(bad.data.position, 10)

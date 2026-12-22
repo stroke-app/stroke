@@ -59,21 +59,35 @@ const all = async (c: Conn, steps: Step[]) => {
   return out
 }
 
-async function onConn(c: Conn, steps: Step[], { mode, timeout }: RunOptions): Promise<Raw[]> {
+/**
+ * Runs the steps and gives the connection back through `release`. A read has
+ * its answer before its transaction is closed, so the page doesn't wait for
+ * that last trip to the database; the connection does.
+ */
+async function onConn(c: Conn, steps: Step[], { mode, timeout }: RunOptions, release: (error?: unknown) => void): Promise<Raw[]> {
   if (mode === 'raw') {
     const out: Raw[] = []
-    for (const s of steps) out.push(raw(await c.one(s.sql, s.params)))
+    try {
+      for (const s of steps) out.push(raw(await c.one(s.sql, s.params)))
+    } catch (e) {
+      release(e)
+      throw e
+    }
+    release()
     return out
   }
-  await c.simple(`BEGIN${mode === 'read' ? ' READ ONLY' : ''}; SET LOCAL statement_timeout = ${Math.round(timeout)}`)
-  let done = false
   try {
+    await c.simple(`BEGIN${mode === 'read' ? ' READ ONLY' : ''}; SET LOCAL statement_timeout = ${Math.round(timeout)}`)
     const out = await all(c, steps)
-    done = mode === 'write'
-    if (done) await c.simple('COMMIT')
+    if (mode === 'write') {
+      await c.simple('COMMIT')
+      release()
+    } else void c.simple('ROLLBACK').then(() => release(), release)
     return out
-  } finally {
-    if (!done) await c.simple('ROLLBACK').catch(() => {})
+  } catch (e) {
+    await c.simple('ROLLBACK').catch(() => {})
+    release(e)
+    throw e
   }
 }
 
@@ -95,7 +109,6 @@ export function pgPool(pool: any): Driver {
     database,
     async run(steps, options) {
       const client = await pool.connect()
-      let bad: unknown = options.sticky
       const conn: Conn = {
         simple: (sql) => client.query(sql),
         one: async (sql, params) => {
@@ -103,15 +116,8 @@ export function pgPool(pool: any): Driver {
           return { fields: r.fields.map((f: any) => ({ name: f.name, oid: f.dataTypeID })), rows: r.rows, count: r.rowCount, command: r.command }
         },
       }
-      try {
-        return await onConn(conn, steps, options)
-      } catch (e) {
-        // No SQLSTATE: the connection itself failed, so the pool must not keep it.
-        if (!(e as any)?.code || String((e as any).code).length !== 5) bad ||= e instanceof Error && /connection|socket|ECONN|terminat/i.test(e.message)
-        throw e
-      } finally {
-        client.release(!!bad)
-      }
+      // Without an SQLSTATE the connection itself may have failed, and then the pool must not keep it.
+      return onConn(conn, steps, options, (e: any) => client.release(!!options.sticky || (!!e && String(e.code ?? '').length !== 5 && /connection|socket|ECONN|terminat/i.test(e.message))))
     },
     close: () => pool.end(),
   }
@@ -138,13 +144,11 @@ export function postgresJs(sql: any): Driver {
           }
         },
       }
-      try {
-        return await onConn(conn, steps, options)
-      } finally {
+      return onConn(conn, steps, options, () => {
         // postgres.js can't drop one connection, so what a SET left is reset.
-        if (options.sticky) await c.unsafe('ROLLBACK; RESET ALL').simple().catch(() => {})
-        c.release()
-      }
+        if (options.sticky) void c.unsafe('ROLLBACK; RESET ALL').simple().catch(() => {}).then(() => c.release())
+        else c.release()
+      })
     },
     close: () => sql.end(),
   }

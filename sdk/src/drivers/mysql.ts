@@ -38,6 +38,7 @@ export function mysql2(given: any): Driver {
       const c = await pool.getConnection()
       let bad = !!sticky
       let late = false
+      let closing: Promise<unknown> = Promise.resolve()
       // The server has no limit that works for every statement in both MySQL and
       // MariaDB, so a late one is killed from another connection.
       const timer = setTimeout(() => {
@@ -70,7 +71,8 @@ export function mysql2(given: any): Driver {
           }
         }
         if (mode === 'write') await c.query('COMMIT')
-        else if (mode === 'read') await c.query('ROLLBACK')
+        // The answer is here; only the connection waits for the end of a read.
+        if (mode === 'read') closing = c.query('ROLLBACK').catch(() => (bad = true))
         return out
       } catch (e) {
         if (mode !== 'raw') await c.query('ROLLBACK').catch(() => (bad = true))
@@ -78,8 +80,7 @@ export function mysql2(given: any): Driver {
         throw e
       } finally {
         clearTimeout(timer)
-        if (bad) c.destroy()
-        else c.release()
+        void closing.then(() => (bad ? c.destroy() : c.release()))
       }
     },
     close: () => pool.end(),

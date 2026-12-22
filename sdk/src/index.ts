@@ -184,7 +184,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
       case 'info': {
         const i = await e.info()
         const features = ['schema', 'structure', 'filters', 'count', 'cell', ...(who.write ? ['save'] : ['readonly']), ...(sql ? ['query', 'where'] : [])]
-        return { ...i, name: options.name ?? i.database, bridge: VERSION, features, readonly: !who.write, user: who.user, signOut: !!gate || undefined } satisfies Info
+        return { ...i, name: options.name || i.database || i.host, bridge: VERSION, features, readonly: !who.write, user: who.user, signOut: !!gate || undefined } satisfies Info
       }
       case 'schema': return e.schema()
       case 'structure': return e.structure(body)

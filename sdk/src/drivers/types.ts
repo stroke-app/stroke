@@ -40,6 +40,8 @@ export interface Driver {
   /** Where the connection goes, for the page to show. Never credentials. */
   host?: string
   database?: string
+  /** Said by the driver when the database won't say it. */
+  version?: string
   /** No read-only mode in the database (D1): only what the statement's text says can be checked. */
   textOnly?: boolean
   close?(): Promise<void> | void

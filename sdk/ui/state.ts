@@ -23,6 +23,8 @@ export interface Host {
   open?: string
   /** Links on the logo and in the status bar. */
   home?: string
+  /** The server is this package's own, so it knows every call. */
+  new?: boolean
   /** Keep the open table in the address, so a link opens the same one. */
   address?: boolean
 }
@@ -167,20 +169,34 @@ export async function reloadTables(): Promise<void> {
 export async function load(): Promise<void> {
   failure.value = null
   try {
-    // The two go together; only an older bridge has to say what it is first.
-    const i = await api.info()
-    const t = await api.schema()
-    batch(() => {
-      needsLogin.value = false
-      info.value = i
-      tables.value = t
-      if (!tabs.value.length) restore()
-    })
+    // What it was the last time shows at once, and the rows are asked for right
+    // away. The answers then correct whatever changed.
+    const last = read<Seen | null>(`${host.store}:seen`, null, 'sessionStorage')
+    if (last && !info.value) {
+      api.features = new Set(last.info.features)
+      show(last)
+    }
+    // Only an older bridge has to say what it is before it is asked for more.
+    const [i, t] = host.new ? await Promise.all([api.info(), api.send('schema', {}).then((r) => r.tables as SchemaTable[])]) : [await api.info(), await api.schema()]
+    show({ info: i, tables: t })
+    write(`${host.store}:seen`, { info: i, tables: t }, 'sessionStorage')
   } catch (e) {
     const err = e instanceof ApiError ? e : new ApiError(String(e))
+    try { sessionStorage.removeItem(`${host.store}:seen`) } catch { /* nothing kept */ }
+    info.value = null
     if (err.status === 401 && err.info.login) needsLogin.value = true
     else failure.value = err
   }
+}
+
+interface Seen { info: Info; tables: SchemaTable[] }
+function show(s: Seen) {
+  batch(() => {
+    needsLogin.value = false
+    info.value = s.info
+    tables.value = s.tables
+    if (!tabs.value.length) restore()
+  })
 }
 
 function restore() {

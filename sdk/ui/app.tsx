@@ -114,7 +114,9 @@ function Side() {
     all[at + d]?.focus()
   }
   const row = (t: SchemaTable) => (
-    <button key={idOf(t.schema, t.name)} type="button" aria-current={activeId.value === idOf(t.schema, t.name) ? 'page' : undefined} title={t.name} onClick={() => openTable(t.schema, t.name)}
+    <button key={idOf(t.schema, t.name)} type="button" aria-current={activeId.value === idOf(t.schema, t.name) ? 'page' : undefined} title={t.name}
+      // On press, not on release: the rows are asked for a tenth of a second earlier.
+      onMouseDown={(e) => { if (e.button === 0 && !e.shiftKey) openTable(t.schema, t.name) }} onClick={(e) => { if (!e.detail) openTable(t.schema, t.name) }}
       onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => tableMenu(t)) }}>
       <Icon name={t.kind === 'view' ? 'eye' : 'table'} /><span>{q && t.schema !== schema.value && <i>{t.schema}.</i>}{t.name}</span>{t.rows != null && <small class="num">{short(t.rows)}</small>}
     </button>
@@ -151,9 +153,9 @@ function Side() {
         {i && !hits.length && <p class="quiet">{q ? 'No table matches.' : 'No tables here.'}</p>}
       </nav>
       <div class="foot">
-        {api?.has('query') && <button type="button" onClick={() => openSql()}><Icon name="terminal" /><span>SQL console</span><kbd>{keys('Alt+N')}</kbd></button>}
+        {(!i || api.has('query')) && <button type="button" disabled={!i} onClick={() => openSql()}><Icon name="terminal" /><span>SQL console</span><kbd>{keys('Alt+N')}</kbd></button>}
         {host.live?.text && <button type="button" onClick={openShared}><Icon name="terminal" /><span>Shared console</span></button>}
-        {api?.has('schema') && <button type="button" onClick={() => openDiagram(schema.value)}><Icon name="workflow" /><span>Diagram</span></button>}
+        {(!i || api.has('schema')) && <button type="button" disabled={!i} onClick={() => openDiagram(schema.value)}><Icon name="workflow" /><span>Diagram</span></button>}
       </div>
       <div class="size" onMouseDown={size} onDblClick={() => set({ side: 240 })} />
     </aside>
@@ -168,6 +170,7 @@ const tableMenu = (t: SchemaTable): MenuEntry[] => [
 async function signOut() {
   try {
     await api.send('logout', {})
+    for (const k of Object.keys(sessionStorage)) if (k.startsWith(`${host.store}:`)) sessionStorage.removeItem(k)
     location.reload()
   } catch (e) {
     complain('Not signed out', e)

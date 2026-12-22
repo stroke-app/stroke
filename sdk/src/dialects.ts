@@ -181,8 +181,11 @@ export function page(d: Dialect, t: Table, o: RowsRequest): Step {
   }
   const list = t.columns.length
     ? t.columns.map((c) => {
+        const ref = `t.${q(c.name)}`
         const s = o.full ? null : short(d, c)
-        return s ? `${s} AS ${q(c.name)}` : `t.${q(c.name)}`
+        // D1 gives every number as a double, so one too big for that travels as text.
+        const big = d === 'sqlite' && /int/i.test(c.type) ? `CASE WHEN typeof(${ref}) = 'integer' AND (${ref} > 9007199254740991 OR ${ref} < -9007199254740991) THEN CAST(${ref} AS TEXT) ELSE ${ref} END` : null
+        return s || big ? `${s ?? big} AS ${q(c.name)}` : ref
       }).join(', ')
     : '*'
   const cond = where(d, t, o, p, more)
@@ -354,7 +357,7 @@ const sqlite: Catalog = {
   steps: [
     { sql: `select name, type = 'view', sql like 'create virtual%' from sqlite_master where ${LITE} order by name` },
     { sql: `select m.name, c.name, c.type, c."notnull", c.pk, c.dflt_value, c.hidden from sqlite_master m join pragma_table_xinfo(m.name) c where m.${LITE.replaceAll(' name', ' m.name')} and c.hidden <> 1 order by m.name, c.cid` },
-    { sql: `select m.name, f.id, f."table", f."from", f."to" from sqlite_master m join pragma_foreign_key_list(m.name) f where m.type = 'table' order by m.name, f.id, f.seq` },
+    { sql: `select m.name, f.id, f."table", f."from", f."to" from sqlite_master m join pragma_foreign_key_list(m.name) f where m.${LITE.replaceAll(' name', ' m.name')} order by m.name, f.id, f.seq` },
   ],
   read: ([t = [], c = [], f = []]) => {
     const fks = new Map<string, [string, string, ForeignKey]>()

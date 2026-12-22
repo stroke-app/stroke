@@ -1,5 +1,5 @@
 import type { Cell } from '../protocol.ts'
-import { checkStep, exact, hex, type Driver, type Raw, type Step } from './types.ts'
+import { checkStep, exact, ExpectError, hex, type Driver, type Raw, type Step } from './types.ts'
 
 export function toCell(v: unknown): Cell {
   if (v === null || v === undefined) return null
@@ -179,10 +179,12 @@ export function d1(db: any): Driver {
   return {
     dialect: 'sqlite',
     host: 'Cloudflare D1',
+    version: 'SQLite',
     textOnly: true,
     async run(steps, { mode }) {
       if (mode === 'read') return Promise.all(steps.map(read))
-      if (mode === 'raw') {
+      // One console statement: a batch would lose the names of its columns.
+      if (mode === 'raw' || steps.every((s) => s.expect === undefined)) {
         const out: Raw[] = []
         for (const s of steps) {
           if (/^\s*(select|with|pragma|explain|values)\b/i.test(s.sql) || /\breturning\b/i.test(s.sql)) out.push(await read(s))
@@ -190,14 +192,15 @@ export function d1(db: any): Driver {
         }
         return out
       }
-      // A batch is one transaction, but it can't stop on a count. The studio only
-      // changes rows by their whole primary key, so a step is one row or none.
-      const done = await db.batch(steps.map(prep))
-      return done.map((r: any, i: number) => {
-        const changed = r.meta?.changes ?? null
-        if (steps.length === 1) checkStep(steps[i]!, changed)
-        return { columns: [], types: [], rows: [], changed }
-      })
+      // A batch is one transaction, and only an error undoes it. So each change is
+      // followed by a statement that fails when it changed anything but its row.
+      try {
+        const done = await db.batch(steps.flatMap((s) => [prep(s), db.prepare(`SELECT CASE changes() WHEN ${Number(s.expect)} THEN 1 ELSE json('{') END`)]))
+        return steps.map((_, i) => ({ columns: [], types: [], rows: [], changed: done[i * 2].meta?.changes ?? null }))
+      } catch (e) {
+        if (/malformed JSON/.test(String(e))) throw new ExpectError(1, 0)
+        throw e
+      }
     },
   }
 }

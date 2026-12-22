@@ -97,13 +97,13 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
   return {
     dialect: d,
     async info(): Promise<Pick<Info, 'engine' | 'database' | 'host' | 'version'>> {
-      const [db, v] = (await one(version[d])).rows[0] ?? []
+      const [db, v] = driver.version ? [] : ((await one(version[d])).rows[0] ?? [])
       const text = String(v ?? '')
       return {
         engine: d,
         database: String(db || driver.database || ''),
         host: driver.host ?? '',
-        version: d === 'postgres' ? `PostgreSQL ${text.split(' ')[0]}` : d === 'sqlite' ? `SQLite ${text}` : /maria/i.test(text) ? `MariaDB ${text.split('-')[0]}` : `MySQL ${text.split('-')[0]}`,
+        version: driver.version ?? (d === 'postgres' ? `PostgreSQL ${text.split(' ')[0]}` : d === 'sqlite' ? `SQLite ${text}` : /maria/i.test(text) ? `MariaDB ${text.split('-')[0]}` : `MySQL ${text.split('-')[0]}`),
       }
     },
     async schema(): Promise<{ tables: SchemaTable[] }> {
