@@ -36,6 +36,29 @@ const svelteVirtualCssFix = {
 }
 
 // https://vite.dev/config/
+/**
+ * Everything the first screen imports statically, in one file. All of it loads
+ * before the window appears anyway, but automatic chunking cut it into about 160
+ * files wherever a lazy page shared a module, and the webview fetched them one
+ * after another. Modules only a lazy import reaches keep their own chunks.
+ */
+function startupChunk() {
+  /** @type {Set<string> | null} */
+  let startup = null
+  return (/** @type {string} */ id, /** @type {{ getModuleInfo: (id: string) => any }} */ ctx) => {
+    if (!startup) {
+      startup = new Set()
+      const queue = [path.resolve(__dirname, 'src/main.js')]
+      for (let next = queue.pop(); next; next = queue.pop()) {
+        if (startup.has(next)) continue
+        startup.add(next)
+        queue.push(...(ctx.getModuleInfo(next)?.importedIds ?? []))
+      }
+    }
+    return startup.has(id) ? 'startup' : null
+  }
+}
+
 export default defineConfig({
   plugins: [
     svelteVirtualCssFix,
@@ -89,6 +112,13 @@ export default defineConfig({
     },
   },
   build: {
-    chunkSizeWarningLimit: 1500,
+    chunkSizeWarningLimit: 2500,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ debugName: 'startup', name: startupChunk() }],
+        },
+      },
+    },
   },
 })
