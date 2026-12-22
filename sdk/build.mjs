@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { gzipSync } from 'node:zlib'
+import zopfli from '@gfx/zopfli'
 import { transform } from 'lightningcss'
 import { rolldown } from 'rolldown'
 
@@ -27,7 +27,8 @@ const common = { platform: 'browser', transform: { target: 'es2023' }, plugins: 
 const ui = await rolldown({ ...common, input: 'ui/main.tsx', treeshake: true })
 const { output } = await ui.generate({ format: 'esm', minify: !dev, codeSplitting: false })
 const js = output[0].code
-const packed = gzipSync(js, { level: 9 })
+// The same gzip, packed harder: 4% smaller for a second of build time.
+const packed = Buffer.from(await zopfli.gzipAsync(Buffer.from(js), { numiterations: 15 }))
 const name = `studio-${createHash('sha256').update(js).digest('hex').slice(0, 10)}.js`
 const hash = `sha256-${createHash('sha256').update(css).digest('base64')}`
 writeFileSync(new URL('src/ui.ts', import.meta.url), `// Written by build.mjs from ui/.

@@ -24,7 +24,7 @@ Open `/studio`. That is the whole setup: there is no build step, there are no as
 
 - PostgreSQL, MySQL, MariaDB, SQLite, libSQL, PGlite and Cloudflare D1.
 - Node 20.19 and later, Bun, Deno and Cloudflare Workers.
-- No dependencies. The server code is 16 KB gzipped and the page is 52 KB over the wire, once. After that the browser has it cached.
+- No dependencies. The server code is 16 KB gzipped and the page is 50 KB over the wire, once. After that the browser has it cached.
 
 ## Mount it
 
