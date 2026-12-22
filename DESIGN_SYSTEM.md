@@ -470,10 +470,10 @@ that are the list's tabs.
   last row Tab goes round the page's buttons (`tab-stops.js`), which WebKit on macOS
   leaves out by itself. Escape clears the field, then closes.
 
-- Engines and providers are cards (`EngineCard.svelte`): `h-21` with a second line
+- Engines and providers are cards (`EngineCard.svelte`): `h-14` with a second line
   that says what a provider runs, `h-11` for a plain engine. A green dot means
-  signed in. The highlighted card has its border in the engine's own colour, over
-  the same grey as a highlighted row. No glow and no effect round it.
+  signed in. Cards are a flat fill with no border, and the highlighted one is a
+  lighter fill. No coloured edge, no glow.
 - The first-run tour (`Onboarding.svelte`) is this page: the same backdrop and card
   at the same place, so its last step becomes the connect page without a move.
 

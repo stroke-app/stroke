@@ -66,6 +66,7 @@
     { value: 'sqlite', label: 'SQLite', runs: 'A file' },
     { value: 'mongodb', label: 'MongoDB', runs: 'Local or Atlas' },
     { value: 'redis', label: 'Redis', runs: 'Local or hosted' },
+    { value: 'duckdb', label: 'DuckDB', runs: 'A file' },
     { value: 'supabase', label: 'Supabase', runs: 'Sign in' },
     { value: 'neon', label: 'Neon', runs: 'Sign in' },
     { value: 'd1', label: 'Cloudflare D1', runs: 'Sign in' },
@@ -203,8 +204,8 @@
 {#snippet cards(/** @type {{ id: string, title: string, desc: string }[]} */ list)}
   <ul class="grid flex-1 grid-cols-3 gap-2 pb-1">
     {#each list as p (p.id)}
-      <li class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-foreground/10 bg-foreground/[0.03]">
-        <div class="picture min-h-24 flex-1 overflow-hidden border-b border-foreground/[0.07]" aria-hidden="true">{@render picture(p.id)}</div>
+      <li class="flex min-w-0 flex-col overflow-hidden rounded-xl bg-foreground/[0.04] dark:bg-foreground/[0.045]">
+        <div class="picture min-h-24 flex-1 overflow-hidden" aria-hidden="true">{@render picture(p.id)}</div>
         <div class="flex flex-col gap-1 p-3">
           <span class="truncate text-ui font-medium text-foreground">{p.title}</span>
           <span class="min-h-[2lh] text-ui-xs text-muted-foreground text-pretty">{p.desc}</span>
@@ -268,7 +269,7 @@
                 <p class="max-w-[56ch] text-ui text-muted-foreground text-pretty">Pick one to set it up. The next page has all the others.</p>
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
-                  bind:this={gridEl} role="listbox" aria-label="Databases" tabindex="-1" class="grid grid-cols-4 gap-2 outline-none"
+                  bind:this={gridEl} role="listbox" aria-label="Databases" tabindex="-1" class="grid grid-cols-3 gap-2 outline-none"
                   onpointermove={(e) => {
                     const id = /** @type {HTMLElement} */ (e.target).closest?.('[role="option"]')?.id.slice('first-'.length)
                     if (id && id !== picked && (e.movementX || e.movementY)) picked = id

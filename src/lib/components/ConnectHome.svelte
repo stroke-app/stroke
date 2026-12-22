@@ -381,7 +381,7 @@
 {/snippet}
 
 {#snippet engineGrid(/** @type {Engine[]} */ list)}
-  <div class={cn('grid gap-2 p-2', searching && '-mx-2', view === 'providers' ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3')}>
+  <div class={cn('grid grid-cols-2 gap-2 p-2 sm:grid-cols-3', searching && '-mx-2')}>
     {#each list as e (e.value)}
       {@const id = `engine-${e.value}`}
       <EngineCard id={domId(id)} engine={view === 'providers' ? e : { ...e, runs: undefined }} on={active?.id === id} onpick={() => onpick(e.value)} />

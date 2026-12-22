@@ -4,7 +4,7 @@
 - **New connect page** - One card with your last connections under a single field. Type to search saved connections, local databases and every engine, or paste a connection string. Docker, this machine and the hosting providers each have a tab, and New connection lists every engine. The window opens on this page when nothing is connected, in place of the old start screen.
 - **Connect page backdrop** - Light in the theme's accent with a grid of dots, on Windows and Linux as well as macOS. The dots and the edge of the card light up near the pointer, unless Motion is set to Reduced.
 - **Connect page shortcuts** - Ctrl+1 to Ctrl+4 (Cmd on macOS) switch between Connections, Docker, This machine and Providers. The last one used is open the next time.
-- **Provider and engine cards** - A grid of cards. The highlighted one has its border in the provider's own colour.
+- **Provider and engine cards** - A grid of flat cards with no borders. The highlighted one is lighter.
 - **First-run tour** - Redrawn as the connect page's own card. The last step opens the page of the database you pick.
 - **Hosting providers** - Each one lists your databases on one page, and a click connects. The tile says which database the provider runs, with a green dot once you are signed in. Long lists can be searched.
 - **New connection form** - The same card, with the address and name first. SSL, tunnel, read-only, parameters and colour are under More options, which lists the ones that are on.
