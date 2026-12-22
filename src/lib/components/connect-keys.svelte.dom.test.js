@@ -70,7 +70,7 @@ it('the tour ends on the page of the engine that was picked', () => {
   const page = /** @type {HTMLElement} */ (document.querySelector('[role="dialog"]'))
   expect(document.activeElement).toBe(page)
   press(page, 'Enter')
-  press(page, 'Enter')
+  press(page, 'ArrowRight') // Enter would open the browser to sign in
   expect(document.querySelector('h1')?.textContent).toBe('Add your first database')
   expect(lit()).toContain('PostgreSQL')
   press(page, 'Enter')

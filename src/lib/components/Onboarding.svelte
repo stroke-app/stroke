@@ -21,7 +21,7 @@
   import { engineTint } from '$lib/engine-tint.js'
   import { motionReduced } from '$lib/panel-motion.js'
   import { cn } from '$lib/utils.js'
-  import { account } from '$lib/stores/account.js'
+  import { account, signIn, signInState } from '$lib/stores/account.js'
 
   let {
     open = $bindable(false),
@@ -46,17 +46,18 @@
     ['neon', 'Neon'], ['planetscale', 'PlanetScale'], ['turso', 'Turso'],
   ]
 
+  /** Each card shows a small picture of the thing it names. */
   const FEATURES = [
-    { icon: 'table-2', title: 'Browse and edit rows', desc: 'Filter, sort and edit like a spreadsheet.' },
-    { icon: 'terminal', title: 'Write SQL', desc: 'Tabs, completion from your schema, history.' },
-    { icon: 'sparkles', title: 'Ask AI', desc: 'Write queries and fix errors with any model.' },
+    { id: 'rows', title: 'Browse and edit rows', desc: 'Filter, sort and edit like a spreadsheet.' },
+    { id: 'sql', title: 'Write SQL', desc: 'Tabs, completion from your schema, history.' },
+    { id: 'ai', title: 'Ask AI', desc: 'Write queries and fix errors with any model.' },
   ]
-
   const SYNC_POINTS = [
-    { icon: 'cloud', title: 'Scheduled cloud backups' },
-    { icon: 'lock', title: 'End-to-end encrypted sync' },
-    { icon: 'bookmark', title: 'Saved queries everywhere' },
+    { id: 'backups', title: 'Scheduled backups', desc: 'Copies of a database, kept in the cloud.' },
+    { id: 'sync', title: 'Encrypted sync', desc: 'Connections on each of your computers.' },
+    { id: 'queries', title: 'Saved queries', desc: 'Write one here, open it there.' },
   ]
+  const ROWS = [['1', 'Ada', 'pro'], ['2', 'Grace', 'team'], ['3', 'Linus', 'free'], ['4', 'Margaret', 'pro']]
 
   /** The databases most people start with. */
   const FIRST = [
@@ -78,7 +79,7 @@
 
   const signedIn = $derived(!!$account?.signed_in)
   const user = $derived($account?.user ?? null)
-  const title = $derived(step === 1 ? 'Welcome to Stroke' : step === 2 ? (signedIn ? "You're signed in" : 'Sign in, or skip it') : 'Add your first database')
+  const title = $derived(step === 1 ? 'Welcome to Stroke' : step === 2 ? (signedIn ? "You're signed in" : 'Take it with you') : 'Add your first database')
 
   function next() { step = Math.min(step + 1, TOTAL) }
   function back() { step = Math.max(step - 1, 1) }
@@ -96,7 +97,17 @@
     finish()
     onsample()
   }
-  const forward = () => (step < TOTAL ? next() : connect(picked))
+  /** Signing in is under way in the browser, or it failed. */
+  const signingIn = $derived(!signedIn && ($signInState.phase === 'waiting' || $signInState.phase === 'error'))
+  async function startSignIn() {
+    if ((await signIn(null)) && step === 2) next()
+  }
+  /** The main button, and Enter. */
+  function forward() {
+    if (step === TOTAL) connect(picked)
+    else if (step === 2 && !signedIn && !signingIn) void startSignIn()
+    else next()
+  }
 
   /** @type {HTMLElement | null} */
   let gridEl = $state(null)
@@ -144,21 +155,73 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
-{#snippet point(/** @type {{ icon: string, title: string, desc?: string }} */ p)}
-  <li class="flex min-w-0 flex-col gap-1 rounded-lg border border-foreground/10 bg-foreground/[0.03] p-3.5">
-    <Icon name={p.icon} class="mb-auto size-5 shrink-0 text-foreground/80" />
-    <span class="pt-3 text-ui font-medium text-foreground text-balance">{p.title}</span>
-    {#if p.desc}<span class="text-ui-xs leading-relaxed text-muted-foreground text-pretty">{p.desc}</span>{/if}
-  </li>
+{#snippet picture(/** @type {string} */ id)}
+  {#if id === 'rows'}
+    <div class="grid grid-cols-[1.5rem_1fr_3.25rem] font-mono text-ui-2xs">
+      {#each ROWS as row, y (y)}
+        {#each row as cell, x (x)}
+          <span class={cn('flex h-6 items-center border-e border-b border-foreground/[0.07] px-2', x === 0 ? 'justify-center px-0 text-muted-foreground' : 'text-foreground/80', y === 1 && x === 2 && 'rounded-sm text-foreground outline-1 -outline-offset-1 outline-primary')}>{cell}{#if y === 1 && x === 2}<i class="ms-px h-3 w-px bg-primary"></i>{/if}</span>
+        {/each}
+      {/each}
+    </div>
+  {:else if id === 'sql'}
+    <div class="flex flex-col gap-1.5 p-3 font-mono text-ui-2xs text-foreground/80">
+      <span><b>select</b> name, plan</span>
+      <span><b>from</b> users</span>
+      <span class="flex"><b>where</b>&nbsp;pl<i class="ms-px h-3.5 w-px bg-primary"></i></span>
+      <span class="ms-10 -mt-0.5 flex w-fit items-center gap-1.5 rounded-md border border-foreground/12 bg-popover px-2 py-1 text-foreground">plan <em>text</em></span>
+    </div>
+  {:else if id === 'ai'}
+    <div class="flex flex-col gap-2 p-3 text-ui-2xs">
+      <span class="ms-auto rounded-lg rounded-br-sm bg-foreground/10 px-2 py-1 text-foreground">Who is on the pro plan?</span>
+      <span class="flex items-start gap-1.5 text-foreground/80"><Icon name="sparkles" class="mt-px size-3 shrink-0 text-primary" />Ada and Margaret.</span>
+      <span class="ms-4.5 w-fit rounded-md border border-foreground/12 px-1.5 py-0.5 font-mono text-muted-foreground">plan = 'pro'</span>
+    </div>
+  {:else if id === 'backups'}
+    <div class="flex flex-col text-ui-2xs">
+      {#each ['Today', 'Yesterday', 'Monday', 'Sunday'] as day (day)}
+        <span class="flex h-6 items-center gap-2 border-b border-foreground/[0.07] px-3 text-foreground/80"><Icon name="check" class="size-3 shrink-0 text-success" />{day}<span class="ms-auto tabular-nums text-muted-foreground">02:00</span></span>
+      {/each}
+    </div>
+  {:else if id === 'sync'}
+    <div class="flex h-full items-center justify-center gap-2 text-foreground/80">
+      <Icon name="laptop" class="size-7 shrink-0" />
+      <span class="w-4 border-t border-dashed border-foreground/30"></span>
+      <span class="grid size-7 place-items-center rounded-full border border-foreground/12 bg-foreground/[0.06]"><Icon name="lock" class="size-3.5 shrink-0 text-primary" /></span>
+      <span class="w-4 border-t border-dashed border-foreground/30"></span>
+      <Icon name="laptop" class="size-7 shrink-0" />
+    </div>
+  {:else}
+    <div class="flex flex-col gap-1.5 p-3 text-ui-2xs">
+      {#each ['Active users', 'Orders by month', 'Slow queries'] as q (q)}
+        <span class="flex h-6 items-center gap-2 rounded-md bg-foreground/[0.06] px-2 text-foreground/80"><Icon name="bookmark" class="size-3 shrink-0 text-muted-foreground" />{q}</span>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet cards(/** @type {{ id: string, title: string, desc: string }[]} */ list)}
+  <ul class="grid flex-1 grid-cols-3 gap-2 pb-1">
+    {#each list as p (p.id)}
+      <li class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-foreground/10 bg-foreground/[0.03]">
+        <div class="picture min-h-24 flex-1 overflow-hidden border-b border-foreground/[0.07]" aria-hidden="true">{@render picture(p.id)}</div>
+        <div class="flex flex-col gap-1 p-3">
+          <span class="truncate text-ui font-medium text-foreground">{p.title}</span>
+          <span class="min-h-[2lh] text-ui-xs text-muted-foreground text-pretty">{p.desc}</span>
+        </div>
+      </li>
+    {/each}
+  </ul>
 {/snippet}
 
 {#if open}
-  <!-- Over the connect page and under its title bar (z-20), or over an open
+  <!-- As high as the connect page without its status bar, or a small window would
+       show the logo here and not there. Over the connect page and under its title bar (z-20), or over an open
        database and under menus and dialogs (z-50). -->
   <div
     use:takeFocus tabindex="-1" role="dialog" aria-label="Welcome to Stroke"
     class={cn('fixed inset-x-0 bottom-0 flex bg-background text-foreground outline-none', home ? 'z-[15]' : 'z-[45]')}
-    style="top: {home || isMac ? '0px' : 'var(--app-titlebar-h, 38px)'}; --page-h: calc(100vh - var(--app-statusbar-h, 0px));"
+    style="top: {home || isMac ? '0px' : 'var(--app-titlebar-h, 38px)'}; padding-bottom: var(--app-statusbar-h, 0px); --page-h: calc(100vh - var(--app-statusbar-h, 0px));"
     out:fade={{ duration: motionReduced() ? 0 : 160 }}
   >
     {#if isMac && !home}<div class="absolute inset-x-0 top-0 z-10 h-(--app-titlebar-h)" data-tauri-drag-region></div>{/if}
@@ -166,10 +229,10 @@
       <ConnectCard>
         {#snippet field()}
           <div class="flex h-15 shrink-0 items-center gap-3 px-5">
-            <h1 class="min-w-0 flex-1 truncate text-ui-lg font-semibold tracking-tight">{title}</h1>
+            <h1 class="min-w-0 flex-1 truncate text-ui-xl font-semibold tracking-tight">{title}</h1>
             <span class="flex shrink-0 items-center gap-1.5" role="img" aria-label="Step {step} of {TOTAL}">
               {#each { length: TOTAL } as _, i (i)}
-                <span class={cn('size-1.5 rounded-full', i + 1 === step ? 'bg-foreground' : 'bg-foreground/20')}></span>
+                <span class={cn('h-1.5 rounded-full', i + 1 === step ? 'w-5 bg-foreground' : 'w-1.5 bg-foreground/20')}></span>
               {/each}
             </span>
           </div>
@@ -177,31 +240,32 @@
 
         <div class="min-h-0 flex-1">
           {#key step}
-            <div class={cn('flex h-full flex-col gap-4 px-5 pb-2', step < TOTAL && 'overflow-y-auto overscroll-contain')} in:fade={{ duration: motionReduced() ? 0 : 160 }}>
+            <div class="flex h-full flex-col gap-4 overflow-y-auto overscroll-contain px-5 pb-2" in:fade={{ duration: motionReduced() ? 0 : 160 }}>
               {#if step === 1}
-                <p class="max-w-[56ch] text-ui text-muted-foreground text-pretty">A fast, native client for your databases. Connect, look around and query, with AI when you want it.</p>
-                <ul class="grid min-h-0 flex-1 grid-cols-3 gap-2 pb-2">{#each FEATURES as f (f.title)}{@render point(f)}{/each}</ul>
+                <p class="max-w-[56ch] text-ui text-muted-foreground text-pretty">One fast app for all of your databases.</p>
+                {@render cards(FEATURES)}
               {:else if step === 2}
                 <p class="max-w-[56ch] text-ui text-muted-foreground text-pretty">
-                  {signedIn ? 'Sync, cloud backups and shares are ready on this device.' : 'An account is optional and free. Everything on this computer works without one.'}
+                  {signedIn ? 'Sync, cloud backups and shares are ready on this device.' : 'A free account adds these. The app works without one.'}
                 </p>
-                <ul class="grid grid-cols-3 gap-2">{#each SYNC_POINTS as p (p.title)}{@render point(p)}{/each}</ul>
                 {#if signedIn}
                   <!-- `user` can be missing while the profile is still loading (or
                        the backend is local); this still says that it worked. -->
-                  <div class="flex items-center gap-3">
-                    {#if user}<AccountAvatar {user} class="size-8" />
-                    {:else}<Icon name="check" class="size-5 shrink-0 text-success" />{/if}
-                    <span class="min-w-0 flex-1">
-                      <span class="block truncate text-ui font-medium">{user?.name || user?.email || 'Stroke account'}</span>
-                      <span class="block truncate text-ui-xs text-muted-foreground">{user?.name && user?.email ? user.email : 'Signed in'}</span>
+                  <div class="flex flex-1 flex-col items-center justify-center gap-3 pb-6 text-center">
+                    {#if user}<AccountAvatar {user} class="size-12" />
+                    {:else}<Icon name="check" class="size-8 shrink-0 text-success" />{/if}
+                    <span class="flex max-w-full flex-col gap-0.5">
+                      <span class="truncate text-ui-lg font-medium">{user?.name || user?.email || 'Stroke account'}</span>
+                      <span class="truncate text-ui-sm text-muted-foreground">{user?.name && user?.email ? user.email : 'Signed in'}</span>
                     </span>
                   </div>
+                {:else if signingIn}
+                  <div class="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center pb-6"><AccountSignInButtons onsignedin={next} /></div>
                 {:else}
-                  <AccountSignInButtons onsignedin={next} />
+                  {@render cards(SYNC_POINTS)}
                 {/if}
               {:else}
-                <p class="max-w-[56ch] text-ui text-muted-foreground text-pretty">Pick one to set it up. The next page has every engine and takes a pasted connection string.</p>
+                <p class="max-w-[56ch] text-ui text-muted-foreground text-pretty">Pick one to set it up. The next page has all the others.</p>
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
                   bind:this={gridEl} role="listbox" aria-label="Databases" tabindex="-1" class="grid grid-cols-4 gap-2 outline-none"
@@ -225,8 +289,9 @@
             <button type="button" class={PILL} onclick={trySample}><Icon name="flask-conical" class="size-3.5 shrink-0" />Try a sample database</button>
           {/if}
           <span class="flex-1"></span>
+          {#if step === 2 && !signedIn && !signingIn}<button type="button" class={cn(PILL, 'px-3.5')} onclick={next}>Not now</button>{/if}
           <button type="button" class={SUBMIT_PILL} onclick={forward}>
-            {step === 1 ? 'Get started' : step === 2 ? (signedIn ? 'Continue' : 'Not now') : 'Set up'}<CornerDownLeft class="size-3.5 shrink-0 opacity-60" />
+            {step === 1 ? 'Get started' : step === 2 ? (signedIn ? 'Continue' : signingIn ? 'Skip' : 'Sign in') : 'Set up'}<CornerDownLeft class="size-3.5 shrink-0 opacity-60" />
           </button>
         {/snippet}
 
@@ -253,3 +318,11 @@
     </ConnectPage>
   </div>
 {/if}
+
+<style>
+  /* The page's own colour, so a picture reads as a window in the card. */
+  .picture { background: color-mix(in oklab, var(--background) 65%, transparent); }
+  .picture b { font-weight: 500; color: var(--primary); }
+  .picture em { font-style: normal; color: var(--muted-foreground); }
+  .picture i { display: inline-block; }
+</style>
