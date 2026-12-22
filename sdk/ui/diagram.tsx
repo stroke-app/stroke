@@ -65,7 +65,7 @@ function arrange(list: SchemaTable[]): Place {
 
 export function Diagram({ schema }: { schema: string }): JSX.Element {
   const list = tables.value.filter((t) => t.schema === schema && t.kind === 'table')
-  const key = `${host.store}:diagram:${schema}`
+  const key = `${host.place}:diagram:${schema}`
   const auto = useMemo(() => arrange(list), [tables.value, schema])
   const moved = useSignal<Place>(read(key, {}))
   const view = useSignal({ x: 40, y: 40, k: 1 })

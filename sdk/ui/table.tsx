@@ -35,7 +35,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   const review = useSignal<string[] | null>(null)
   const pop = useSignal<{ x: number; y: number; i: number } | null>(null)
   const sqlWhere = useSignal(false)
-  const hidden = useSignal<Set<number>>(new Set(read<number[]>(`${host.store}:hide:${tab.id}`, [])))
+  const hidden = useSignal<Set<number>>(new Set())
   const holder = useRef<HTMLDivElement>(null)
   const grid = useRef<Grid | null>(null)
   const can = m.editable
@@ -116,7 +116,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const cols: GridColumn[] = m.names.map((name) => ({ name, type: tidy(by.get(name)?.type ?? ''), key: by.get(name)?.primaryKey, ref: refs.has(name), readonly: by.get(name)?.generated }))
     const g = grid.current!
     g.setData(cols, { count: () => m.count_(), cell: (r, c) => m.cell(r, c), state: (r, c) => m.state(r, c), label: (r) => m.label(r), blank: (c) => blank(column(c)) }, m.kept)
-    if (hidden.peek().size) g.setHidden(hidden.peek())
+    const kept = read<string[]>(`${host.place}:hide:${tab.id}`, [])
+    if (kept.length) g.setHidden((hidden.value = new Set(kept.map((n) => m.names.indexOf(n)).filter((i) => i >= 0))))
     g.setSort(m.sort.peek())
   })
   useSignalEffect(() => { m.tick.value; grid.current?.refresh() })
@@ -374,7 +375,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const next = new Set(hidden.value)
     next.has(c) ? next.delete(c) : next.size < m.names.length - 1 && next.add(c)
     hidden.value = next
-    write(`${host.store}:hide:${tab.id}`, [...next])
+    // By name: a column added later must not hide another one.
+    write(`${host.place}:hide:${tab.id}`, [...next].map((i) => m.names[i]))
     grid.current!.setHidden(next)
   }
 

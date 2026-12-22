@@ -19,14 +19,14 @@ export function App(): JSX.Element {
   useSignalEffect(() => {
     if (!info.value) return
     const t = active.value
-    write(`${host.store}:tabs`, { tabs: tabs.value, active: activeId.value }, 'sessionStorage')
+    write(`${host.place}:tabs`, { tabs: tabs.value, active: activeId.value }, 'sessionStorage')
     if (host.address) {
       const u = new URL(location.href)
       t?.kind === 'table' && !t.view ? u.searchParams.set('table', `${t.schema}.${t.name}`) : u.searchParams.delete('table')
       if (u.href !== location.href) history.replaceState(history.state, '', u)
       document.title = `${t ? `${label(t)} · ` : ''}${info.value.name || info.value.database}`
     }
-    host.live?.publish({ tab: t?.kind === 'table' ? `${t.schema}.${t.name}` : null, cell: null, pointer: null })
+    host.live?.publish({ tab: where(t), cell: null, pointer: null })
   })
   useEffect(() => host.live?.onOpen((ref, by) => {
     const go = () => { const t = findRef(ref); if (t) { openTable(t.schema, t.name); toast(`${by} opened ${t.name}`) } return !!t }
@@ -145,6 +145,7 @@ function Side() {
           else if (e.key === 'ArrowDown') { e.preventDefault(); list.current!.querySelector('button')?.focus() }
         }} /><kbd>/</kbd></label>
       {schemas.value.length > 1 && <button type="button" class="schema" onClick={(e) => menuUnder(e, () => schemas.value.map((s) => ({ label: s, hint: String(tables.value.filter((t) => t.schema === s).length), checked: s === schema.value, run: () => (schemaPick.value = s) })), schemas.value.length > 8)}><small>Schema</small><span>{schema.value}</span><Icon name="chevron-down" /></button>}
+      {i?.shared && <p class="quiet">Shared with you{i.readonly && ', read-only'}</p>}
       <nav ref={list} onKeyDown={move}>
         {!i && Array.from({ length: 9 }, (_, n) => <p key={n} class="ghost" style={{ width: `${40 + ((n * 29) % 45)}%` }} />)}
         {plain.map(row)}
@@ -170,7 +171,7 @@ const tableMenu = (t: SchemaTable): MenuEntry[] => [
 async function signOut() {
   try {
     await api.send('logout', {})
-    for (const k of Object.keys(sessionStorage)) if (k.startsWith(`${host.store}:`)) sessionStorage.removeItem(k)
+    for (const k of Object.keys(sessionStorage)) if (k.startsWith(`${host.place}:`)) sessionStorage.removeItem(k)
     location.reload()
   } catch (e) {
     complain('Not signed out', e)
@@ -183,6 +184,7 @@ const mainMenu = (): MenuEntry[] => [
   { label: 'Reload the table list', icon: 'refresh-cw', run: () => void reloadTables() },
   { label: 'Theme', icon: 'palette', run: () => openMenu({ x: 12, y: 48 }, themeMenu) },
   { label: 'Keyboard shortcuts', icon: 'keyboard', hint: '?', run: () => (overlay.value = 'keys') },
+  ...(host.links ?? []).map((l) => ({ label: l.label, icon: 'arrow-up-right' as const, run: () => void open(l.href, '_blank', 'noopener') })),
   ...(info.value?.signOut ? ['-' as const, { label: 'Sign out', icon: 'log-out' as const, run: () => void signOut() }] : []),
   ...(host.leave ? ['-' as const, { label: host.leave.label, icon: 'log-out' as const, run: host.leave.run }] : []),
 ]
@@ -206,7 +208,7 @@ function Tabs() {
         {tabs.value.map((t) => (
           <div key={t.id} class="t" data-on={t.id === activeId.value || undefined} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id) } }} onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => menu(t)) }}>
             <button type="button" role="tab" aria-selected={t.id === activeId.value} onMouseDown={(e) => { if (e.button === 0) activeId.value = t.id }} onClick={() => (activeId.value = t.id)}
-              title={t.kind === 'table' ? `${t.schema}.${t.name}` : undefined}><Icon name={icon(t)} /><span>{label(t)}</span>{t.kind === 'table' && t.view && <Icon name="list-filter" class="dim" />}</button>
+              title={t.kind === 'table' ? `${t.schema}.${t.name}` : undefined}><Icon name={icon(t)} /><span>{label(t)}</span><Here tab={t} />{t.kind === 'table' && t.view && <Icon name="list-filter" class="dim" />}</button>
             <button type="button" class={`x${unsaved.value[t.id] ? ' dirty' : ''}`} tabIndex={-1} aria-label={`Close ${label(t)}`} onClick={() => close(t.id)}><Icon name="x" /></button>
           </div>
         ))}
@@ -219,14 +221,32 @@ function Tabs() {
   )
 }
 
+/** A dot for each person on this tab. */
+function Here({ tab }: { tab: Tab }) {
+  usePeople()
+  const at = where(tab)
+  const all = at ? (host.live?.peers() ?? []).filter((p) => p.tab === at) : []
+  return all.length ? <span class="here" title={all.map((p) => p.name).join(', ')}>{all.slice(0, 3).map((p) => <i key={p.id} style={{ background: p.color }} />)}</span> : null
+}
+/** How a tab is named to the others. */
+const where = (t?: Tab) => (t?.kind === 'table' ? `${t.schema}.${t.name}` : t?.kind === 'sql' && t.shared ? 'console' : null)
+/** Draws again when someone came, left or went to another tab, and not each time a pointer moves. */
+function usePeople() {
+  const seen = useSignal('')
+  useEffect(() => {
+    const look = () => { seen.value = (host.live?.peers() ?? []).map((p) => `${p.id}${p.name}${p.tab}`).join() }
+    look()
+    return host.live?.watch(look)
+  }, [])
+  return seen.value
+}
+
 /** Who else is here. A click goes to what they look at. */
 function People() {
-  const n = useSignal(0)
-  useEffect(() => host.live?.watch(() => n.value++), [])
-  n.value
+  usePeople()
   const all = host.live?.peers() ?? []
   if (!all.length) return null
-  return <div class="people">{all.slice(0, 5).map((p) => <button key={p.id} type="button" style={{ background: p.color }} title={`${p.name}${p.tab ? `, in ${p.tab.split('.').pop()}` : ''}`} aria-label={`Go to ${p.name}`} onClick={() => { const t = p.tab && findRef(p.tab); if (t) openTable(t.schema, t.name) }}>{p.name[0]}</button>)}{all.length > 5 && <span>+{all.length - 5}</span>}</div>
+  return <div class="people">{all.slice(0, 5).map((p) => <button key={p.id} type="button" style={{ background: p.color }} title={`${p.name}${p.tab ? `, in ${p.tab.split('.').pop()}` : ''}`} aria-label={`Go to ${p.name}`} onClick={() => { if (p.tab === 'console') return openShared(); const t = p.tab && findRef(p.tab); if (t) openTable(t.schema, t.name) }}>{p.name[0]}</button>)}{all.length > 5 && <span>+{all.length - 5}</span>}</div>
 }
 
 interface Entry { label: string; note?: string; icon: IconName; run: () => void; n?: number }
@@ -325,7 +345,8 @@ function Login({ again }: { again?: boolean }) {
 
 function Failed() {
   const f = failure.value!
-  return <div class="failed"><Mark /><h1>{f.offline ? "The studio isn't answering" : f.status === 401 ? 'Not signed in' : "The database didn't open"}</h1><p>{f.message}</p>
+  const { title, text } = host.trouble?.(f) ?? { title: f.offline ? "The studio isn't answering" : f.status === 401 ? 'Not signed in' : "The database didn't open", text: f.message }
+  return <div class="failed"><Mark /><h1>{title}</h1><p>{text}</p>
     <div class="row"><Btn class="main" onClick={() => void load()}>Try again</Btn>{host.leave && <Btn onClick={host.leave.run}>{host.leave.label}</Btn>}</div></div>
 }
 

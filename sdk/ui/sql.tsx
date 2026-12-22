@@ -9,26 +9,26 @@ import { Editor, dialect, type EditorHandle } from './editor.tsx'
 import { download, FORMATS, writer, type Format } from './export.ts'
 import { Grid, show } from './grid.ts'
 import { Btn, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
-import { activeId, api, complain, host, info, read, reloadTables, tabs, toast, write, type Tab } from './state.ts'
+import { activeId, api, complain, host, info, learnAll, read, reloadTables, tabs, toast, write, type Tab } from './state.ts'
 import { pretty, tidy } from './text.ts'
 
 interface Kept { sql: string; name?: string }
 const history = signal<Kept[]>([])
 const saved: Signal<Kept[]> = signal([])
 export function loadQueries(): void {
-  history.value = read(`${host.store}:history`, [])
-  saved.value = read(`${host.store}:saved`, [])
+  history.value = read(`${host.place}:history`, [])
+  saved.value = read(`${host.place}:saved`, [])
 }
 export const savedQueries: Signal<Kept[]> = saved
 const remember = (sql: string) => {
   history.value = [{ sql }, ...history.value.filter((h) => h.sql !== sql)].slice(0, 100)
-  write(`${host.store}:history`, history.value)
+  write(`${host.place}:history`, history.value)
 }
 
 interface Ran { sql: string; result?: QueryResult; error?: ApiError; from: number }
 
 export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Element {
-  const store = `${host.store}:${tab.id}`
+  const store = `${host.place}:${tab.id}`
   const ed = useRef<EditorHandle | null>(null)
   const ran = useSignal<Ran[]>([])
   const pick = useSignal(0)
@@ -80,7 +80,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
     const name = prompt('Name this query', tab.title)
     if (!name) return
     saved.value = [{ name, sql }, ...saved.value.filter((s) => s.name !== name)]
-    write(`${host.store}:saved`, saved.value)
+    write(`${host.place}:saved`, saved.value)
     tabs.value = tabs.value.map((t) => (t.id === tab.id ? { ...tab, title: name } : t))
     toast('Saved in this browser')
   }
@@ -88,11 +88,12 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
   const line = (s: string) => s.replace(/\s+/g, ' ').slice(0, 90)
   const older = (): MenuEntry[] => [
     ...(saved.value.length ? [{ title: 'Saved' }, ...saved.value.map((s) => ({ label: s.name!, icon: 'bookmark' as const, run: () => put(s) })),
-      { label: 'Remove a saved query', icon: 'trash-2' as const, run: () => openMenu({ x: innerWidth / 2 - 150, y: 120 }, () => saved.value.map((s) => ({ label: s.name!, bad: true, run: () => { saved.value = saved.value.filter((x) => x !== s); write(`${host.store}:saved`, saved.value) } }))) }] : []),
+      { label: 'Remove a saved query', icon: 'trash-2' as const, run: () => openMenu({ x: innerWidth / 2 - 150, y: 120 }, () => saved.value.map((s) => ({ label: s.name!, bad: true, run: () => { saved.value = saved.value.filter((x) => x !== s); write(`${host.place}:saved`, saved.value) } }))) }] : []),
     { title: history.value.length ? 'Run before' : 'What you run is kept here, in this browser.' },
     ...history.value.map((h) => ({ label: line(h.sql), run: () => put(h) })),
   ]
 
+  useEffect(() => { if (!api.has('schema')) void learnAll() }, [])
   useSignalEffect(() => { if (activeId.value === tab.id) requestAnimationFrame(() => ed.current?.focus()) })
   const drag = (e: MouseEvent) => {
     e.preventDefault()

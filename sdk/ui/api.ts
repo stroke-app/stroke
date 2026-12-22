@@ -33,6 +33,11 @@ export function http(base: string, headers: Record<string, string> = {}): Transp
   }
 }
 
+const flat = <T extends Result>(r: T): T => {
+  for (const row of r.rows ?? []) for (let i = 0; i < row.length; i++) if (row[i] !== null && typeof row[i] === 'object') row[i] = JSON.stringify(row[i])
+  return r
+}
+
 /**
  * The calls as the page makes them. Bridges from before 0.4 and studios shared
  * from the desktop app know fewer: their `features` say so, and each missing
@@ -63,9 +68,10 @@ export class Api {
     const columns: Column[] = await this.send('columns', { schema, table })
     return { columns, indexes: [], foreignKeys: [] }
   }
-  rows(o: RowsRequest, signal?: AbortSignal): Promise<RowsResult & { total?: number | null; estimated?: boolean }> {
-    // Older ones take one sort.
-    return this.send('rows', this.has('filters') ? o : { ...o, sort: o.sort?.[0] ?? null }, signal)
+  async rows(o: RowsRequest, signal?: AbortSignal): Promise<RowsResult & { total?: number | null; estimated?: boolean }> {
+    if (this.has('filters')) return this.send('rows', o, signal)
+    // Older ones take one sort, and send JSON columns as objects.
+    return flat(await this.send('rows', { ...o, sort: o.sort?.[0] ?? null }, signal))
   }
   count(o: Scope & { exact?: boolean }, signal?: AbortSignal): Promise<CountResult> {
     return this.send('count', o, signal)
@@ -83,8 +89,9 @@ export class Api {
   async cell(schema: string, table: string, key: Values, column: string): Promise<Result['rows'][0][0]> {
     return (await this.send('cell', { schema, table, key, column })).value
   }
-  query(sql: string, signal?: AbortSignal): Promise<QueryResult> {
-    return this.send('query', { sql }, signal)
+  async query(sql: string, signal?: AbortSignal): Promise<QueryResult> {
+    const r = await this.send('query', { sql }, signal)
+    return this.has('schema') ? r : flat(r)
   }
   get canEdit(): boolean {
     return this.has('save') || this.has('edit')

@@ -8,7 +8,7 @@ import type { JSX } from 'preact'
 import { useEffect, useMemo, useRef } from 'preact/hooks'
 import type { Dialect } from '../src/protocol.ts'
 import { splitSql } from '../src/sql.ts'
-import type { SharedText } from './live.ts'
+import type { Cursor, SharedText } from './live.ts'
 import { isMac } from './parts.tsx'
 import { info, schema, tables } from './state.ts'
 import { score, tidy } from './text.ts'
@@ -132,24 +132,30 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
     kept.current = text.value = ta.current!.value
     onText(kept.current)
   }), [shared])
+  const others = useSignal<Cursor[]>([])
+  useEffect(() => shared?.cursors?.((all) => (others.value = all)), [shared])
 
   const cell = useMemo(() => {
     const c = document.createElement('canvas').getContext('2d')!
     return { c, w: 0 }
   }, [])
+  /** One character's width: they are all the same. */
+  const width = () => {
+    if (!cell.w) {
+      cell.c.font = getComputedStyle(ta.current!).font
+      cell.w = cell.c.measureText('0'.repeat(100)).width / 100
+    }
+    return cell.w
+  }
   const suggest = (asked = false) => {
     const e = ta.current!
     if (e.selectionStart !== e.selectionEnd) return (pop.value = null)
     const options = complete(e.value, e.selectionStart, asked)
     if (!options.length) return (pop.value = null)
-    if (!cell.w) {
-      cell.c.font = getComputedStyle(e).font
-      cell.w = cell.c.measureText('0'.repeat(100)).width / 100
-    }
     const lines = e.value.slice(0, options[0]!.from).split('\n')
     const o = e.getBoundingClientRect()
     const y = o.top + 12 + lines.length * 20
-    pop.value = { options, i: 0, x: Math.min(innerWidth - 330, o.left + 12 + lines.at(-1)!.length * cell.w - 8), y: y + 236 > innerHeight ? y - 20 - Math.min(228, options.length * 26 + 8) : y + 2 }
+    pop.value = { options, i: 0, x: Math.min(innerWidth - 330, o.left + 12 + lines.at(-1)!.length * width() - 8), y: y + 236 > innerHeight ? y - 20 - Math.min(228, options.length * 26 + 8) : y + 2 }
   }
   const insert = (from: number, to: number, s: string) => {
     const e = ta.current!
@@ -199,7 +205,15 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
   const s = lines > 1 ? statement() : undefined
   const l0 = s ? text.value.slice(0, s.from).split('\n').length : 1
   const l1 = s ? l0 + s.text.split('\n').length - 1 : 1
-  const moved = () => { at.value = ta.current!.selectionStart }
+  const moved = () => {
+    at.value = ta.current!.selectionStart
+    shared?.select?.(ta.current!.selectionStart, ta.current!.selectionEnd)
+  }
+  /** Where a place in the text is on the page. */
+  const spot = (n: number) => {
+    const before = text.value.slice(0, n).split('\n')
+    return { left: `${4 + before.at(-1)!.length * width()}px`, top: `${12 + (before.length - 1) * 20}px` }
+  }
 
   return (
     <div class="ed" ref={box} onMouseDown={(e) => { if (e.target === box.current) { e.preventDefault(); ta.current!.focus() } }}>
@@ -236,6 +250,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
             } else return
             e.preventDefault()
           }} />
+        {others.value.map((o) => <span key={o.id} class="caret" style={{ ...spot(o.to), color: o.color }}><b style={{ background: o.color }}>{o.name}</b></span>)}
         {!text.value && <p class="hint">select * from {tables.value[0]?.name ?? 'table'}</p>}
       </div>
       {pop.value && <ul id="sk-complete" class="menu complete" role="listbox" ref={list} style={{ left: `${pop.value.x}px`, top: `${pop.value.y}px` }}>

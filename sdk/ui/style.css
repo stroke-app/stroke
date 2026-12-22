@@ -92,6 +92,7 @@
     & header { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px 0 14px; flex: none; & a { display: flex; } }
     & .db { flex: 1; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px; border-radius: 6px; margin-inline-start: 2px; &:hover { background: var(--fill2); } & b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { width: 13px; color: var(--faint); } }
     & > .field { margin: 0 8px 8px; flex: none; }
+    & > .quiet { padding: 0 16px 6px; font-size: 12px; flex: none; }
     & .schema { display: flex; align-items: center; gap: 6px; height: 26px; margin: 0 8px 6px; padding: 0 8px; border-radius: 6px; flex: none; & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { width: 13px; color: var(--faint); } &:hover { background: var(--fill2); } }
     & nav { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 8px 8px; }
     & :is(nav, .foot) > button {
@@ -117,6 +118,7 @@
     & .x.dirty:not(:hover)::after { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--n); }
     & .x.dirty:not(:hover) .i { opacity: 0; }
   }
+  & .here { display: flex; gap: 2px; flex: none; & i { width: 7px; height: 7px; border-radius: 50%; } }
   & .people { display: flex; gap: 3px; align-items: center; & button { width: 22px; height: 22px; border-radius: 50%; color: #fff; font-size: 11px; font-weight: 600; text-align: center; } }
   & .view { flex: 1; min-height: 0; }
   & .tab { display: flex; flex-direction: column; height: 100%; min-height: 0; position: relative; }
@@ -209,6 +211,7 @@
     & :is(pre, textarea) { font: inherit; white-space: pre; padding: 12px 24px 12px 4px; tab-size: 2; letter-spacing: 0; }
     & textarea { width: 100%; height: 100%; resize: none; overflow: hidden; color: transparent; caret-color: var(--text); outline: 0; }
     & .hint { padding: 12px 4px; color: var(--faint); pointer-events: none; opacity: .7; }
+    & .caret { position: absolute; width: 2px; height: 20px; background: currentColor; pointer-events: none; & b { position: absolute; bottom: 100%; left: 0; padding: 0 4px; border-radius: 4px 4px 4px 0; color: #fff; font: 600 10px/14px ui-sans-serif, system-ui, sans-serif; white-space: nowrap; } }
     & i { font-style: normal; &.k { color: var(--k); } &.s { color: var(--s); } &.n { color: var(--n); } &.f { color: var(--f); } &.c { color: var(--faint); } }
     & u { text-decoration: underline wavy var(--bad); text-underline-offset: 4px; }
   }

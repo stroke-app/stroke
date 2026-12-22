@@ -14,11 +14,17 @@ export type Tab =
   | { id: string; kind: 'diagram'; schema: string }
 
 export interface Host {
-  /** Where the page keeps its settings and tabs. */
+  /** Where the browser keeps the settings. */
   store: string
+  /** Where it keeps what belongs to this database: tabs, drafts, history. */
+  place: string
   live?: Live
   /** A way out of the studio, shown when it can't open and in the menu. */
   leave?: { label: string; run: () => void }
+  /** More for the menu, such as a link to an app. */
+  links?: { label: string; href: string }[]
+  /** What to say when it can't open. */
+  trouble?: (error: ApiError) => { title: string; text: string }
   /** A table to show first: `schema.table` or a name. */
   open?: string
   /** Links on the logo and in the status bar. */
@@ -30,7 +36,7 @@ export interface Host {
 }
 
 export let api: Api = null as unknown as Api
-export let host: Host = { store: 'stroke-studio' }
+export let host: Host = { store: 'stroke-studio', place: 'stroke-studio' }
 
 export const info: Signal<Info | null> = signal(null)
 export const tables: Signal<SchemaTable[]> = signal([])
@@ -140,7 +146,30 @@ export function close(id: string): void {
     const { [id]: _gone, ...rest } = unsaved.value
     unsaved.value = rest
   })
-  try { sessionStorage.removeItem(`${host.store}:${id}`) } catch { /* nothing kept */ }
+  try { sessionStorage.removeItem(`${host.place}:${id}`) } catch { /* nothing kept */ }
+}
+
+/** Older bridges list tables without their columns. They are read when a view needs them, and kept with the table. */
+const asked = new Map<string, Promise<Column[]>>()
+export function learn(s: string, n: string): Promise<Column[]> {
+  const t = find(s, n)
+  if (t?.columns.length) return Promise.resolve(t.columns)
+  const id = `${s}.${n}`
+  let p = asked.get(id)
+  if (!p) {
+    p = api.structure(s, n).then((r) => {
+      tables.value = tables.value.map((x) => (x.schema === s && x.name === n ? { ...x, columns: r.columns, foreignKeys: r.foreignKeys } : x))
+      return r.columns
+    })
+    asked.set(id, p)
+    p.catch(() => {}).then(() => asked.delete(id))
+  }
+  return p
+}
+/** Names for the SQL editor to suggest: a few tables at a time, and not without end. */
+export async function learnAll(): Promise<void> {
+  const list = tables.value.filter((t) => !t.columns.length).slice(0, 80)
+  for (let i = 0; i < list.length; i += 6) await Promise.allSettled(list.slice(i, i + 6).map((t) => learn(t.schema, t.name)))
 }
 
 /* Toasts */
@@ -160,7 +189,9 @@ export function complain(what: string, e: unknown): void {
 
 export async function reloadTables(): Promise<void> {
   try {
-    tables.value = await api.schema()
+    const known = new Map(tables.value.map((t) => [idOf(t.schema, t.name), t]))
+    const next = await api.schema()
+    tables.value = api.has('schema') ? next : next.map((t) => ({ ...t, columns: known.get(idOf(t.schema, t.name))?.columns ?? [], foreignKeys: known.get(idOf(t.schema, t.name))?.foreignKeys ?? [] }))
   } catch (e) {
     complain('Tables not reloaded', e)
   }
@@ -171,7 +202,7 @@ export async function load(): Promise<void> {
   try {
     // What it was the last time shows at once, and the rows are asked for right
     // away. The answers then correct whatever changed.
-    const last = read<Seen | null>(`${host.store}:seen`, null, 'sessionStorage')
+    const last = read<Seen | null>(`${host.place}:seen`, null, 'sessionStorage')
     if (last && !info.value) {
       api.features = new Set(last.info.features)
       show(last)
@@ -179,10 +210,10 @@ export async function load(): Promise<void> {
     // Only an older bridge has to say what it is before it is asked for more.
     const [i, t] = host.new ? await Promise.all([api.info(), api.send('schema', {}).then((r) => r.tables as SchemaTable[])]) : [await api.info(), await api.schema()]
     show({ info: i, tables: t })
-    write(`${host.store}:seen`, { info: i, tables: t }, 'sessionStorage')
+    write(`${host.place}:seen`, { info: i, tables: t }, 'sessionStorage')
   } catch (e) {
     const err = e instanceof ApiError ? e : new ApiError(String(e))
-    try { sessionStorage.removeItem(`${host.store}:seen`) } catch { /* nothing kept */ }
+    try { sessionStorage.removeItem(`${host.place}:seen`) } catch { /* nothing kept */ }
     info.value = null
     if (err.status === 401 && err.info.login) needsLogin.value = true
     else failure.value = err
@@ -200,7 +231,7 @@ function show(s: Seen) {
 }
 
 function restore() {
-  const kept = read<{ tabs: Tab[]; active: string }>(`${host.store}:tabs`, { tabs: [], active: '' }, 'sessionStorage')
+  const kept = read<{ tabs: Tab[]; active: string }>(`${host.place}:tabs`, { tabs: [], active: '' }, 'sessionStorage')
   const good = kept.tabs.filter((t) => (t.kind === 'table' ? find(t.schema, t.name) : t.kind === 'sql' ? api.has('query') && !t.shared : true))
   const asked = host.open ?? (host.address ? new URLSearchParams(location.search).get('table') : null)
   const first = asked ? findRef(asked) : undefined

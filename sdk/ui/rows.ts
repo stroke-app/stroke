@@ -1,7 +1,7 @@
 /** The rows of one table as the page holds them: loaded a part at a time, with edits kept apart until they are saved. */
 import { signal, type Signal } from '@preact/signals'
 import type { Cell, Change, Column, Filter, RowsRequest, SchemaTable, Sort, Values } from '../src/protocol.ts'
-import { api, complain, find, keyOf, reloadTables, tables, toast, unsaved, type TableView } from './state.ts'
+import { api, complain, find, keyOf, learn, reloadTables, tables, toast, unsaved, type TableView } from './state.ts'
 
 const FIRST = 100
 const NEXT = 400
@@ -84,7 +84,7 @@ export class Rows {
     this.loading.value = true
     if (!this.columns.length) {
       try {
-        this.columns = (await api.structure(this.schema, this.name)).columns
+        this.columns = await learn(this.schema, this.name)
       } catch { /* the rows say what is wrong */ }
     }
     try {

@@ -35,4 +35,15 @@ export interface SharedText {
   edit(at: number, remove: number, insert: string): void
   /** Hears edits by others, in order. */
   watch(fn: (at: number, remove: number, insert: string) => void): () => void
+  /** Where this person's cursor is, for the others to see. */
+  select?(from: number, to: number): void
+  /** The others' cursors, now and whenever one moves. */
+  cursors?(fn: (all: Cursor[]) => void): () => void
+}
+export interface Cursor {
+  id: number
+  name: string
+  color: string
+  from: number
+  to: number
 }

@@ -11,7 +11,7 @@
  * @module
  */
 import { h, render } from 'preact'
-import type { Transport } from './api.ts'
+import type { ApiError, Transport } from './api.ts'
 import { App } from './app.tsx'
 import type { Live } from './live.ts'
 import { read, set, start } from './state.ts'
@@ -19,18 +19,24 @@ import css from './style.css'
 import { wear } from './theme.ts'
 
 export { ApiError, http, type Transport } from './api.ts'
-export type { CellRef, Live, Peer, SharedText } from './live.ts'
+export type { CellRef, Cursor, Live, Peer, SharedText } from './live.ts'
 export type * from '../src/protocol.ts'
 
 export interface ClientOptions {
   /** Sends one call and gives the answer. `http('/studio/')` for a studio on the same site. */
   transport: Transport
-  /** The name its settings and tabs are kept under in the browser. */
+  /** The name its settings are kept under in the browser. */
   store?: string
+  /** Tells one database from another, so each keeps its own tabs, drafts and history. */
+  session?: string
   /** `light`, `dark`, `paper`, `graphite` or `midnight`. The person's own pick comes first. */
   theme?: string
   /** A way out, in the menu and when nothing answers. */
   leave?: { label: string; run: () => void }
+  /** More for the menu, such as a link to an app. */
+  links?: { label: string; href: string }[]
+  /** What to say when it can't open. The database's own words otherwise. */
+  trouble?: (error: ApiError) => { title: string; text: string }
   /** A table to show first: `schema.table` or a name. */
   open?: string
   /** Where the logo goes. */
@@ -51,7 +57,7 @@ export function mountStudio(el: HTMLElement, o: ClientOptions): () => void {
   }
   const store = o.store ?? 'stroke-studio'
   el.classList.add('sk')
-  start(o.transport, { store, live: o.live, leave: o.leave, open: o.open, home: o.home, address: o.address })
+  start(o.transport, { store, place: `${store}:${o.session ?? ''}`, live: o.live, leave: o.leave, links: o.links, trouble: o.trouble, open: o.open, home: o.home, address: o.address })
   if (o.theme && !read(store, null)) set({ theme: o.theme })
   const stop = wear(el)
   render(h(App, {}), el)
