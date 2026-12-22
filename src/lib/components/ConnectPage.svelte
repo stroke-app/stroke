@@ -19,6 +19,7 @@
    */
   import { detectOs } from '$lib/platform.js'
   import { motionReduced } from '$lib/panel-motion.js'
+  import { onTab } from '$lib/tab-stops.js'
   import { REACH, bitmapOf, drawBackdrop, drawNear } from '$lib/connect-backdrop.js'
 
   /** @type {{ children: import('svelte').Snippet }} */
@@ -156,7 +157,7 @@
 <div bind:this={backdropEl} class="backdrop relative min-h-0 flex-1 overflow-hidden" onpointermove={follow} onpointerleave={leave} oninput={pulse}>
   <canvas bind:this={canvasEl} class="absolute inset-0 size-full" aria-hidden="true"></canvas>
   <div class="page relative h-full overflow-x-hidden overflow-y-auto overscroll-contain px-6">
-    <div bind:this={columnEl} class="relative mx-auto flex min-h-0 w-full max-w-[42rem] flex-col">
+    <div bind:this={columnEl} onkeydown={onTab} class="relative mx-auto flex min-h-0 w-full max-w-[42rem] flex-col">
       {#if gpu}<div bind:this={flareEl} class="flare" aria-hidden="true"></div>{/if}
 
       <!-- The logo, as shades of the page, its lower edge lit by the card's light. -->

@@ -780,7 +780,7 @@
   /** What each provider runs, under its name on the tile. @type {Record<string, string>} */
   const PROVIDER_RUNS = {
     neon: "Postgres", supabase: "Postgres", prisma: "Postgres", planetscale: "MySQL", tidb: "MySQL",
-    turso: "SQLite", railway: "Postgres, MySQL, Redis", nile: "Postgres", upstash: "Redis",
+    turso: "SQLite", railway: "SQL and Redis", nile: "Postgres", upstash: "Redis",
     posthog: "Product analytics", convex: "Documents", d1: "SQLite",
   };
   /** Providers with an account flow, in the order they are offered. */
@@ -2363,7 +2363,8 @@
   function connSubtitle(conn) {
     if (conn.type === "sqlite" || conn.type === "duckdb") {
       if (conn.filePath === ":memory:") return "in-memory";
-      return String(conn.filePath ?? "").split(/[\\/]/).pop() || "—";
+      // With its folder: two files with one name are two databases.
+      return String(conn.filePath ?? "").split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "—";
     }
     if (conn.type === "libsql") {
       try { return new URL(conn.url).pathname.replace(/^\//, "") || conn.url; }
@@ -2442,7 +2443,11 @@
     // Focus alone does not read the clipboard - only a click into the bar does.
     // Only on the front page - a saved connection opens straight into its form.
     // Not under another dialog (the first run's welcome): that one has the cursor.
-    void tick().then(() => { if (step === "pick" && !(home && otherDialog())) quickUriEl?.focus(); });
+    void tick().then(() => {
+      if (step === "pick") { if (!(home && otherDialog())) quickUriEl?.focus(); }
+      // Opened onto an engine's page from outside: Escape and Tab need a start.
+      else if (home && document.activeElement === document.body) pageEl?.focus({ preventScroll: true });
+    });
   }
 
   /** A dialog that is not this one is on screen. */
@@ -3194,7 +3199,8 @@
    */
   function blockedAsDuplicate(payload, proceed, connecting = false) {
     if (duplicateAck) return false;
-    const existing = findDuplicateConnection(payload, saved, editingId);
+    // Read again: a file opened from the menu since is not in `saved` yet.
+    const existing = findDuplicateConnection(payload, loadSavedConnections(), editingId);
     if (!existing) return false;
     duplicatePrompt = { existing, proceed, connecting };
     return true;

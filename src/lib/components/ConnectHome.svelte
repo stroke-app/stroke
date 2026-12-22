@@ -6,7 +6,7 @@
    *
    * Typing searches all of it at once and a pasted connection string becomes the
    * row that opens it. Enter or the round button opens the highlighted row, a
-   * click opens any row. Arrow keys walk the rows, and left and right go on to
+   * click opens any row. Arrow keys and Tab walk the rows, and left and right go on to
    * the next tab, and Mod+1 to Mod+4 open one. The tab stays the one that was
    * open last. Editing is the pencil, Mod+E or the right-click menu.
    *
@@ -18,6 +18,7 @@
   import Icon from './Icon.svelte'
   import DbIcon from './DbIcon.svelte'
   import Kbd from './Kbd.svelte'
+  import EngineCard from './EngineCard.svelte'
   import ConnectCard from './ConnectCard.svelte'
   import { PILL, STRIP_PILL, SUBMIT_PILL } from './connect-pills.js'
   import ConnectSources from './ConnectSources.svelte'
@@ -27,6 +28,7 @@
   import { colorOf, workspaces } from '$lib/stores/workspaces.js'
   import { engineText, nextInGrid, rankMatches, sameTarget, uriTarget } from '$lib/connect-search.js'
   import { comboTitle } from '$lib/shortcuts.js'
+  import { halfShown } from '$lib/half-shown.js'
   import { cn } from '$lib/utils.js'
 
   /**
@@ -186,6 +188,10 @@
 
   /** @type {HTMLElement | null} */
   let listEl = $state(null)
+  let listH = $state(0)
+  let gridH = $state(0)
+  /** The cards fit without scrolling, so their smoke may leave the list. */
+  const roomy = $derived(view === 'providers' && gridH > 0 && gridH <= listH)
   // Back from a form: the row it was opened from is in view again.
   onMount(() => {
     if (activeId) document.getElementById(domId(activeId))?.scrollIntoView({ block: 'nearest' })
@@ -221,6 +227,15 @@
     drawn[next].el.scrollIntoView({ block: 'nearest' })
   }
 
+  /** Tab walks the rows one by one. Past either end it goes on to the buttons (ConnectPage). @param {1 | -1} by */
+  function step(by) {
+    const next = options[options.findIndex((o) => o.id === active?.id) + by]
+    if (!next) return false
+    activeId = next.id
+    document.getElementById(domId(next.id))?.scrollIntoView({ block: 'nearest' })
+    return true
+  }
+
   /**
    * The pointer moves the same highlight the arrow keys do, so there is only ever
    * one, and it is what Enter and the button open. Not when a row scrolls in under
@@ -229,8 +244,9 @@
    */
   function point(e) {
     if (!e.movementX && !e.movementY) return
-    const id = /** @type {HTMLElement} */ (e.target).closest?.('[role="option"]')?.id
-    if (!id || (active && domId(active.id) === id)) return
+    const row = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest?.('[role="option"]'))
+    const id = row?.id
+    if (!id || (active && domId(active.id) === id) || !halfShown(row)) return
     const hit = options.find((o) => domId(o.id) === id)
     if (hit) activeId = hit.id
   }
@@ -240,6 +256,7 @@
     const mod = e.metaKey || e.ctrlKey
     if (e.key === 'ArrowDown') { e.preventDefault(); move('down') }
     else if (e.key === 'ArrowUp') { e.preventDefault(); move('up') }
+    else if (e.key === 'Tab' && !mod && !e.altKey && step(e.shiftKey ? -1 : 1)) e.preventDefault()
     // With text in the field these move the caret.
     else if (!query && !mod && !e.shiftKey && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); move(e.key === 'ArrowLeft' ? 'left' : 'right') }
     else if (e.key === 'Enter' && !e.shiftKey) {
@@ -368,30 +385,11 @@
 {/snippet}
 
 {#snippet engineGrid(/** @type {Engine[]} */ list)}
-  <div class="grid grid-cols-2 gap-x-1 sm:grid-cols-3">
+  <!-- Clipped, or the smoke of a card in the last row would make the list longer. -->
+  <div bind:offsetHeight={gridH} class={cn('grid gap-2 p-2', searching && '-mx-2', !roomy && 'overflow-clip', view === 'providers' ? 'grid-cols-3 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3')}>
     {#each list as e (e.value)}
       {@const id = `engine-${e.value}`}
-      <div
-        id={domId(id)} role="option" tabindex="-1" aria-selected={active?.id === id}
-        class={cn(rowClass(id), view === 'providers' && 'h-14')}
-        onclick={() => onpick(e.value)} onkeydown={() => {}}
-      >
-        <DbIcon id={e.value} class={cn(MARK, engineTint(e.value))} />
-        {#if view === 'providers'}
-          <!-- The dot is the only thing a sign-in changes. A count of databases
-               here changed under the pointer each time a page was visited. -->
-          <span class="flex min-w-0 flex-col gap-0.5">
-            <span class="flex min-w-0 items-center gap-2">
-              <span class="truncate text-ui">{e.label}</span>
-              {#if e.signedIn}<svg viewBox="0 0 6 6" class="size-1.5 shrink-0 text-success" aria-hidden="true"><circle cx="3" cy="3" r="3" fill="currentColor" /></svg><span class="sr-only">Signed in</span>{/if}
-            </span>
-            <span class={cn(META, 'truncate')}>{e.runs}</span>
-          </span>
-        {:else}
-          <span class="min-w-0 truncate text-ui">{e.label}</span>
-        {/if}
-        {#if e.beta}<span class="shrink-0 text-ui-2xs text-muted-foreground">Beta</span>{/if}
-      </div>
+      <EngineCard id={domId(id)} engine={view === 'providers' ? e : { ...e, runs: undefined }} on={active?.id === id} onpick={() => onpick(e.value)} />
     {/each}
   </div>
 {/snippet}
@@ -459,7 +457,8 @@
           role="listbox"
           aria-label="Databases"
           tabindex="-1"
-          class="results min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 outline-none"
+          bind:clientHeight={listH}
+          class={cn('min-h-0 flex-1 outline-none', roomy ? 'overflow-visible' : 'results overflow-y-auto overscroll-contain', !searching && engineRows.length ? 'cards' : 'px-2 pb-2')}
           onpointermove={point}
           oncontextmenu={(e) => {
             const key = /** @type {HTMLElement} */ (e.target).closest?.('[data-row]')?.getAttribute('data-row') ?? ''
@@ -624,4 +623,6 @@
 <style>
   /* The last few pixels fade, so a row cut by the edge reads as more to scroll. */
   .results { mask-image: linear-gradient(to bottom, #000 calc(100% - 0.75rem), transparent); }
+  /* A card at the top is as close to the edge, and has smoke. */
+  .results.cards { mask-image: linear-gradient(to bottom, transparent, #000 0.5rem calc(100% - 0.75rem), transparent); }
 </style>

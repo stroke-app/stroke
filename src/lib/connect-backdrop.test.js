@@ -1,25 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { PITCH, REACH, bmp, dotFade, firstDot, nearFade, turned } from './connect-backdrop.js'
+import { PITCH, REACH, bmp, dotFade, firstDot, nearFade } from './connect-backdrop.js'
 
 describe('connect page backdrop', () => {
-  it('turns the accent for the light at the sides', () => {
-    const [r, g, b] = turned([59, 130, 246], -28)
-    expect(g).toBeGreaterThan(130) // towards cyan
-    expect(b).toBeGreaterThan(r)
-  })
-
-  it('never turns into red, pink or orange', () => {
-    const violet = /** @type {[number, number, number]} */ ([139, 92, 246])
-    expect(turned(violet, 40)).toBe(violet)
-    const yellow = /** @type {[number, number, number]} */ ([200, 190, 20])
-    expect(turned(yellow, -28)).toBe(yellow)
-  })
-
-  it('leaves an accent without a hue alone', () => {
-    const white = /** @type {[number, number, number]} */ ([250, 250, 250])
-    expect(turned(white, 28)).toBe(white)
-  })
-
   it('fades the dots out before the window ends', () => {
     expect(dotFade(0, 0)).toBe(1)
     expect(dotFade(600, 0)).toBe(0)

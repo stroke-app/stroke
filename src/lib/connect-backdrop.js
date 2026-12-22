@@ -1,6 +1,6 @@
 /**
- * What is painted behind the connect card: the accent's light with a cooler and a
- * deeper tone either side, and a grid of dots that fades out round the card.
+ * What is painted behind the connect card: one light in the accent's
+ * colour, and a grid of dots that fades out round the card.
  *
  * Drawn once into a canvas and again only for another size or theme. As CSS
  * gradients the same picture was computed again for every keystroke that touched
@@ -19,37 +19,6 @@ export const REACH = 150
 
 /** @param {Rgb} c @param {number} a */
 const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`
-
-/** @param {Rgb} c @returns {Rgb} hue in degrees, saturation and lightness 0-1 */
-function hsl([r, g, b]) {
-  const [R, G, B] = [r / 255, g / 255, b / 255]
-  const max = Math.max(R, G, B), min = Math.min(R, G, B), d = max - min
-  const l = (max + min) / 2
-  if (!d) return [0, 0, l]
-  const h = max === R ? ((G - B) / d + 6) % 6 : max === G ? (B - R) / d + 2 : (R - G) / d + 4
-  return [h * 60, d / (1 - Math.abs(2 * l - 1)), l]
-}
-
-/** @param {Rgb} c @returns {Rgb} */
-function rgb([h, s, l]) {
-  const f = (/** @type {number} */ n) => {
-    const k = (n + h / 30) % 12
-    return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))))
-  }
-  return [f(0), f(8), f(4)]
-}
-
-/**
- * The accent turned by some degrees, for the light at the sides. Never into red,
- * pink or orange: behind a database those read as an error. An accent that is
- * already there, or has no hue, stays as it is.
- * @param {Rgb} c @param {number} by @returns {Rgb}
- */
-export function turned(c, by) {
-  const [h, s, l] = hsl(c)
-  const to = (h + by + 360) % 360
-  return !s || to > 285 || to < 60 ? c : rgb([to, s, l])
-}
 
 /** How bright a colour looks, 0 to 1. @param {Rgb} c */
 export const brightness = ([r, g, b]) => (0.299 * r + 0.587 * g + 0.114 * b) / 255
@@ -121,9 +90,7 @@ export function drawBackdrop(canvas, w, h, dpr, card, { page, glow, ink, dark })
   if (dark) {
     // A pale accent (Mono's is white) is a floodlight at the same strength.
     const k = brightness(glow) > 0.55 ? 0.55 : 1
-    light(ctx, x - card.w * 0.62, top + card.h * 0.5, 430, 330, turned(glow, -24), 0.12 * k)
-    light(ctx, x + card.w * 0.62, top + card.h * 0.5, 430, 330, turned(glow, 24), 0.12 * k)
-    light(ctx, x, top - 10, 620, 300, glow, 0.3 * k)
+    light(ctx, x, top + 10, 720, 380, glow, 0.3 * k)
     light(ctx, x, top, card.w * 0.52, 90, glow, 0.36 * k)
   } else {
     light(ctx, x, top + 20, 700, 380, glow, 0.95)

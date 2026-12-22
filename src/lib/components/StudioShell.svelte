@@ -331,6 +331,7 @@
     engineFamily,
     refreshConnectionsFromDisk,
   } from '$lib/stores/connections.js'
+  import { mergeExactCopies } from '$lib/stores/connection-copies.js'
   import { workspaces, activeWorkspaceId, setActiveWorkspace, workspaceOf } from '$lib/stores/workspaces.js'
   import { engineSupports, engineLabel, isKeyValue } from '$lib/db-capabilities.js'
   import { engineId } from '$lib/connection-provider.js'
@@ -793,6 +794,11 @@
     window.addEventListener('stroke:connections-synced', reload)
     return () => window.removeEventListener('stroke:connections-synced', reload)
   })
+  /** One row per database: exact copies in the saved list become one. @param {{ files?: boolean }} [opts] */
+  async function dropCopies(opts) {
+    const gone = await mergeExactCopies({ ...opts, openId: connectedSavedId }).catch(() => 0)
+    if (gone) savedConnections = loadSavedConnections()
+  }
   // Stroke and Stroke Nightly share the saved list: coming back to this window,
   // show what the other one added, edited or deleted in the meantime.
   $effect(() => {
@@ -802,7 +808,11 @@
       if (busy) return
       busy = true
       void refreshConnectionsFromDisk()
-        .then((changed) => { if (changed) savedConnections = loadSavedConnections() })
+        .then((changed) => {
+          if (!changed) return
+          savedConnections = loadSavedConnections()
+          return dropCopies({ files: true })
+        })
         .finally(() => { busy = false })
     }
     window.addEventListener('focus', onFocus)
@@ -9649,6 +9659,9 @@ let rowSearch = $state('')
       }
     } catch {}
 
+    await dropCopies({ files: true })
+    whenIdle(() => void dropCopies(), { timeout: 5000 })
+
     const last = getLastConnection()
     /** The window is the connect page, loaded before it is shown. */
     const startOnConnectPage = async () => {
@@ -10090,6 +10103,8 @@ let rowSearch = $state('')
       path = typeof picked === 'string' && picked ? picked : null
     } catch { /* outside Tauri */ }
     if (!path) return
+    // The other Stroke (Nightly) may have saved this file a moment ago.
+    if (await refreshConnectionsFromDisk()) savedConnections = loadSavedConnections()
     const type = /\.(duckdb|ddb)$/i.test(path) ? 'duckdb' : 'sqlite'
     const saved = loadSavedConnections().find((c) => c.type === type && c.filePath === path)
     const name = (path.split(/[\\/]/).pop() ?? path).replace(/\.(db|sqlite3?|db3|duckdb|ddb)$/i, '') || 'database'
@@ -11529,14 +11544,15 @@ let rowSearch = $state('')
 
 {#if dialogMounted.onboarding}
   {#await lazyDialogs.onboarding() then { default: Onboarding }}
-<Onboarding bind:open={showOnboarding} onconnect={() => (showConnectionModal = true)} onsample={handleSampleConnect} />
+<Onboarding bind:open={showOnboarding} home={connectHome} onconnect={(engine) => { connectionModalEngine = engine; showConnectionModal = true }} onsample={handleSampleConnect} />
   {/await}
 {/if}
 {#if dialogMounted.connection}
   {#await lazyDialogs.connection() then { default: ConnectionModal }}
+<!-- Not under the tour: its field would take the keys meant for the tour. -->
 <ConnectionModal
   bind:open={showConnectionModal}
-  home={connectHome}
+  home={connectHome && !showOnboarding}
   {appVersion}
   {checkingUpdate}
   oncheckupdates={() => void updateDialog?.checkNow?.()}
