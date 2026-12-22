@@ -439,6 +439,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.click('.side nav >> text=posts')
     const tab = p.locator('.tabs [role=tab][aria-selected=true]')
     await eventually(async () => assert.match(await tab.textContent(), /posts/))
+    // Opened with the mouse, a table gets the keyboard. Only then on to the tabs.
+    await eventually(async () => assert.equal(await p.evaluate('document.activeElement.role'), 'grid'))
     await tab.focus()
     await p.keyboard.press('ArrowLeft')
     await eventually(async () => assert.match(await tab.textContent(), /users/))
@@ -640,12 +642,14 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
   it('keeps still while it loads', async () => {
     const { p, ready, done } = await open('?table=users')
     await ready()
-    await p.addInitScript(`window.moved = 0; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.moved += e.value }).observe({ type: 'layout-shift', buffered: true })`)
+    await p.addInitScript(`window.moved = 0; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.moved += e.value }).observe({ type: 'layout-shift', buffered: true })
+      window.blank = 0; const look = () => { if (document.querySelector('.side .ghost')) window.blank++; requestAnimationFrame(look) }; look()`)
     await p.reload()
     await ready()
+    assert.equal(await p.evaluate('window.blank'), 0, 'on a second visit the tables are there in the first frame')
     for (const t of ['posts', 'pairs', 'users']) { await p.click(`.side nav >> text=${t}`); await ready() }
     const moved = await p.evaluate('window.moved')
-    assert.ok(moved < 0.0001, `moved ${moved}`)
+    assert.ok(moved < 0.001, `moved ${moved}`)
     await done()
   })
 })

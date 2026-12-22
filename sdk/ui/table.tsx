@@ -132,8 +132,10 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   })
   // The grid is there for the keyboard as soon as its tab is, unless the keyboard is still going along the tabs.
   useSignalEffect(() => {
-    const at = document.activeElement
-    if (activeId.value === tab.id && view.value === 'rows' && (at === document.body || at?.closest('.side nav,.tabs:not(:has([data-keys]))'))) requestAnimationFrame(() => grid.current?.root.focus({ preventScroll: true }))
+    if (activeId.value === tab.id && view.value === 'rows') requestAnimationFrame(() => {
+      const at = document.activeElement
+      if (at === document.body || at?.closest('.side nav,.tabs:not(:has([data-keys]))')) grid.current?.root.focus({ preventScroll: true })
+    })
   })
 
   /* Other people */
