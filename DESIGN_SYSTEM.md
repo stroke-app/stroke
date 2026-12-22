@@ -422,6 +422,17 @@ grid of bordered cards. The AI landing puts the composer directly under the
 headline in one centred column (max ~44rem), with at most four suggestion rows
 below it.
 
+### The connect page (`ConnectHome.svelte`)
+
+One `max-w-3xl` column shared by the list, the form and the footer, so nothing
+moves sideways between steps. A `text-ui-3xl font-normal` headline, one `h-12`
+field, then plain sections (`text-ui-xs font-medium text-muted-foreground`
+headings, no boxes). Rows are `h-10 rounded-md`: engine mark in its own tint,
+name, `Engine · where`, time. The highlighted row is `bg-accent`, hover is
+`bg-accent/50`, and row actions replace the time on hover so nothing shifts.
+A click or Enter connects. Editing is the pencil, `Mod+E` or the right-click
+menu. Escape clears the field, then goes back a step, then closes.
+
 ## 10b. Deleting: undo, not confirm
 
 A delete that can be put back goes at once and offers **Undo** in the toast:

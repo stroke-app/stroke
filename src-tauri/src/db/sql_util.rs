@@ -102,6 +102,12 @@ pub fn cap_json_value(data_type: &str, v: serde_json::Value) -> serde_json::Valu
         serde_json::Value::String(s) if s.len() > CELL_VALUE_CAP => {
             oversize_cell(data_type, s.len(), s.as_bytes())
         }
+        // Past 2^53 the page would show it rounded.
+        serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => super::pg_wire::int_json(i),
+            (None, Some(u)) => super::pg_wire::uint_json(u),
+            _ => v,
+        },
         _ => v,
     }
 }

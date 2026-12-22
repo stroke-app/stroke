@@ -371,9 +371,57 @@ pub async fn page(s: &Session, full: &str, filter: &str, cursor: Option<String>,
     })?;
     let rows = rows
         .iter()
-        .map(|r| serde_json::from_str(&text(&r.columns[0])).map_err(|e| e.to_string()))
+        .map(|r| serde_json::from_str(&quote_long_numbers(&text(&r.columns[0]))).map_err(|e| e.to_string()))
         .collect::<Result<Vec<Value>, _>>()?;
     Ok(JsonPage { rows, next })
+}
+
+/// Row JSON with every number too long for 64 bits (a varint, a decimal) written
+/// as a string. Read as a float it lost its last digits, and the row was then
+/// saved or deleted under the rounded key. `INSERT JSON` and `fromJson` take a
+/// string for any numeric column, so the text goes back as is. Bigints stay
+/// numbers here: `long_json` carries them to the page.
+fn quote_long_numbers(json: &str) -> String {
+    let b = json.as_bytes();
+    let mut out = String::with_capacity(json.len() + 16);
+    let (mut i, mut from) = (0, 0);
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < b.len() && matches!(b[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                    i += 1;
+                }
+                if !fits_a_number(&json[start..i]) {
+                    out.push_str(&json[from..start]);
+                    out.push('"');
+                    out.push_str(&json[start..i]);
+                    out.push('"');
+                    from = i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&json[from..]);
+    out
+}
+
+/// Whether a JSON number is held exactly once parsed.
+fn fits_a_number(n: &str) -> bool {
+    if !n.contains(['.', 'e', 'E']) {
+        return n.parse::<i64>().is_ok();
+    }
+    // 17 significant digits name any f64; more means a decimal column.
+    let digits = n.split(['e', 'E']).next().unwrap_or(n).chars().filter(char::is_ascii_digit);
+    digits.skip_while(|c| *c == '0').count() <= 17
 }
 
 /// `WHERE "k1" = fromJson(?) AND ...` for a row's primary key.
@@ -454,9 +502,81 @@ pub fn to_json(v: &Option<CqlValue>) -> Value {
         }
         CqlValue::Tuple(xs) => Value::Array(xs.iter().map(to_json).collect()),
         CqlValue::Empty => Value::Null,
-        // Counter, decimal, varint, date, time, duration: their Debug text.
+        CqlValue::Counter(c) => super::pg_wire::int_json(c.0),
+        CqlValue::Varint(v) => {
+            let s = signed_be_to_decimal(v.as_signed_bytes_be_slice());
+            s.parse::<i64>().map(super::pg_wire::int_json).unwrap_or(Value::String(s))
+        }
+        CqlValue::Decimal(d) => {
+            let (bytes, scale) = d.as_signed_be_bytes_slice_and_exponent();
+            Value::String(with_scale(&signed_be_to_decimal(bytes), scale))
+        }
+        // Days, with 2^31 as 1970-01-01.
+        CqlValue::Date(d) => chrono::DateTime::UNIX_EPOCH
+            .date_naive()
+            .checked_add_signed(chrono::Duration::days(i64::from(d.0) - (1 << 31)))
+            .map(|d| Value::String(d.to_string()))
+            .unwrap_or_else(|| json!(d.0)),
+        CqlValue::Time(t) => {
+            let (secs, nanos) = (t.0 / 1_000_000_000, t.0 % 1_000_000_000);
+            let frac = if nanos == 0 { String::new() } else { format!(".{nanos:09}").trim_end_matches('0').to_string() };
+            Value::String(format!("{:02}:{:02}:{:02}{frac}", secs / 3600, secs / 60 % 60, secs % 60))
+        }
+        // The form CQL reads back.
+        CqlValue::Duration(d) => {
+            let sign = if d.months < 0 || d.days < 0 || d.nanoseconds < 0 { "-" } else { "" };
+            Value::String(format!("{sign}{}mo{}d{}ns", d.months.unsigned_abs(), d.days.unsigned_abs(), d.nanoseconds.unsigned_abs()))
+        }
         other => Value::String(format!("{other:?}")),
     }
+}
+
+/// Big-endian two's complement bytes (varint, a decimal's digits) as text.
+fn signed_be_to_decimal(bytes: &[u8]) -> String {
+    let negative = bytes.first().is_some_and(|b| b & 0x80 != 0);
+    let mut mag: Vec<u8> = bytes.to_vec();
+    if negative {
+        let mut carry = true;
+        for b in mag.iter_mut().rev() {
+            let (v, c) = (!*b).overflowing_add(carry as u8);
+            *b = v;
+            carry = c;
+        }
+    }
+    // Base 10^9 digits, least significant first.
+    let mut parts: Vec<u32> = vec![0];
+    for b in mag {
+        let mut carry = u64::from(b);
+        for p in parts.iter_mut() {
+            let v = u64::from(*p) * 256 + carry;
+            *p = (v % 1_000_000_000) as u32;
+            carry = v / 1_000_000_000;
+        }
+        if carry > 0 {
+            parts.push(carry as u32);
+        }
+    }
+    let mut s = parts.pop().unwrap_or(0).to_string();
+    for p in parts.iter().rev() {
+        s.push_str(&format!("{p:09}"));
+    }
+    if negative { format!("-{s}") } else { s }
+}
+
+/// `digits` × 10^-scale: `("-1234", 2)` is `-12.34`.
+fn with_scale(digits: &str, scale: i32) -> String {
+    let (sign, d) = digits.strip_prefix('-').map_or(("", digits), |d| ("-", d));
+    if scale == 0 {
+        return digits.to_string();
+    }
+    // Far-off exponents stay in scientific form instead of a wall of zeros.
+    if !(0..=64).contains(&scale) {
+        return format!("{sign}{d}E{}", -i64::from(scale));
+    }
+    let scale = scale as usize;
+    let d = format!("{d:0>width$}", width = scale + 1);
+    let (whole, frac) = d.split_at(d.len() - scale);
+    format!("{sign}{whole}.{frac}")
 }
 
 const CONSOLE_CAP: usize = 5_000;
@@ -508,6 +628,32 @@ pub async fn query(s: &Session, stmt: &str) -> Result<super::query::SqlResult, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_numbers_in_row_json_become_text() {
+        let row = r#"{"id": 1234567890123456789, "n": 42, "s": "1234567890123456789 \" 99999999999999999999", "d": 0.1234567890123456789, "f": -1.5e-10, "v": [123456789012345678901234567890, 9007199254740991], "é": -9007199254740992}"#;
+        let got: Value = serde_json::from_str(&quote_long_numbers(row)).unwrap();
+        assert_eq!(got, json!({
+            "id": 1234567890123456789_i64, "n": 42, "s": "1234567890123456789 \" 99999999999999999999",
+            "d": "0.1234567890123456789", "f": -1.5e-10,
+            "v": ["123456789012345678901234567890", 9007199254740991_i64], "é": -9007199254740992_i64,
+        }));
+    }
+
+    #[test]
+    fn console_values_read_as_cql_writes_them() {
+        use scylla::value::{Counter, CqlDate, CqlDecimal, CqlDuration, CqlTime, CqlVarint};
+        let j = |v| to_json(&Some(v));
+        assert_eq!(j(CqlValue::Counter(Counter(7))), json!(7));
+        assert_eq!(j(CqlValue::Date(CqlDate((1 << 31) + 19_723))), json!("2024-01-01"));
+        assert_eq!(j(CqlValue::Date(CqlDate((1 << 31) - 1))), json!("1969-12-31"));
+        assert_eq!(j(CqlValue::Time(CqlTime(45_296_000_000_000 + 120_000_000))), json!("12:34:56.12"));
+        assert_eq!(j(CqlValue::Varint(CqlVarint::from_signed_bytes_be(vec![0xff]))), json!(-1));
+        assert_eq!(j(CqlValue::Varint(CqlVarint::from_signed_bytes_be(vec![0x01, 0, 0, 0, 0, 0, 0, 0, 0]))), json!("18446744073709551616"));
+        assert_eq!(j(CqlValue::Decimal(CqlDecimal::from_signed_be_bytes_and_exponent(vec![0xfb, 0x2e], 2))), json!("-12.34"));
+        assert_eq!(j(CqlValue::Decimal(CqlDecimal::from_signed_be_bytes_and_exponent(vec![5], 3))), json!("0.005"));
+        assert_eq!(j(CqlValue::Duration(CqlDuration { months: 1, days: 2, nanoseconds: 3 })), json!("1mo2d3ns"));
+    }
 
     #[test]
     fn bigints_past_js_precision_stay_text() {

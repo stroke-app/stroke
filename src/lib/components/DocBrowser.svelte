@@ -386,6 +386,9 @@ GET products/_search
     return null
   }
 
+  /** An integer JavaScript would round. @param {string} s */
+  const isLong = (s) => /^-?\d{16,20}$/.test(s) && !Number.isSafeInteger(Number(s))
+
   /**
    * Text typed in a cell -> the value to `$set`. Typed columns validate; mixed
    * ones read JSON (numbers, true, "quoted") and fall back to the text.
@@ -401,7 +404,9 @@ GET products/_search
       if (!/^-?\d+$/.test(s)) return { ok: false, message: `"${s}" isn't a whole number` }
       const n = Number(s)
       if (Number.isSafeInteger(n)) return { ok: true, value: n }
-      return t === 'long' || t === 'int64' ? { ok: true, value: s } : { ok: false, message: 'Too large for an int' }
+      if (t === 'long' || t === 'int64') return { ok: true, value: s }
+      // Only MongoDB has a 32-bit int next to a 64-bit one.
+      return adapter.updateField ? { ok: false, message: 'Too large for an int' } : { ok: true, value: { $numberLong: s } }
     }
     if (t === 'double' || t === 'decimal') {
       if (!/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(s)) return { ok: false, message: `"${s}" isn't a number` }
@@ -413,6 +418,7 @@ GET products/_search
     }
     if (t === 'objectId') return /^[0-9a-f]{24}$/i.test(s) ? { ok: true, value: s.toLowerCase() } : { ok: false, message: 'An ObjectId is 24 hex characters' }
     if (t === 'date') return Number.isNaN(Date.parse(s)) ? { ok: false, message: 'Use a date like 2026-01-31T12:00:00Z' } : { ok: true, value: s }
+    if (isLong(s)) return { ok: true, value: { $numberLong: s } }
     try {
       return { ok: true, value: JSON.parse(s) }
     } catch {
@@ -469,7 +475,7 @@ GET products/_search
     const typeHint = cellType && cellType !== 'mixed' ? cellType : col.data_type in EXT_WRAP ? col.data_type : ''
     const next = adapter.updateField
       ? await adapter.updateField(coll, doc, col.name, value ?? null, { typeHint, unset: false })
-      : await adapter.save(coll, { ...doc, [col.name]: value ?? null }, doc, info?.meta)
+      : await adapter.save(coll, { ...doc, [col.name]: typeHint === 'long' && typeof value === 'string' && isLong(value) ? { $numberLong: value } : value ?? null }, doc, info?.meta)
     const at = docs.findIndex((x) => adapter.idOf(x, info?.meta) === id)
     if (at >= 0) {
       docs = [...docs.slice(0, at), next, ...docs.slice(at + 1)]
