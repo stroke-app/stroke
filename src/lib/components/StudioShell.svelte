@@ -4716,7 +4716,9 @@ let rowSearch = $state('')
     if (showDockerModal)       { e.preventDefault(); showDockerModal = false;       return }
     if (showMcpPanel)          { e.preventDefault(); showMcpPanel = false;          return }
     if (showPhonePanel)       { e.preventDefault(); showPhonePanel = false;       return }
-    if (showConnectionModal)   { e.preventDefault(); showConnectionModal = false;   return }
+    // The connection dialog closes itself: it goes back to its list first, and
+    // asks before dropping a half-filled form. Closing it here skipped both.
+    if (showConnectionModal) return
     if (showSettingsModal)     { e.preventDefault(); showSettingsModal = false;     return }
     if (vcolPanelOpen)         { e.preventDefault(); vcolPanelOpen = false;         return }
     // Any other open dialog (What's new, a confirm, a component's own) closes

@@ -5,6 +5,7 @@
   import Icon from "./Icon.svelte";
   import CloudflareLogin from "./CloudflareLogin.svelte";
   import ProviderConnect from "./ProviderConnect.svelte";
+  import ConnectHome from "./ConnectHome.svelte";
   import DbIcon from "./DbIcon.svelte";
   import ConnectOverlay from "./ConnectOverlay.svelte";
   import { fade } from "svelte/transition";
@@ -78,33 +79,29 @@
   } from "$lib/stores/connections.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import SearchableMenu from "./SearchableMenu.svelte";
-  import { Popover, PopoverTrigger, PopoverContent } from "$lib/components/ui/popover/index.js";
   import PasswordInput from "./PasswordInput.svelte";
-  import Kbd from "./Kbd.svelte";
   import { requireUnlock } from "$lib/stores/app-lock.js";
   import { readClipboardText } from "$lib/clipboard.js";
   import { Checkbox } from "$lib/components/ui/checkbox/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
   import FieldSelect from "./FieldSelect.svelte";
-  import WorkspaceSwitcher from "./WorkspaceSwitcher.svelte";
   import ColorSwatches from "./ColorSwatches.svelte";
-  import { workspaces, activeWorkspaceId, inWorkspace, DEFAULT_WORKSPACE_ID, colorOf } from "$lib/stores/workspaces.js";
+  import { workspaces, activeWorkspaceId, inWorkspace, DEFAULT_WORKSPACE_ID } from "$lib/stores/workspaces.js";
   import { get as getStore } from "svelte/store";
   import { uriHost } from "$lib/doc-adapters.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Dialog as DialogPrimitive } from "bits-ui";
   import { beginDialogOpen, endDialogOpen } from "$lib/dialog-open.js";
-  import ResizeHandle from "./ResizeHandle.svelte";
   import { cn } from "$lib/utils.js";
-  import { IS_MAC, comboTitle } from '$lib/shortcuts.js';
+  import { comboTitle } from '$lib/shortcuts.js';
   import { focusTrap } from '$lib/actions/focus-trap.js';
   import { toast } from "$lib/components/ui/sonner/toast.svelte.js";
-  import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { parseConnectionUri, detectConnectionUri, connectionUrl } from "$lib/connection-uri.js";
   import { PROVIDERS, providerBuildConnection, providerWarm, providerToSaved, AUTH_FAILURE } from "$lib/providers.js";
   import { appBoringConnectionBar } from "$lib/stores/settings.js";
   import { providerOf, engineLabel, engineId } from "$lib/connection-provider.js";
   import { engineTint } from "$lib/engine-tint.js";
+  import { ago } from "$lib/plugins/extensions/id-decoder.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import { ODBC_PRESETS, GENERIC_ODBC, odbcPreset, presetOfDriverId, pickDriver, presetConnectionString } from "$lib/odbc-presets.js";
   // macOS: the dialog takes the whole window like the app's own layout - the
@@ -138,9 +135,6 @@
     /** A saved connection was deleted here; the shell ends its session if open. */
     onremoved = (/** @type {string} */ id) => {},
   } = $props();
-
-  /** The logos on the New connection button. */
-  const NEW_CONN_STACK = ["postgres", "mysql", "mongodb", "sqlite"];
 
   const CATEGORIES = [
     {
@@ -305,65 +299,6 @@
     return ALL_DRIVERS.find((d) => d.id === id) ?? ALL_DRIVERS[0];
   }
 
-  // Flat, explicitly-ordered list for the searchable Type dropdown.
-  // PostgreSQL → SQLite → MySQL pinned to the top, then the rest.
-  const DRIVER_ORDER = [
-    "postgres",
-    "sqlite",
-    "mysql",
-    "mariadb",
-    "cockroachdb",
-    "yugabytedb",
-    "alloydb",
-    "mssql",
-    "oracle",
-    "clickhouse",
-    "duckdb",
-    "sqlite-memory",
-    "duckdb-memory",
-    "libsql",
-    "neon",
-    "supabase",
-    "planetscale",
-    "prisma",
-    "tidb",
-    "turso",
-    "railway",
-    "nile",
-    "upstash",
-    "posthog",
-    "convex",
-    "d1",
-    "spanner",
-    "bigquery",
-    "snowflake",
-    "odbc",
-    ...ODBC_PRESETS.map((p) => `odbc-${p.id}`),
-    "redis",
-    "valkey",
-    "dynamodb",
-    "mongodb",
-    "couchdb",
-    "neo4j",
-    "influxdb",
-    "elasticsearch",
-    "opensearch",
-    "cassandra",
-    "scylladb",
-    "firestore",
-    "convex-url",
-  ];
-  const driverItems = DRIVER_ORDER.map((id) =>
-    ALL_DRIVERS.find((d) => d.id === id),
-  )
-    .filter(Boolean)
-    .map((d) => ({
-      value: d.id,
-      label: d.label,
-      keywords: [d.label, d.desc],
-      disabled: !!d.soon,
-    }));
-
   // Provider (sign-in) ids are surfaced as cards on their own tab, so keep them
   // out of the manual Type dropdown.
   const PROVIDER_IDS = ["neon", "supabase", "planetscale", "prisma", "tidb", "turso", "railway", "nile", "upstash", "posthog", "convex"];
@@ -376,103 +311,21 @@
     (b.lastConnectedAt ?? 0) - (a.lastConnectedAt ?? 0);
 
   let saved = $state(loadSavedConnections().sort(byLastConnected));
-  /** Filter over the saved rail. Matches the things you would recognise a
-   *  connection by - its name, its engine, and where it points. */
-  let savedQuery = $state("");
-  /** @type {HTMLInputElement | null} */
-  let savedSearchEl = $state(null);
-  /** The active workspace's saved connections. */
-  const savedInWs = $derived(inWorkspace(saved, $activeWorkspaceId, $workspaces));
-  const savedMatches = $derived.by(() => {
-    const q = savedQuery.trim().toLowerCase();
-    if (!q) return savedInWs;
-    return savedInWs.filter((c) =>
-      [c.name, c.type, c.database, c.host, c.filePath, c.libsqlUrl]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q)),
-    );
-  });
-  /** What Enter in the filter acts on - same target the eye is already on. */
-  const firstSavedMatch = $derived(savedMatches[0] ?? null);
-
-  // Labs, "Boring connection bar": one folder per database kind. Folders keep
-  // the kinds in order of their most recent use; a filter opens every folder
-  // that has a match. Which folders are closed is remembered per app.
-  const FOLDERS_KEY = "stroke:conn-folders-closed";
-  let closedFolders = $state(
-    /** @type {Set<string>} */ ((() => { try { return new Set(JSON.parse(localStorage.getItem(FOLDERS_KEY) ?? "[]")); } catch { return new Set(); } })()),
+  /** The active workspace's saved connections, as the list prints them. */
+  const savedRows = $derived(
+    inWorkspace(saved, $activeWorkspaceId, $workspaces).map((conn) => {
+      const memory = conn.filePath === ":memory:" && (conn.type === "sqlite" || conn.type === "duckdb");
+      const engine = memory ? `${conn.type}-memory` : engineId(conn);
+      return {
+        conn,
+        // The provider's mark when there is one: it says where the database lives.
+        mark: providerOf(conn) ?? engine,
+        kind: engineLabel(engine),
+        detail: connSubtitle(conn),
+        when: conn.lastConnectedAt ? ago(conn.lastConnectedAt) : "",
+      };
+    }),
   );
-  /** @param {string} kind */
-  function toggleFolder(kind) {
-    const next = new Set(closedFolders);
-    if (next.has(kind)) next.delete(kind);
-    else next.add(kind);
-    closedFolders = next;
-    try { localStorage.setItem(FOLDERS_KEY, JSON.stringify([...next])); } catch { /* only the preference is lost */ }
-  }
-  /** @param {any} conn */
-  const kindOf = (conn) =>
-    engineLabel(conn.filePath === ":memory:" && (conn.type === "sqlite" || conn.type === "duckdb") ? `${conn.type}-memory` : engineId(conn));
-  /**
-   * The rail's rows: connections, with a folder header before each kind when
-   * grouping is on.
-   * @type {Array<{ key: string, header: true, kind: string, mark: string, count: number, open: boolean } | { key: string, header: false, conn: any }>}
-   */
-  const railItems = $derived.by(() => {
-    if (!$appBoringConnectionBar) return savedMatches.map((conn) => ({ key: conn.id, header: /** @type {false} */ (false), conn }));
-    /** @type {Map<string, any[]>} */
-    const byKind = new Map();
-    for (const c of savedMatches) {
-      const k = kindOf(c);
-      if (!byKind.has(k)) byKind.set(k, []);
-      byKind.get(k)?.push(c);
-    }
-    /** @type {any[]} */
-    const out = [];
-    for (const [kind, conns] of byKind) {
-      // The folder holding the connection being edited shows it, whatever the
-      // folder's saved state: a closed one hid which row the form belongs to.
-      const open = !!savedQuery.trim() || !closedFolders.has(kind) || (!!editingId && conns.some((c) => c.id === editingId));
-      const first = conns[0];
-      const mark = first.filePath === ":memory:" && (first.type === "sqlite" || first.type === "duckdb") ? `${first.type}-memory` : engineId(first);
-      out.push({ key: `folder:${kind}`, header: true, kind, mark, count: conns.length, open });
-      if (open) for (const conn of conns) out.push({ key: conn.id, header: false, conn });
-    }
-    return out;
-  });
-
-  /**
-   * The rail is one tab stop, not one per row: Tab from the filter lands on the
-   * selected connection (or the first), and the arrow keys walk from there. A
-   * list of forty rows that each take a Tab is not a keyboard path, it is a
-   * reason to reach for the mouse.
-   */
-  const savedRovingId = $derived(
-    savedMatches.find((c) => c.id === editingId)?.id ?? savedMatches[0]?.id ?? null,
-  );
-
-  /**
-   * Whether rows still play their staggered entrance.
-   *
-   * The stagger is a first-impression flourish, and it is the wrong thing the
-   * moment the list becomes a filter result: rows enter and leave on every
-   * keystroke, and replaying a 250ms rise with up to 480ms of accumulated delay
-   * on each one reads as lag rather than polish. So it retires on the first
-   * keystroke and comes back the next time the dialog is opened.
-   */
-  let savedStagger = $state(true);
-
-  /** Move focus from the filter into the list, so a match can be reached without
-   *  leaving the keyboard. Rows carry tabindex, so they take focus directly. */
-  function focusFirstSavedRow() {
-    const rows = /** @type {HTMLElement[]} */ ([
-      ...document.querySelectorAll("[data-conn-row]"),
-    ]);
-    // `tabIndex` rather than an attribute selector: whether the framework writes
-    // the property or the attribute is not something this has to know.
-    const row = rows.find((r) => r.tabIndex === 0) ?? rows[0];
-    row?.focus();
-  }
   let lastId = $state(getLastConnectionId());
   let editingId = $state(/** @type {string|null} */ (null));
   let connecting = $state(/** @type {string|null} */ (null));
@@ -990,7 +843,7 @@
       if (quickUri.trim() && quickUri !== clipboardFilled) return;
       quickUri = candidate;
       clipboardFilled = candidate;
-      quickHint = "Pasted from your clipboard - press Continue to use it.";
+      quickHint = "Pasted from your clipboard - press Enter to use it.";
       await tick();
       quickUriEl?.focus();
       quickUriEl?.select?.();
@@ -999,7 +852,8 @@
     }
   }
 
-  function useQuickUri() {
+  /** @param {{ connect?: boolean }} [opts] connect: open it now instead of showing the form */
+  function useQuickUri({ connect = false } = {}) {
     const raw = quickUri.trim();
     quickHint = "";
     if (!raw) return;
@@ -1036,6 +890,56 @@
     quickUri = "";
     // Used. Coming back to the picker should not hand it over again.
     clipboardDismissed = raw;
+    // A failed attempt leaves the filled-in form on screen, which is where it
+    // gets fixed.
+    if (connect && ok && entryMode === "manual") void handleConnect();
+  }
+
+  /** File engines: connecting to a path that isn't there creates the file. */
+  const FILE_ENGINES = ["sqlite", "duckdb"];
+
+  /**
+   * The connection string in the field, once it is one. `direct` offers to
+   * connect from the list; a typed path goes through the form instead, because
+   * a half-typed one would create an empty database there.
+   */
+  const detected = $derived.by(() => {
+    const raw = quickUri.trim();
+    const hit = raw ? detectConnectionUri(raw) : null;
+    if (!hit || DISABLED_TABS.has(hit.type)) return null;
+    const known = ALL_DRIVERS.find((d) => d.id === hit.type);
+    if (!known) return null;
+    return {
+      type: hit.type,
+      uri: hit.uri ?? raw,
+      label: known.label,
+      direct: !FILE_ENGINES.includes(hit.type) && !PROVIDER_IDS.includes(hit.type) && hit.type !== "d1",
+    };
+  });
+
+  /** Engines and providers for the list. Providers come in PROVIDER_CARDS order. */
+  const homeEngines = [
+    ...CATEGORIES.filter((c) => c.label !== "Hosting providers").flatMap((c) =>
+      c.drivers.filter((d) => d.id !== "d1").map((d) => ({ value: d.id, label: d.label, keywords: [c.label, d.desc, d.id], beta: !!d.beta })),
+    ),
+    ...PROVIDER_CARDS.map((id) => {
+      const d = driverById(id);
+      return { value: id, label: d.label, keywords: ["provider", d.desc, id], provider: true };
+    }),
+  ].filter((e) => !DISABLED_TABS.has(e.value));
+
+  /** A saved connection as a URL, for a .env file or another client. @param {any} conn */
+  async function copySavedUrl(conn) {
+    // The URL holds the password, so it asks for the same PIN a connect does.
+    if (!(await requireUnlock("Unlock to copy this connection"))) return;
+    const url = connectionUrl(await withSecrets(conn));
+    if (!url) { toast.error("This connection has no URL form"); return; }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Connection URL copied", { description: "It may include the password." });
+    } catch {
+      toast.error("Couldn't copy the URL");
+    }
   }
 
   /** A card in step 1 was chosen: set the engine and move on. @param {string} id */
@@ -1107,10 +1011,11 @@
   });
 
   function backToPick() {
+    openedOnForm = false;
     error = "";
     testOk = false;
     step = "pick";
-    engineQuery = "";
+    void tick().then(() => quickUriEl?.focus());
   }
 
   /**
@@ -1121,6 +1026,20 @@
    * is a dropdown on the form now - searchable, in reading order with the rest
    * of the connection - so the step is gone and so is the grid.
    */
+  /** Opened straight onto a form (Edit in the sidebar, an engine shortcut).
+   *  Escape closes that dialog; a form reached from the list goes back to it. */
+  let openedOnForm = false;
+
+  // Going from the list to a form removes the field that had focus, and the
+  // dialog then handed focus to its first button, the close button.
+  $effect(() => {
+    if (!open || step !== "form") return;
+    void tick().then(() => {
+      if (enginePickerOpen || dialogContentEl?.querySelector("form :focus, input:focus, textarea:focus")) return;
+      if (!focusFirstFormField()) dialogContentEl?.focus();
+    });
+  });
+
   /** The engine dropdown on the form. */
   let enginePickerOpen = $state(false);
 
@@ -1463,6 +1382,14 @@
     };
   }
 
+  /** The last failure's toast, taken down when the next attempt starts. */
+  let failureToast = 0;
+  function clearFailure() {
+    error = "";
+    if (failureToast) toast.dismiss(failureToast);
+    failureToast = 0;
+  }
+
   /**
    * Report a failure.
    *
@@ -1479,7 +1406,7 @@
     // A network failure with no network is the network. "Nothing answered at
     // that address" sent people to check a host that was fine.
     if (typeof navigator !== "undefined" && navigator.onLine === false && /refused|timed out|timeout|unreachable|no route|reset|resolve|lookup|dns|network/i.test(msg)) {
-      toast.error("You're offline", {
+      failureToast = toast.error("You're offline", {
         key: "connect-failure",
         description: "This computer has no network connection. Connect again when you're back online.",
         duration: 9000,
@@ -1488,7 +1415,7 @@
     }
     // errorFix is derived from `error`, so it re-reads against the new message.
     const fix = errorFix;
-    toast.error(fix ? fix.title : "Couldn't connect", {
+    failureToast = toast.error(fix ? fix.title : "Couldn't connect", {
       // One at a time: a second failure replaces the first instead of stacking
       // the same "Nothing answered" twice.
       key: "connect-failure",
@@ -1503,6 +1430,9 @@
         ? { action: { label: fix.actionLabel, onClick: fix.action } }
         : {}),
     });
+    // The password is what has to change, so the cursor waits there, on whatever
+    // form this failure ends up showing.
+    if (fix?.actionLabel === "Check password") void tick().then(() => { if (step === "form") fix.action?.(); });
   }
 
   /** Normalize a thrown value into a concise, user-facing message (no "Error:"
@@ -2345,15 +2275,6 @@
     return conn.database || "—";
   }
 
-  function relativeTime(ts) {
-    if (!ts) return "";
-    const s = (Date.now() - ts) / 1000;
-    if (s < 60) return "just now";
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-    return new Date(ts).toLocaleDateString();
-  }
-
   $effect(() => {
     if (!open) return;
     untrack(() => {
@@ -2376,7 +2297,6 @@
         initialEditId = "";
         if (conn) resetForm(conn);
       }
-      engineQuery = "";
       quickUri = "";
       quickHint = "";
       if (initialUri) {
@@ -2386,6 +2306,7 @@
         initialUri = "";
         initialName = "";
       }
+      openedOnForm = step === "form";
       void refreshLocal();
       // The paste bar takes focus: the modal opens, you paste, you press Enter.
       // Focus alone does not read the clipboard - only a click into the bar does.
@@ -2424,8 +2345,7 @@
     // place rather than letting it fall back to the document.
     if (fromKeyboard) {
       void tick().then(() => {
-        if (savedMatches.length) focusFirstSavedRow();
-        else savedSearchEl?.focus();
+        quickUriEl?.focus();
       });
     }
   }
@@ -2484,6 +2404,7 @@
     lastAttempt = conn;
     const myOp = ++opId;
     connecting = conn.id;
+    clearFailure();
     dialing = { conn, via: opts.via ?? "" };
     error = "";
     // Provider and saved connections dial an address that isn't in the form.
@@ -2527,9 +2448,11 @@
             /* fall through to the error below */
           }
         }
+        showFailedForm(conn);
         failWith(`The saved credentials for ${conn.name ?? "this connection"} were rejected, and new ones could not be fetched. Open ${conn.provider} under New connection and pick the database again.`);
         return;
       }
+      showFailedForm(conn);
       failWith(friendlyError(e));
     } finally {
       // A connect that worked keeps its "Connecting" panel up while the dialog
@@ -2539,6 +2462,18 @@
         dialing = null;
       }
     }
+  }
+
+  /**
+   * A saved connection that failed from the list opens in its form, before the
+   * error is shown: the error's own fix ("Check password", "Enable SSL & retry")
+   * acts on the form, and the list left it acting on an empty one.
+   * @param {any} conn
+   */
+  function showFailedForm(conn) {
+    if (step !== "pick" || !open) return;
+    const row = saved.find((c) => c.id === conn.id);
+    if (row) resetForm(row);
   }
 
   /** Two frames: the next one painted, and the one after that free. */
@@ -2577,66 +2512,7 @@
   // appear here as one-click targets: nothing to type, and nothing left behind -
   // the row exists only while the studio does.
 
-  /**
-   * Free-text filter over the detected local targets.
-   *
-   * It used to filter a grid of seventeen driver tiles as well; that grid is a
-   * dropdown on the form now, with its own search, so this is only ever a
-   * filter over what is running on this machine - and with nothing to type into
-   * on the front page, it stays empty unless a caller sets it.
-   */
-  let engineQuery = $state("");
-
-  /** Same rule as the rail's `savedStagger`: the local-target cards are filtered
-   *  by this search, so their entrance stagger has to stop once it would be
-   *  replaying on every keystroke rather than introducing the panel. */
-  let engineStagger = $state(true);
-
-  // A fresh open is a fresh first impression: the rail's entrance stagger is
-  // armed again, and a filter left over from last time is not what you want to
-  // be looking at.
-  $effect(() => {
-    if (!open) return;
-    savedStagger = true;
-    engineStagger = true;
-    savedQuery = "";
-  });
-
-  // ── Connections rail: width + collapsed state, remembered ──────────────────
-  const RAIL_KEY = "stroke:conn-rail";
-  const RAIL_MIN = 260;
-  const RAIL_MAX = 520;
-  const RAIL_DEFAULT = 340;
-
-  function loadRail() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(RAIL_KEY) ?? "{}");
-      return {
-        width: Math.min(
-          RAIL_MAX,
-          Math.max(RAIL_MIN, Number(raw.width) || RAIL_DEFAULT),
-        ),
-        open: raw.open !== false,
-      };
-    } catch {
-      return { width: RAIL_DEFAULT, open: true };
-    }
-  }
-  const _rail = loadRail();
-  let railWidth = $state(_rail.width);
-  let railOpen = $state(_rail.open);
-  function saveRail() {
-    try {
-      localStorage.setItem(
-        RAIL_KEY,
-        JSON.stringify({ width: railWidth, open: railOpen }),
-      );
-    } catch {
-      /* ignore */
-    }
-  }
-  let railDragStart = 0;
-
+  // ── What is running on this computer ───────────────────────────────────────
   let studios = $state(
     /** @type {import('$lib/api.js').DetectedStudio[]} */ ([]),
   );
@@ -2679,8 +2555,9 @@
       take(() => newConnectionForm());
     } else if (key === "f") {
       take(() => {
-        if (!railOpen) { railOpen = true; saveRail(); }
-        void tick().then(() => { savedSearchEl?.focus(); savedSearchEl?.select?.(); });
+        // The list is one step back from the form, with everything typed kept.
+        if (step !== "pick") backToPick();
+        else { quickUriEl?.focus(); quickUriEl?.select?.(); }
       });
     } else if (key === "l") {
       take(() => {
@@ -2890,11 +2767,6 @@
     });
   }
 
-  const matchesQuery = (/** @type {LocalTarget} */ t) => {
-    const q = engineQuery.trim().toLowerCase();
-    return !q || `${t.title} ${t.subtitle}`.toLowerCase().includes(q);
-  };
-
   // Three sources, three groups, in the order you'd reach for them: the studio
   // you have open right now, then what's installed, then containers. A Docker
   // container's server process is invisible to the machine scan (its socket
@@ -2908,15 +2780,14 @@
       {
         key: "studios",
         label: "Local studios",
-        targets: studios.map(studioTarget).filter(matchesQuery),
+        targets: studios.map(studioTarget),
       },
       {
         key: "machine",
         label: "Installed on this machine",
         targets: machineDbs
           .filter((m) => !dockerPorts.has(m.port))
-          .map(machineTarget)
-          .filter(matchesQuery),
+          .map(machineTarget),
       },
     ].filter((g) => g.targets.length > 0),
   );
@@ -2926,10 +2797,10 @@
   const dockerTargets = $derived(
     dockerDbs
       .filter((d) => !d.reason)
-      .map(dockerTarget)
-      .filter(matchesQuery),
+      .map(dockerTarget),
   );
-  const localMatches = $derived([
+  /** Every local target, in the order the list shows them. */
+  const localTargets = $derived([
     ...localGroups.flatMap((g) => g.targets),
     ...dockerTargets,
   ]);
@@ -3127,6 +2998,7 @@
     if (save && !editingId && blockedAsDuplicate(payload, () => void handleConnect({ save }), true)) return;
     const myOp = ++opId;
     connecting = editingId ?? "__new__";
+    clearFailure();
     dialing = { conn: { ...payload, name: payload.name || name || statusTarget }, via: "form" };
     error = "";
     try {
@@ -3372,7 +3244,8 @@
       });
       if (typeof path !== "string" || !path) return;
       quickUri = path;
-      useQuickUri();
+      // Picked, not typed: the file exists, so there is nothing to review.
+      useQuickUri({ connect: true });
     } catch {
       /* browser/non-Tauri env - the field is still typeable */
     }
@@ -3459,19 +3332,6 @@
      lands before the webview treats ⌘R as "reload the app". -->
 <svelte:window
   onkeydowncapture={onRefreshKey}
-  onkeydown={(e) => {
-    if (!open) return;
-    if (
-      (e.ctrlKey || e.metaKey) &&
-      !e.altKey &&
-      !e.shiftKey &&
-      e.key.toLowerCase() === "b"
-    ) {
-      e.preventDefault();
-      railOpen = !railOpen;
-      saveRail();
-    }
-  }}
 />
 
 <!-- SSH Tunnel section (shared by PG and MySQL forms) -->
@@ -3987,20 +3847,26 @@
       style={modalInset}
       class="fixed inset-x-0 z-50 flex bg-background text-foreground outline-none data-open:animate-in data-closed:animate-out data-open:fade-in-0 data-closed:fade-out-0 data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] ease-out duration-200"
       onOpenAutoFocus={(e) => {
-        // Start in the connection filter. Left to the dialog, focus went to
-        // its first button, the rail's Hide toggle, and opened from the
-        // keyboard it drew a focus box around that icon in the header.
-        if (!savedSearchEl) return;
+        // Start in the one field of the list. Left to the dialog, focus went
+        // to its first button and drew a box around an icon in the header.
         e.preventDefault();
         // Opened onto one connection's form (Edit, from a failed connect):
         // its first field, which is what is being fixed.
         if (editingId && focusFirstFormField()) return;
-        savedSearchEl.focus();
+        quickUriEl?.focus();
       }}
       onEscapeKeydown={(e) => {
-        if (isDirty && !isBusy) {
+        // A question on top of the form is what Escape answers first.
+        if (duplicatePrompt || confirmDiscardOpen) {
+          e.preventDefault();
+          duplicatePrompt = null;
+          confirmDiscardOpen = false;
+        } else if (isDirty && !isBusy) {
           e.preventDefault();
           confirmDiscardOpen = true;
+        } else if (step === "form" && !openedOnForm && !isBusy) {
+          e.preventDefault();
+          backToPick();
         }
       }}
       onFocusOutside={(e) => {
@@ -4021,386 +3887,17 @@
       }}
     >
       <DialogPrimitive.Title class="sr-only">Connections</DialogPrimitive.Title>
-      <div
-        class="grid h-full w-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden"
-        style="grid-template-columns: {railOpen
-          ? railWidth
-          : 0}px minmax(0, 1fr)"
-      >
-        <!-- ── Sidebar ─────────────────────────────────────────────── -->
-        {#if !railOpen}
-          <div></div>
-        {:else}
-          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-          <aside
-            class="relative flex min-h-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
-            onkeydowncapture={(e) => {
-              // One rule for the whole rail: Tab goes to the connections.
-              //
-              // Per-control handlers kept missing a stop - the filter, its ✕, the
-              // scroll box Chromium makes focusable on its own, a context-menu
-              // wrapper - and each miss reads as "Tab did nothing", because none
-              // of those stops draw anything. Caught in the capture phase from
-              // the rail itself, so it does not matter which of them holds focus.
-              // A row is the exception: Tab off a row leaves for the form, which
-              // is where it should go next.
-              if (e.key !== "Tab" || e.shiftKey || !savedMatches.length) return;
-              const el = /** @type {HTMLElement | null} */ (e.target);
-              if (el?.closest?.("[data-conn-row]")) return;
-              e.preventDefault();
-              focusFirstSavedRow();
-            }}
-          >
-            <!-- Title row: Hide, the name, then the match count. Hide sits where
-                 Show appears once the rail is gone (same inset, same row height
-                 as the form panel's title row), so the toggle never moves: at
-                 the rail's far end, and in a 48px row against the panel's 40px,
-                 it jumped across and down on every collapse. -->
-            <div
-              class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1.5 ps-3 pe-2", isMacChrome && "ps-[78px]")}
-              data-tauri-drag-region="deep"
-            >
-              <button
-                type="button"
-                onclick={() => {
-                  railOpen = false;
-                  saveRail();
-                }}
-                title={`Hide connections (${comboTitle('Mod+B')})`}
-                aria-label="Hide connections"
-                class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-[color,background-color,scale] duration-150 ease-out hover:bg-sidebar-accent hover:text-foreground active:scale-[0.94]"
-              >
-                <Icon name="panel-left-close" class="size-4 shrink-0" />
-              </button>
-              <h2 class="text-ui-sm font-medium leading-none text-foreground" data-tauri-drag-region>Connections</h2>
-              <!-- The workspace row below already shows the count; here it only
-                   appears while filtering, as matches. -->
-              {#if savedQuery}
-                <span class="text-ui-2xs tabular-nums text-muted-foreground">{savedMatches.length} of {savedInWs.length}</span>
-              {/if}
-            </div>
-
-            <!-- The workspace scopes everything below it, so it heads the rail. -->
-            <div class="shrink-0 px-2 pb-1.5">
-              <WorkspaceSwitcher connections={saved} class="w-full" />
-            </div>
-
-            <!-- Search. Four connections fit on screen; forty do not, and the
-                 rail is the fastest way in for someone who already knows which
-                 database they want.
-                 Shown from two connections up - the point at which there is
-                 something to tell apart. It used to appear only past five, so
-                 the control materialised out of nowhere as the list grew, and
-                 the people most likely to reach for it were the ones who had
-                 never seen it. The engine panel opposite always shows its
-                 search; this one now matches it. -->
-            {#if savedInWs.length > 1}
-              <div class="shrink-0 px-2 pb-2">
-                <div class="relative">
-                  <Icon
-                    name="search"
-                    class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <!-- The shared Input, resized to the rail's compact scale, so
-                       the focus ring and border states match the engine search
-                       rather than being approximated a second time. -->
-                  <!-- Not a forward tab stop. The rail's job is the list, and a
-                       filter field standing between the two took a whole Tab to
-                       pass on the way to it. It is still reachable without a
-                       mouse - Shift+Tab off the top row lands here, and typing
-                       into it is a click or that chord away - so the path exists,
-                       it just is not in the way. -->
-                  <Input
-                    bind:ref={savedSearchEl}
-                    bind:value={savedQuery}
-                    placeholder="Filter connections…"
-                    aria-label="Filter saved connections"
-                    title={`Filter connections (${comboTitle('Mod+F')}, or Shift+Tab from the list)`}
-                    aria-keyshortcuts="Control+F Meta+F"
-                    tabindex="-1"
-                    autocomplete="off"
-                    spellcheck="false"
-                    class="search-box no-field-frame pl-8 pr-8 text-ui-xs shadow-none!"
-                    oninput={() => (savedStagger = false)}
-                    onkeydown={(e) => {
-                      if (e.key === "Escape" && savedQuery) {
-                        // Clear first, close the dialog second - Escape on a
-                        // non-empty filter should undo the filter, not the dialog.
-                        e.preventDefault();
-                        e.stopPropagation();
-                        savedQuery = "";
-                        return;
-                      }
-                      // Enter takes the top match, the same way clicking it would;
-                      // Mod+Enter connects to it instead of just opening it.
-                      if (e.key === "Enter" && firstSavedMatch) {
-                        e.preventDefault();
-                        if (e.metaKey || e.ctrlKey) { if (!connecting) void connectWith(firstSavedMatch); }
-                        else resetForm(firstSavedMatch);
-                        return;
-                      }
-                      // Down arrow hands off to the list, so a filtered result can
-                      // be reached without going back to the mouse.
-                      if (e.key === "ArrowDown" && savedMatches.length) {
-                        e.preventDefault();
-                        focusFirstSavedRow();
-                        return;
-                      }
-                      // So does Tab. Left to the browser it walks whatever the
-                      // scroll container wraps the list in first, which spends a
-                      // keystroke on a stop with nothing to show for it.
-                      if (e.key === "Tab" && !e.shiftKey && savedMatches.length) {
-                        e.preventDefault();
-                        focusFirstSavedRow();
-                      }
-                    }}
-                  />
-                  {#if savedQuery}
-                    <button
-                      type="button"
-                      aria-label="Clear filter (Escape)"
-                      title="Clear filter (Esc)"
-                      tabindex="-1"
-                      onclick={() => {
-                        savedQuery = "";
-                        savedSearchEl?.focus();
-                      }}
-                      class="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground after:absolute after:-inset-1 after:content-['']"
-                      ><Icon name="x" class="size-3.5 shrink-0" /></button
-                    >
-                  {/if}
-                </div>
-              </div>
-            {/if}
-
-            <div class="min-h-0 flex-1 pt-1">
-              {#if savedQuery && savedMatches.length === 0}
-                <!-- A dead end needs a way out: the filter that emptied the list
-                     is the only thing standing between here and the list. -->
-                <div class="flex flex-col items-start gap-1.5 px-4 py-3">
-                  <p class="text-ui-2xs text-muted-foreground">
-                    No connection matches “{savedQuery}”.
-                  </p>
-                  <button
-                    type="button"
-                    onclick={() => {
-                      savedQuery = "";
-                      savedSearchEl?.focus();
-                    }}
-                    class="rounded text-ui-2xs text-primary transition-colors hover:underline"
-                    >Clear filter</button
-                  >
-                </div>
-              {:else if saved.length > 0 && savedInWs.length === 0}
-                <p class="px-4 py-3 text-ui-2xs text-muted-foreground">No connections in this workspace yet. Create one, or move one here from its menu in the sidebar.</p>
-              {:else if saved.length > 0}
-                <div class="h-full overflow-y-auto overscroll-contain">
-                  <div class="px-2 pb-2 flex flex-col gap-px">
-                    {#each railItems as item, i (item.key)}
-                      {#if item.header}
-                        <button
-                          type="button"
-                          class="mt-1.5 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui-2xs font-medium text-muted-foreground transition-colors first:mt-0 hover:bg-sidebar-accent/60 hover:text-foreground"
-                          aria-expanded={item.open}
-                          onclick={() => toggleFolder(item.kind)}
-                        >
-                          <Icon name="chevron-right" class={cn("size-3.5 shrink-0 transition-transform duration-150", item.open && "rotate-90")} />
-                          <DbIcon id={item.mark} class={cn("size-3.5 shrink-0", engineTint(item.mark))} />
-                          <span class="min-w-0 flex-1 truncate">{item.kind}</span>
-                          <span class="shrink-0 tabular-nums">{item.count}</span>
-                        </button>
-                      {:else}
-                      {@const conn = item.conn}
-                      {@const isSel = conn.id === editingId}
-                      {@const busy2 = connecting === conn.id}
-                      {@const cid =
-                        conn.filePath === ":memory:" &&
-                        (conn.type === "sqlite" || conn.type === "duckdb")
-                          ? `${conn.type}-memory`
-                          : engineId(conn)}
-                      {@const prov = providerOf(conn)}
-                      <!-- The provider's mark when there is one (it says where
-                           the database lives), else the engine's. The engine is
-                           then named in the chip, so neither fact is lost. -->
-                      {@const mark = prov ?? cid}
-                      <div
-                        data-conn-row
-                        class={cn(
-                          "group relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 transition-[color,background-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] outline-none focus-visible:bg-muted/60 focus-visible:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:scale-[0.98]",
-                          savedStagger && "cn-stagger-in",
-                          isSel
-                            ? "bg-sidebar-accent text-foreground"
-                            : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
-                        )}
-                        style={savedStagger
-                          ? `animation-delay: ${Math.min(i, 12) * 40}ms`
-                          : ""}
-                        role="button"
-                        tabindex={conn.id === savedRovingId ? 0 : -1}
-                        onclick={() => resetForm(conn)}
-                        ondblclick={() => { if (!connecting) void connectWith(conn); }}
-                        onkeydown={(e) => {
-                          // Enter opens the connection in the form, the same as a
-                          // click. Mod+Enter connects, the same as a double-click -
-                          // the keyboard gets both gestures the mouse has.
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                              if (!connecting) void connectWith(conn);
-                            } else resetForm(conn);
-                            return;
-                          }
-                          if (e.key === "Delete" || e.key === "Backspace") {
-                            e.preventDefault();
-                            handleDelete(conn.id, true);
-                            return;
-                          }
-                          // Shift+Tab is the way back to the filter, the mirror of
-                          // the Tab that got here.
-                          if ((e.key === "Tab" || e.code === "Tab") && e.shiftKey && savedSearchEl) {
-                            e.preventDefault();
-                            savedSearchEl.focus();
-                            return;
-                          }
-                          // Arrow keys walk the list; Up off the top row returns
-                          // to the filter, so the whole rail is one keyboard path.
-                          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-                          e.preventDefault();
-                          const rows = [...document.querySelectorAll("[data-conn-row]")];
-                          const next = rows.indexOf(e.currentTarget) + (e.key === "ArrowDown" ? 1 : -1);
-                          if (next < 0) savedSearchEl?.focus();
-                          else /** @type {HTMLElement|undefined} */ (rows[next])?.focus();
-                        }}
-                        title={`Click to edit · double-click to connect (${comboTitle('Mod+Enter')})`}
-                      >
-                        {#if isSel}
-                          <!-- Selection bar. Hidden while the keyboard focus
-                               outline is up: the outline is drawn 2px inside the
-                               row, so the bar landed right against its left edge
-                               and read as a doubled border. -->
-<!-- (no selection bar: the row's fill carries it, T3-style) -->
-                        {/if}
-                        <!-- Fixed-size icon slot keeps every row's text left-edge aligned. Fades to Play on hover. -->
-                        <button
-                          type="button"
-                          class="relative flex size-6 shrink-0 items-center justify-center rounded-md disabled:opacity-30"
-                          title={`Connect (${comboTitle('Mod+Enter')})`}
-                          aria-label="Connect to {conn.name || 'this connection'}"
-                          tabindex="-1"
-                          disabled={!!connecting}
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            void connectWith(conn);
-                          }}
-                        >
-                          <span
-                            class="absolute inset-0 flex items-center justify-center transition-opacity duration-150 group-hover:opacity-0"
-                          >
-                            {#if busy2}
-                              <Icon
-                                name="loader-2"
-                                class="size-4 shrink-0 animate-spin"
-                              />
-                            {:else}
-                              <DbIcon
-                                id={mark}
-                                class={cn("size-4", engineTint(mark))}
-                              />
-                            {/if}
-                          </span>
-                          <span
-                            class="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-                          >
-                            <Icon name="play" class="size-3.5 shrink-0" />
-                          </span>
-                        </button>
-
-                        <!-- Name + engine · detail subtitle -->
-                        <div class="min-w-0 flex-1">
-                          <p
-                            class={cn("flex min-w-0 items-center gap-1.5 text-ui-xs leading-snug", isSel ? "font-medium text-foreground" : "text-sidebar-foreground")}
-                          >
-                            {#if colorOf(conn.color)}<span class={cn("size-1.5 shrink-0 rounded-full", colorOf(conn.color)?.dot)} style={colorOf(conn.color)?.style}></span>{/if}
-                            <span class="truncate">{conn.name || "Unnamed"}</span>
-                          </p>
-                          <p
-                            class="flex min-w-0 items-center gap-1 text-ui-2xs leading-snug text-muted-foreground"
-                          >
-                            <span class="shrink-0">{engineLabel(cid)}</span>
-                            {#if connSubtitle(conn) && connSubtitle(conn) !== "—"}
-                              <span class="shrink-0" aria-hidden="true">·</span>
-                              <span class="min-w-0 truncate">{connSubtitle(conn)}</span>
-                            {/if}
-                          </p>
-                        </div>
-
-                        <!-- Trash: hidden until hover -->
-                        <button
-                          type="button"
-                          class="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground opacity-0 hover:bg-background/60 hover:text-destructive group-hover:opacity-100"
-                          title="Delete (Del)"
-                          aria-label="Delete {conn.name || 'this connection'}"
-                          tabindex="-1"
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            handleDelete(conn.id);
-                          }}><Icon name="trash-2" class="size-3.5 shrink-0" /></button
-                        >
-                      </div>
-                      {/if}
-                    {/each}
-                  </div>
-                </div>
-              {:else}
-                <!-- At the top, where the first saved one will appear, not
-                     floating halfway down an empty rail. -->
-                <p class="px-3 pt-1 text-ui-xs text-muted-foreground">
-                  Saved connections show up here.
-                </p>
-              {/if}
-            </div>
-            <!-- Drag the rail wider when connection names are long. -->
-            <div class="absolute inset-y-0 right-0 z-20 w-1">
-              <ResizeHandle
-                axis="x"
-                edge="end"
-                onresizestart={() => (railDragStart = railWidth)}
-                onresize={(dx) =>
-                  (railWidth = Math.min(
-                    RAIL_MAX,
-                    Math.max(RAIL_MIN, railDragStart + dx),
-                  ))}
-                onresizeend={saveRail}
-              />
-            </div>
-          </aside>
-        {/if}
-
         <!-- ── Form panel ──────────────────────────────────────────── -->
-        <div class="relative flex min-h-0 min-w-0 flex-col">
+        <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <!-- Title row: the panel's own chrome, the same height as the rail's
                header and the app's title bar (52pt on macOS, where the traffic
                lights sit in it; 40px elsewhere), so its buttons share the
                lights' centre line instead of floating at an offset. It is also
                the window's drag area here. -->
           <div
-            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && "pe-4", isMacChrome && !railOpen && "ps-[78px]")}
+            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && "pe-4 ps-[78px]")}
             data-tauri-drag-region="deep"
           >
-            {#if !railOpen}
-              <button
-                type="button"
-                onclick={() => {
-                  railOpen = true;
-                  saveRail();
-                }}
-                title={`Show connections (${comboTitle('Mod+B')})`}
-                aria-label="Show connections"
-                class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-[color,background-color,scale] duration-150 ease-out hover:bg-accent hover:text-foreground active:scale-[0.94]"
-              >
-                <Icon name="panel-left-open" class="size-4 shrink-0" />
-              </button>
-            {/if}
             <span class="flex-1" data-tauri-drag-region></span>
             <!-- Close routes through the unsaved-changes guard. -->
             <button
@@ -4439,80 +3936,10 @@
              the title becomes that choice in step 2, with the back arrow as the
              way to change it - so there is never a form on screen for a database
              nobody has picked yet. -->
-          <!-- One column on every step: the header, the form and the footer
-               share max-w-6xl, so the back arrow, the cards and the footer
-               start on the same edge as the picker's title. The provider
-               step used to narrow to max-w-2xl and centre, and the whole page
-               jumped sideways on every pick. -->
-          <!-- The same top inset on both steps, so going from the list to the
-               form doesn't nudge the page up (it was pt-4, then pt-2). -->
-          <div
-            class="mx-auto w-full max-w-6xl shrink-0 px-6 pt-3 md:px-10"
-          >
-            {#if step === "pick"}
-              <!-- pe-6 keeps the rescan button clear of the dialog's own close
-                 button, which floats at right-8 top-5 over this same corner. -->
-              <!-- Wraps instead of squeezing: in a small window at a large zoom
-                   the title broke one word per line beside the controls. -->
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <h2
-                  class="shrink-0 text-ui-xl font-semibold tracking-tight text-foreground"
-                >
-                  Connect a database
-                </h2>
-                <!-- One indicator: the rescan button's own arrow turns while a scan
-                     runs. No label beside it, no icon swap to a different spinner
-                     and no width change, so the header never shifts. The live
-                     region tells screen readers. -->
-                <span class="sr-only" role="status">{localPhase === "scanning" ? "Scanning for local databases" : ""}</span>
-                <button
-                  type="button"
-                  title={`Rescan local databases (${comboTitle('Mod+R')})`}
-                  aria-label={localPhase === "scanning" ? "Scanning local databases" : "Rescan local databases"}
-                  disabled={localPhase === "scanning"}
-                  onclick={() => {
-                    saved = loadSavedConnections().sort(byLastConnected);
-                    void refreshLocal();
-                  }}
-                  class="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:text-foreground"
-                >
-                  <Icon
-                    name="refresh-cw"
-                    class={cn("size-3.5 shrink-0", localPhase === "scanning" && "animate-spin")}
-                    aria-hidden="true"
-                  />
-                </button>
-                <!-- Any engine by hand: the form with its engine picker. The
-                     stacked logos say what "any" means. Flat, no shadow. -->
-                <!-- Outlined, plus to the left and a chevron to the right: it
-                     opens the engine list. -->
-                <button
-                  type="button"
-                  onclick={newConnectionForm}
-                  title="Pick an engine and enter its details ({IS_MAC ? '⌘' : 'Ctrl+'}N)"
-                  class="group/new ms-auto inline-flex h-9 shrink-0 items-center gap-2.5 rounded-lg border border-border/80 bg-background/40 ps-2 pe-2.5 text-ui-sm font-medium text-foreground outline-none transition-[background-color,border-color,scale] duration-150 hover:border-border hover:bg-muted/50 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                >
-                  <!-- A few of the engines, stacked like cards; hovering fans
-                       them out. They say what "any engine" means at a glance. -->
-                  <span class="flex items-center" aria-hidden="true">
-                    {#each NEW_CONN_STACK as id, i (id)}
-                      <span
-                        class={cn(
-                          "grid size-5.5 place-items-center rounded-md bg-card ring-1 ring-border/70 transition-[margin,transform] duration-200 ease-out motion-reduce:transition-none",
-                          i > 0 && "-ms-2 group-hover/new:ms-0.5",
-                        )}
-                        style="z-index:{NEW_CONN_STACK.length - i}"
-                      >
-                        <DbIcon id={id} class={cn("size-3.5 shrink-0", engineTint(id))} />
-                      </span>
-                    {/each}
-                  </span>
-                  New connection
-                  <Icon name="chevron-down" class="size-3.5 shrink-0 text-muted-foreground" />
-                </button>
-              </div>
-              <p class="mt-1.5 text-ui-sm text-muted-foreground">Paste a connection string, or pick where your database lives.</p>
-            {:else}
+          <!-- One column on every step, max-w-3xl: the list, the form and the
+               footer share its edges, so nothing moves sideways between them. -->
+          {#if step === "form"}
+          <div class="mx-auto w-full max-w-3xl shrink-0 px-6 pt-[clamp(0.25rem,5vh,3.5rem)]">
               <!-- No end padding: the close button lives in the titlebar row
                    above now, so the URL buttons end on the form's right edge,
                    flush with the fields below. -->
@@ -4632,322 +4059,57 @@
                   {/if}
                 {/if}
               </div>
-            {/if}
           </div>
+          {/if}
 
-          <!-- ── Step 1 · what are we connecting to ─────────────────────────
-             A grid of marks, grouped the way the drivers are grouped. Names only:
-             blurbs turned this into a wall of prose to read before the first
-             decision, and the mark is what people actually recognise. -->
+          <!-- ── Step 1 · what are we connecting to ── -->
           {#if step === "pick"}
-            <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              <!-- A connection is a form, and a form has a width. Everything
-                   here used to span the panel: on a 2000px window the paste bar
-                   was 1900px long, the five provider marks sat in an eight-column
-                   auto-fill grid with 200px of air between them, and "New
-                   connection" put its chevron 1800px from its own label. One
-                   42rem column, one leading edge. -->
-              <!-- Centred in the panel, like the header and footer (all three
-                   mx-auto at the same width, so they keep one leading edge).
-                   Pinned left, a wide window left a third of the panel empty
-                   on the right. -->
-              <!-- Full width: the grids below are four columns, so a wide window
-                   buys wider tiles and fewer truncated names, not empty margin. -->
-              <div class="@container mx-auto flex w-full max-w-6xl flex-col gap-7 px-6 py-6 md:px-10">
-                  <!-- ── Paste a connection string ─────────────────────────
-                       The fastest path there is, and the one a developer already
-                       has in a clipboard from their provider dashboard or a
-                       .env. The engine is in the string, so nothing needs to be
-                       picked first: `detectConnectionUri` reads the scheme (and
-                       the host, for a provider) and the form opens filled in.
-                       "Import from URL" used to live inside the form, behind
-                       choosing a driver - which is the one step this removes. -->
-                  <div class="flex flex-col gap-1.5">
-                    <!-- One frame holding the icon, the field and its action. As
-                         two controls, focus drew the field's border and the ring
-                         just outside it as two stacked lines, and the disabled
-                         Continue sat beside it as a grey block. The frame takes
-                         the focus outline; the field inside it is frameless. -->
-                    <div
-                      class="flex h-12 items-center gap-2.5 rounded-2xl bg-sidebar ps-4 pe-2 ring-1 ring-border/40 transition-shadow focus-within:ring-border"
-                    >
-                        <Icon
-                          name="link-2"
-                          class="size-3.5 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <input
-                          bind:this={quickUriEl}
-                          bind:value={quickUri}
-                          placeholder="Paste a connection string, or a path to a .db file"
-                          aria-label="Paste a connection string"
-                          spellcheck="false"
-                          autocomplete="off"
-                          class="no-focus-ring no-field-frame h-full min-w-0 flex-1 border-0 bg-transparent font-mono text-ui-sm text-foreground shadow-none outline-none placeholder:font-sans placeholder:text-ui-sm placeholder:text-muted-foreground"
-                          onclick={() => void prefillFromClipboard()}
-                          oninput={(e) => {
-                            quickHint = "";
-                            httpAmbiguous = "";
-                            // Cleared on purpose: do not hand the same string
-                            // back on the next window focus.
-                            const v = /** @type {HTMLInputElement} */ (e.currentTarget).value;
-                            if (!v.trim() && clipboardFilled) clipboardDismissed = clipboardFilled;
-                          }}
-                          onkeydown={(e) => {
-                            if (e.key !== "Enter") return;
-                            e.preventDefault();
-                            useQuickUri();
-                          }}
-                        />
-                      {#if !quickUri}
-                        <Kbd combo="Mod+L" size="sm" class="shrink-0 text-muted-foreground" />
-                      {/if}
-                      <!-- A file on disk: pick it instead of typing its path. -->
-                      <button
-                        type="button"
-                        onclick={() => void browseQuickFile()}
-                        title="Choose a database file (SQLite, DuckDB)"
-                        aria-label="Choose a database file"
-                        class="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        <Icon name="folder-open" class="size-3.5 shrink-0" aria-hidden="true" />
-                      </button>
-                      <!-- Quiet until there is something to continue with, then
-                           primary. Disabled it reads as part of the field, not
-                           as a broken button next to it. -->
-                      <Button
-                        disabled={!quickUri.trim()}
-                        variant={quickUri.trim() ? "default" : "ghost"}
-                        onclick={useQuickUri}
-                        class={cn(
-                          "h-8 shrink-0 rounded-full px-3.5",
-                          !quickUri.trim() && "disabled:opacity-100 text-muted-foreground",
-                        )}
->
-                        Continue
-                        <Icon name="arrow-right" class="size-3.5 shrink-0" aria-hidden="true" />
+            <ConnectHome
+              bind:query={quickUri}
+              bind:inputEl={quickUriEl}
+              allSaved={saved}
+              saved={savedRows}
+              grouped={$appBoringConnectionBar}
+              local={localTargets}
+              scanning={localPhase === "scanning"}
+              engines={homeEngines}
+              {detected}
+              busyId={connecting ?? ""}
+              hint={quickHint}
+              {dockerBusy}
+              onconnect={(conn) => { if (!connecting) void connectWith(conn); }}
+              onedit={(conn) => resetForm(conn)}
+              onremove={(conn) => handleDelete(conn.id)}
+              oncopyurl={(conn) => void copySavedUrl(conn)}
+              onlocal={(t) => { if (!connecting) void connectLocal(t); }}
+              onlocalcopy={(t) => void copyText(localUrl(t), "Connection URL copied")}
+              ondocker={(t, action) => void dockerAct(t, action)}
+              onpick={pickNew}
+              onuri={({ review }) => useQuickUri({ connect: !review })}
+              onbrowse={() => void browseQuickFile()}
+              onrescan={() => void refreshLocal()}
+              onfieldclick={() => void prefillFromClipboard()}
+              onfieldinput={() => {
+                quickHint = "";
+                httpAmbiguous = "";
+                // Cleared on purpose: do not hand the same string back on the
+                // next click.
+                if (!quickUri.trim() && clipboardFilled) clipboardDismissed = clipboardFilled;
+              }}
+            >
+              {#snippet choices()}
+                {#if httpAmbiguous}
+                  <div class="mt-2 flex flex-wrap gap-1.5 px-0.5" role="group" aria-label="Engine for this address">
+                    {#each HTTP_ENGINES.filter((e) => !DISABLED_TABS.has(e.id)) as e (e.id)}
+                      <Button variant="outline" size="sm" class="h-7 gap-1.5" onclick={() => useHttpAs(e)}>
+                        <DbIcon id={e.id} class="size-3.5 shrink-0" />
+                        {driverById(e.id).label}
                       </Button>
-                    </div>
-                    {#if quickHint}
-                      <p class="px-0.5 text-ui-2xs text-muted-foreground">{quickHint}</p>
-                    {/if}
-                    {#if httpAmbiguous}
-                      <div class="flex flex-wrap gap-1.5 px-0.5" role="group" aria-label="Engine for this address">
-                        {#each HTTP_ENGINES.filter((e) => !DISABLED_TABS.has(e.id)) as e (e.id)}
-                          <Button variant="outline" size="sm" class="h-7 gap-1.5" onclick={() => useHttpAs(e)}>
-                            <DbIcon id={e.id} class="size-3.5 shrink-0" />
-                            {driverById(e.id).label}
-                          </Button>
-                        {/each}
-                      </div>
-                    {/if}
-                  </div>
-
-                  <!-- ── Providers ─────────────────────────────────────────
-                       An account, not a host and port: these four hand back a
-                       database list once you are signed in, so they are the only
-                       engines worth naming on the front page. -->
-                  <div>
-                    <h3 class="text-ui-sm font-medium text-foreground/80">
-                      Connect with a provider
-                    </h3>
-                    <!-- Two columns: five providers in an auto-fill track came
-                         out as five marks strung across the window with 200px of
-                         air between them. -->
-                    <!-- Horizontal: five providers on one row once there is
-                         room, wrapping to two or three columns only when the
-                         panel is narrow. Stacked two-up they took three rows and
-                         half the page to say five words. -->
-                    <!-- Four columns once there is room, two when narrow. -->
-                    <div class="mt-2.5 grid grid-cols-2 gap-2 @2xl:grid-cols-4">
-                      {#each PROVIDER_CARDS as id (id)}
-                        {@const d = driverById(id)}
-                        {@const off = DISABLED_TABS.has(id)}
-                        <button
-                          type="button"
-                          disabled={off}
-                          title={off ? `${d.label} - coming soon` : `${d.label} - ${d.desc}`}
-                          onclick={() => pickNew(id)}
-                          class={cn(
-                            "group flex h-10 items-center gap-2.5 rounded-xl bg-muted/30 px-3 text-left outline-none transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-                            off
-                              ? "cursor-not-allowed opacity-45"
-                              : "text-foreground hover:bg-accent",
-                          )}
-                        >
-                          <DbIcon
-                            id={d.id}
-                            class={cn(
-                              "size-4 shrink-0 transition-opacity",
-                              off ? "opacity-30 grayscale" : engineTint(d.id),
-                            )}
-                          />
-                          <span class="min-w-0 flex-1 truncate text-ui-sm">{d.label}</span>
-                          {#if off}
-                            <span class="shrink-0 text-ui-3xs text-muted-foreground">soon</span>
-                          {/if}
-                        </button>
-                      {/each}
-                    </div>
-                  </div>
-
-                <!-- ── Studios running on this machine ────────────────────────
-                   A running `prisma studio` / `drizzle-kit studio` already knows
-                   its database, so this offers it directly - one click, no
-                   connection string, nothing saved afterwards. -->
-                <!-- Only when a group actually has rows: an empty wrapper still
-                     carried the column's gap either side of it, which is where
-                     the hole between the providers and Docker came from. -->
-                {#if localGroups.length > 0}
-                  <div class="flex flex-col gap-5">
-                    {#each localGroups as group, i (group.key)}
-                      {@render localGroup(group.label, group.targets, i === 0)}
                     {/each}
                   </div>
                 {/if}
-
-                {#snippet liveDot()}
-                  <span class="relative flex size-1.5 shrink-0">
-                    <span
-                      class="absolute inline-flex size-full animate-ping rounded-full bg-success/60"
-                    ></span>
-                    <span
-                      class="relative inline-flex size-1.5 rounded-full bg-success"
-                    ></span>
-                  </span>
-                {/snippet}
-
-                {#snippet localGroup(
-                  /** @type {string} */ label,
-                  /** @type {LocalTarget[]} */ targets,
-                  /** @type {boolean} */ lead = false,
-                  /** @type {string} */ mark = "",
-                )}
-                  <div>
-                    <!-- Sentence case, like the other section headings: small
-                         all-caps with wide tracking read as a label on a
-                         control rather than the name of a group. The count is
-                         a pill so it doesn't read as part of the name. -->
-                    <h3 class="flex items-center gap-2 text-ui-sm font-medium text-foreground/80">
-                      {#if lead}{@render liveDot()}{/if}
-                      {#if mark}<DbIcon id={mark} class={cn("size-4 shrink-0", engineTint(mark))} />{/if}
-                      {label}
-                      <span
-                        class="font-mono text-ui-2xs tabular-nums text-muted-foreground"
-                        aria-label="{targets.length} found">{targets.length}</span
-                      >
-                    </h3>
-                    <!-- A grid of small cards, two or three across. Four
-                         containers as full-width two-line rows took as much
-                         height as the whole rest of the page; they are the same
-                         shape and the same size as each other, so they tile. -->
-                    <div class="mt-2.5 grid grid-cols-1 gap-2 @xl:grid-cols-2 @4xl:grid-cols-4">
-                {#snippet localCard(/** @type {LocalTarget} */ t, /** @type {number} */ i, /** @type {Record<string, any>} */ cardProps = {})}
-                        {@const busy = connecting === t.id}
-                        <button
-                          {...cardProps}
-                          type="button"
-                          disabled={!t.conn || !!connecting}
-                          title={t.hint}
-                          onclick={() => void connectLocal(t)}
-                          style={engineStagger
-                            ? `animation-delay: ${Math.min(i, 8) * 35}ms`
-                            : ""}
-                          class={cn(
-                            "group flex h-12 items-center gap-2.5 rounded-xl bg-muted/30 px-3 text-left outline-none transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-                            engineStagger && "cn-stagger-in",
-                            t.conn
-                              ? "text-foreground hover:bg-accent disabled:opacity-60"
-                              : "cursor-not-allowed opacity-50",
-                          )}
-                        >
-                          {#if busy}
-                            <Icon
-                              name="loader-2"
-                              class="size-4 shrink-0 animate-spin"
-                            />
-                          {:else if t.conn}
-                            <DbIcon
-                              id={t.mark}
-                              class={cn("size-4 shrink-0", engineTint(t.mark))}
-                            />
-                          {:else}
-                            <!-- Unresolvable studio: a warning mark reads as
-                                 "needs attention", not a greyed-out database. -->
-                            <Icon
-                              name="alert-triangle"
-                              class="size-4 shrink-0 text-warning"
-                            />
-                          {/if}
-                          <span class="min-w-0 flex-1">
-                            <span class="block truncate text-ui-sm"
-                              >{t.title}</span
-                            >
-                            <!-- A resolved target shows its URL on one line; a
-                                 failed one shows why, wrapped so it stays
-                                 readable instead of cut off mid-sentence. -->
-                            <span
-                              class={cn(
-                                "mt-0.5 block font-mono text-ui-3xs leading-tight tabular-nums text-muted-foreground",
-                                t.conn ? "truncate" : "line-clamp-2",
-                              )}
-                              >{t.subtitle}</span
-                            >
-                          </span>
-                          {#if t.trailingMark}
-                            <DbIcon
-                              id={t.trailingMark}
-                              class={cn("size-3.5 shrink-0", engineTint(t.trailingMark))}
-                            />
-                          {/if}
-                        </button>
-                {/snippet}
-                      {#each targets as t, i (t.id)}
-                        {#if t.container}
-                          <!-- Docker cards: right-click for the container's own
-                               controls. Reversible actions only; deleting a
-                               container or its volume stays in Docker. -->
-                          <ContextMenu.Root>
-                            <ContextMenu.Trigger>
-                              {#snippet child({ props })}
-                                {@render localCard(t, i, props)}
-                              {/snippet}
-                            </ContextMenu.Trigger>
-                            <ContextMenu.Content class="min-w-52">
-                              <ContextMenu.Item disabled={!t.conn || !!connecting} onSelect={() => void connectLocal(t)}>
-                                <Icon name="plug" /> Connect
-                              </ContextMenu.Item>
-                              <ContextMenu.Separator />
-                              <ContextMenu.Item disabled={dockerBusy === t.container} onSelect={() => void dockerAct(t, "restart")}>
-                                <Icon name="refresh-cw" /> Restart container
-                              </ContextMenu.Item>
-                              <ContextMenu.Item disabled={dockerBusy === t.container} onSelect={() => void dockerAct(t, "stop")}>
-                                <Icon name="square" /> Stop container
-                              </ContextMenu.Item>
-                              <ContextMenu.Separator />
-                              <ContextMenu.Item disabled={!t.conn} onSelect={() => void copyText(localUrl(t), "Connection URL copied")}>
-                                <Icon name="link-2" /> Copy connection URL
-                              </ContextMenu.Item>
-                              <ContextMenu.Item onSelect={() => void copyText(t.container ?? "", "Container name copied")}>
-                                <Icon name="copy" /> Copy container name
-                              </ContextMenu.Item>
-                            </ContextMenu.Content>
-                          </ContextMenu.Root>
-                        {:else}
-                          {@render localCard(t, i)}
-                        {/if}
-                      {/each}
-                    </div>
-                  </div>
-                {/snippet}
-
-                {#if dockerTargets.length > 0}
-                  {@render localGroup("Docker", dockerTargets, false, "docker")}
-                {/if}
-
-
-              </div>
-            </div>
+              {/snippet}
+            </ConnectHome>
 
             <!-- ── Step 2 · details for the chosen database ── -->
           {:else}
@@ -4959,7 +4121,7 @@
                    same layout roomier - and the panel already runs the header,
                    the footer and the URL bar edge to edge, so a capped form in
                    the middle of them was the odd one out. -->
-              <div class="mx-auto flex w-full max-w-6xl items-start gap-10 px-6 py-6 md:px-10">
+              <div class="mx-auto flex w-full max-w-3xl items-start gap-10 px-6 py-6">
                 <!-- Enter connects, from any field - filling a form and having to go
                  find the button is the one interaction nobody expects here. The
                  paste bar's own Enter handler runs first and marks the event
@@ -6224,7 +5386,7 @@
                       </div>
                     <!-- /manual column -->
                   {:else if isProvider}
-                    <div class="flex w-full max-w-2xl flex-col gap-3.5">
+                    <div class="flex w-full flex-col gap-3.5">
                       <!-- Keyed on the provider so switching fully remounts the flow:
                          re-checks sign-in status and clears the previous provider's
                          database list (otherwise a stale pick hits the wrong account). -->
@@ -6258,7 +5420,7 @@
                       {@render readOnlyRow()}
                     </div>
                   {:else if dbType === "d1"}
-                    <div class="flex w-full max-w-2xl flex-col gap-3.5">
+                    <div class="flex w-full flex-col gap-3.5">
                       {#key dbType}
                         <CloudflareLogin
                           onselect={connectD1Selection}
@@ -6398,14 +5560,17 @@
           {/if}
 
           <!-- ── Footer: inline error alert, status chip, then actions ── -->
+          <!-- The list has no actions of its own, so its footer is only there
+               to end a live session. -->
+          {#if step === "form" || activeConnectionName}
           <div class="shrink-0 border-t border-border/15 py-4">
             <!-- min-h-8: the form's buttons are 32px; without it the bar was 18px
                  taller on the form than on the list and the content above moved.
-                 Same column as the header and the page above (w-full max-w-6xl
+                 Same column as the header and the page above (w-full max-w-3xl
                  px-10, padding inside the width): with the padding outside, the
                  bar ran 80px past the tiles, plain to see once the rail is
                  collapsed and the window is wide. -->
-            <div class="mx-auto flex min-h-8 w-full max-w-6xl flex-col justify-center px-6 md:px-10">
+            <div class="mx-auto flex min-h-8 w-full max-w-3xl flex-col justify-center px-6">
               <!-- The alert itself is a toast (see failWith). What stays here is the
                  one-line record of it, so the driver's own words are still
                  readable after the toast has gone - without a panel that shoves
@@ -6421,14 +5586,7 @@
                   aria-live="polite"
                 >
                   {#if step === "pick"}
-                    <!-- One line: wrapped, it ran into the buttons beside it. -->
-                    <span class="min-w-0 truncate text-ui-2xs text-muted-foreground">
-                      {saved.length === 0
-                        ? "Everything stays on this machine"
-                        : railOpen
-                          ? "Or pick a saved connection on the left"
-                          : "Saved connections are hidden - reopen them from the top left"}
-                    </span>
+                    <span class="min-w-0 truncate text-ui-xs text-muted-foreground">Connected to {activeConnectionName}</span>
                   {:else if connecting}
                     <span
                       class="flex shrink-0 items-center gap-1.5 font-medium text-muted-foreground"
@@ -6494,7 +5652,7 @@
                    a peer of "Connect". 4px inside a group against 20px between them
                    is the 1:5 ratio that makes the split legible without a divider. -->
                 <div class="ml-auto flex min-w-0 items-center gap-5">
-                  {#if activeConnectionName || (lastId && saved.find((c) => c.id === lastId))}
+                  {#if activeConnectionName}
                   <div class="flex min-w-0 items-center gap-1">
                   <!-- Ending the live session belongs next to resuming it: both act
                      on the current connection rather than on the form. -->
@@ -6510,28 +5668,6 @@
                       }}
                     >
                       <Icon name="unplug" class="size-3.5 shrink-0" />Disconnect
-                    </Button>
-                  {/if}
-                  {#if lastId && saved.find((c) => c.id === lastId)}
-                    {@const lastConn = saved.find((c) => c.id === lastId)}
-                    <Button
-                      variant="ghost"
-                      class="min-w-0 shrink max-w-[17.5rem] text-muted-foreground"
-                      disabled={isBusy}
-                      title={`Resume ${lastConn.name} (${comboTitle('Mod+Shift+Enter')})`}
-                      aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
-                      onclick={() => connectWith(lastConn, { via: "resume" })}
-                    >
-                      {#if connecting === lastConn.id && dialing?.via === "resume"}
-                        <Icon
-                          name="loader-2"
-                          class="size-3.5 shrink-0 animate-spin"
-                        />Resuming…
-                      {:else}
-                        Resume <span class="min-w-0 truncate text-foreground/80"
-                          >{lastConn.name}</span
-                        >
-                      {/if}
                     </Button>
                   {/if}
                   </div>
@@ -6595,8 +5731,8 @@
               </div>
             </div>
           </div>
+          {/if}
         </div>
-      </div>
 
 
       <!-- Duplicate-target confirmation. Same shape as the discard prompt: this
@@ -6671,6 +5807,11 @@
       {#if confirmDiscardOpen}
         <div
           class="absolute inset-0 z-[60] flex items-center justify-center bg-black/65 p-6"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="cn-discard-title"
+          tabindex="-1"
+          use:focusTrap
         >
           <div
             class="w-full max-w-sm rounded-[10px] border border-border/40 bg-background p-5 elevate-3-rim"
@@ -6682,7 +5823,7 @@
                 <Icon name="alert-circle" class="size-4 shrink-0" />
               </div>
               <div class="min-w-0">
-                <h3 class="text-ui-sm font-semibold text-foreground">
+                <h3 id="cn-discard-title" class="text-ui-sm font-semibold text-foreground">
                   Discard unsaved changes?
                 </h3>
                 <p
@@ -6696,6 +5837,7 @@
             <div class="mt-4 flex justify-end gap-2">
               <button
                 type="button"
+                data-autofocus
                 onclick={() => (confirmDiscardOpen = false)}
                 class="field-surface inline-flex h-8 items-center px-3.5 text-ui-xs text-muted-foreground transition-[color,background-color,border-color,transform] duration-150 ease-out hover:bg-muted/40 hover:text-foreground active:scale-[0.97]"
               >
@@ -6738,28 +5880,5 @@
   :global([data-connection-modal] [role="button"]),
   :global([data-connection-modal] summary) {
     cursor: pointer;
-  }
-
-  /* Decorative entrance for saved / provider rows - fades + rises in.
-     Never blocks clicks (runs on the interactive element itself). */
-  @keyframes -global-cn-rise-in {
-    from {
-      opacity: 0;
-      transform: translateY(8px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-  :global(.cn-stagger-in) {
-    opacity: 0;
-    animation: cn-rise-in 250ms cubic-bezier(0.23, 1, 0.32, 1) both;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    :global(.cn-stagger-in) {
-      animation: none;
-      opacity: 1;
-    }
   }
 </style>

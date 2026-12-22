@@ -9,8 +9,9 @@
   import DbIcon from './DbIcon.svelte'
   import Icon from './Icon.svelte'
   import { cn } from '$lib/utils.js'
+  import { engineTint } from '$lib/engine-tint.js'
   import { ago } from '$lib/plugins/extensions/id-decoder.js'
-  import { engineId } from '$lib/connection-provider.js'
+  import { engineId, providerOf } from '$lib/connection-provider.js'
   import { engineLabel } from '$lib/db-capabilities.js'
 
   let {
@@ -61,14 +62,14 @@
      the eye runs straight down the list. -->
 <div class="relative flex flex-1 flex-col items-center justify-center overflow-y-auto p-8">
   <div class="flex w-full max-w-[30rem] flex-col">
-    <h1 class="text-ui-2xl font-semibold tracking-tight text-foreground">
+    <h1 class="text-ui-3xl font-normal tracking-tight text-foreground">
       {$tx('launch.title', 'Connect a database')}
     </h1>
     <p class="mt-1 text-ui-sm text-muted-foreground text-pretty">
       {$tx('launch.sub', 'Browse schemas, edit rows and run queries in one fast, native window.')}
     </p>
 
-    <div class="mt-6 flex items-center gap-2">
+    <div class="mt-5 flex items-center gap-2">
       <Button type="button" class="h-8 px-3.5 text-ui-sm font-medium" bind:ref={connectBtn} onclick={() => onnew(null)}>
         <Plus class="size-3.5 shrink-0" />
         {$tx('launch.newConnection', 'New connection')}
@@ -88,8 +89,8 @@
     {#if recentConnections.length}
       <section class="mt-8" aria-labelledby="welcome-recent">
         <div class="mb-1.5 flex items-center justify-between px-2.5">
-          <h2 id="welcome-recent" class="text-ui-2xs font-medium text-muted-foreground">{$tx('sidebar.recent', 'Recent')}</h2>
-          <button type="button" class="text-ui-2xs text-muted-foreground transition-colors hover:text-foreground" onclick={() => onnew(null)}>
+          <h2 id="welcome-recent" class="text-ui-xs font-medium text-muted-foreground">{$tx('sidebar.recent', 'Recent')}</h2>
+          <button type="button" class="text-ui-xs text-muted-foreground hover:text-foreground" onclick={() => onnew(null)}>
             {$tx('launch.allConnections', 'All connections')}
           </button>
         </div>
@@ -99,14 +100,13 @@
             <li>
               <button
                 type="button"
-                title="Connect to {conn.name}"
-                class="group flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left transition-[background-color,scale] duration-150 ease-out hover:bg-accent/60 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring"
+                class="group flex h-10 w-full min-w-0 items-center gap-3 rounded-md px-2.5 text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring"
                 onclick={() => onopen(conn)}
               >
-                <DbIcon id={engineId(conn)} class="size-4 shrink-0" />
+                <DbIcon id={providerOf(conn) ?? engineId(conn)} class={cn('size-4 shrink-0', engineTint(providerOf(conn) ?? engineId(conn)))} />
                 <span class="min-w-0 shrink truncate text-ui-sm text-foreground">{conn.name}</span>
                 <span class="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">{welcomeTarget(conn)}</span>
-                <span class="shrink-0 text-ui-2xs tabular-nums text-muted-foreground group-hover:hidden group-focus-visible:hidden">{ago(conn.lastConnectedAt ?? 0)}</span>
+                <span class="shrink-0 text-ui-xs tabular-nums text-muted-foreground group-hover:hidden group-focus-visible:hidden">{ago(conn.lastConnectedAt ?? 0)}</span>
                 <span class="hidden shrink-0 group-hover:inline-flex group-focus-visible:inline-flex">
                   {#if slot > 0 && slot <= 9}<Kbd command={`connection.switchTo.${slot}`} size="sm" />{:else}<span class="text-ui-2xs text-foreground">{$tx('connection.connect', 'Connect')}</span>{/if}
                 </span>
@@ -120,16 +120,16 @@
     <!-- Each engine opens its own form directly: naming the engine is the
          first step of the wizard. -->
     <section class="mt-8" aria-labelledby="welcome-engines">
-      <h2 id="welcome-engines" class="mb-1.5 px-2.5 text-ui-2xs font-medium text-muted-foreground">{$tx('launch.startWith', 'Start with')}</h2>
+      <h2 id="welcome-engines" class="mb-1.5 px-2.5 text-ui-xs font-medium text-muted-foreground">{$tx('launch.startWith', 'Start with')}</h2>
       <div class="grid grid-cols-2 gap-0.5 sm:grid-cols-3">
         {#each [['postgres','PostgreSQL'],['mysql','MySQL'],['sqlite','SQLite'],['mongodb','MongoDB'],['redis','Redis'],['d1','Cloudflare D1']] as [id, label] (id)}
           <button
             type="button"
             title="New {label} connection"
-            class="inline-flex h-9 min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-ui-sm text-muted-foreground transition-[color,background-color,scale] duration-150 ease-out hover:bg-accent/60 hover:text-foreground active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring"
+            class="inline-flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-ui-sm text-foreground hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring"
             onclick={() => onnew(id)}
           >
-            <DbIcon {id} class="size-4 shrink-0" />
+            <DbIcon {id} class={cn('size-4 shrink-0', engineTint(id))} />
             <span class="truncate">{label}</span>
           </button>
         {/each}
