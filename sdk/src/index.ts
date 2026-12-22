@@ -103,6 +103,18 @@ interface Access {
 }
 
 const JSON_TYPE = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+/**
+ * An answer to a call. A long one goes compressed (a schema of 2,000 tables is
+ * 2.7 MB, or 42 KB), but not on this machine, where that only costs time, and
+ * not under Next.js, which does it itself.
+ */
+function answer(body: unknown, request: Request, host: string): Response {
+  const text = JSON.stringify(body)
+  if (text.length < 4096 || /^(localhost|127\.|\[::1\])/.test(host) || 'nextUrl' in request || !/\bgzip\b/.test(request.headers.get('accept-encoding') ?? '') || typeof CompressionStream === 'undefined')
+    return new Response(text, { headers: JSON_TYPE })
+  // Cloudflare would compress it a second time without `encodeBody`.
+  return new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip')), { headers: { ...JSON_TYPE, 'content-encoding': 'gzip', vary: 'accept-encoding' }, encodeBody: 'manual' } as ResponseInit)
+}
 const reply = (body: unknown, status = 200, headers?: Record<string, string>) => new Response(JSON.stringify(body), { status, headers: { ...JSON_TYPE, ...headers } })
 const MAX_BODY = 4 << 20
 
@@ -230,7 +242,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
         const who = await access(request, context)
         if (who instanceof Response) return who
         if (!who) return reply({ error: gate ? 'Enter the password.' : 'Not signed in.', login: !!gate } satisfies ErrorBody, 401)
-        return reply(await call(api[1]!, await read(request), context, who))
+        return answer(await call(api[1]!, await read(request), context, who), request, host)
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return reply({ error: 'Not found.' }, 404)
       const { page, script } = await import('./page.ts')

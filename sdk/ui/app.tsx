@@ -1,7 +1,7 @@
 /** The whole studio: sidebar, tabs, and whatever is open. */
 import { signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { SchemaTable } from '../src/protocol.ts'
 import { Diagram } from './diagram.tsx'
 import { Btn, Dialog, Icon, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
@@ -64,13 +64,15 @@ export function App(): JSX.Element {
     }
   }, [])
 
-  if (needsLogin.value && !info.value) return <><Login /><Toasts /></>
+  if (needsLogin.value && !info.value) return <><main><Login /></main><Toasts /></>
   if (failure.value) return <Failed />
+  const now = active.value
   return (
     <>
       <div class={`app${settings.value.sidebar ? '' : ' closed'}`} style={{ '--side': `${settings.value.side}px` }}>
         <Side />
         <main>
+          <h1 class="sr">{now ? label(now) : 'Studio'}</h1>
           <Tabs />
           {tabs.value.map((t) => <Pane key={t.id} tab={t} />)}
           {info.value && !tabs.value.length && <div class="note"><p>{tables.value.length ? 'Pick a table on the left.' : 'This database has no tables yet.'}</p>{api.has('query') && <Btn icon="terminal" onClick={() => openSql()}>Open the SQL console</Btn>}</div>}
@@ -117,13 +119,19 @@ function Side() {
     all[at + d]?.focus()
   }
   const row = (t: SchemaTable) => (
-    <button key={idOf(t.schema, t.name)} type="button" aria-current={activeId.value === idOf(t.schema, t.name) ? 'page' : undefined} title={t.name}
+    <button key={idOf(t.schema, t.name)} type="button" data-id={idOf(t.schema, t.name)} title={t.name}
       // On press, not on release: the rows are asked for a tenth of a second earlier.
       onMouseDown={(e) => { if (e.button === 0 && !e.shiftKey) openTable(t.schema, t.name) }} onClick={(e) => { if (!e.detail) openTable(t.schema, t.name) }}
       onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => tableMenu(t)) }}>
       <Icon name={t.kind === 'view' ? 'eye' : 'table'} /><span>{q && t.schema !== schema.value && <i>{t.schema}.</i>}{t.name}</span>{t.rows != null && <small class="num">{short(t.rows)}</small>}
     </button>
   )
+  // The same rows until the tables change, and the open one marked by hand: with thousands of tables, opening one touches two.
+  const rows = useMemo(() => [plain.map(row), views.length > 0 && <h3>Views</h3>, views.map(row)], [tables.value, schema.value, q])
+  useLayoutEffect(() => {
+    list.current!.querySelector('[aria-current]')?.removeAttribute('aria-current')
+    list.current!.querySelector(`[data-id=${JSON.stringify(activeId.value)}]`)?.setAttribute('aria-current', 'page')
+  }, [activeId.value, rows])
   const size = (e: MouseEvent) => {
     e.preventDefault()
     const x = e.clientX - settings.value.side
@@ -151,9 +159,7 @@ function Side() {
       {i?.shared && <p class="quiet">Shared with you{i.readonly && ', read-only'}</p>}
       <nav ref={list} onKeyDown={move}>
         {!i && Array.from({ length: 9 }, (_, n) => <p key={n} class="ghost" style={{ width: `${40 + ((n * 29) % 45)}%` }} />)}
-        {plain.map(row)}
-        {views.length > 0 && <h3>Views</h3>}
-        {views.map(row)}
+        {rows}
         {i && !hits.length && <p class="quiet">{q ? 'No table matches.' : 'No tables here.'}</p>}
       </nav>
       <div class="foot">
@@ -219,6 +225,16 @@ function Tabs() {
     tabs.value
     requestAnimationFrame(() => strip.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
   })
+  const move = (e: KeyboardEvent) => {
+    strip.current!.dataset.keys = ''
+    const i = tabs.value.findIndex((t) => t.id === activeId.value)
+    const to = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.value.length - 1 : -1
+    if (e.key === 'Delete') close(activeId.value)
+    else if (tabs.value[to]) activeId.value = tabs.value[to].id
+    else return
+    e.preventDefault()
+    requestAnimationFrame(() => strip.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus())
+  }
   const menu = (t: Tab): MenuEntry[] => [
     { label: 'Close', icon: 'x', hint: keys('Alt+W'), run: () => close(t.id) },
     { label: 'Close the others', off: tabs.value.length < 2, run: () => tabs.value.filter((x) => x.id !== t.id).forEach((x) => close(x.id)) },
@@ -227,12 +243,12 @@ function Tabs() {
   return (
     <div class="tabs">
       {!settings.value.sidebar && <Btn icon="panel-left" label="Show the sidebar" combo="Mod+B" onClick={() => set({ sidebar: true })} />}
-      <div class="strip" role="tablist" aria-label="Open tabs" ref={strip} onWheel={(e) => { if (!e.deltaX) strip.current!.scrollLeft += e.deltaY }}>
+      <div class="strip" role="tablist" aria-label="Open tabs" ref={strip} onKeyDown={move} onMouseDownCapture={() => delete strip.current!.dataset.keys} onWheel={(e) => { if (!e.deltaX) strip.current!.scrollLeft += e.deltaY }}>
         {tabs.value.map((t) => (
           <div key={t.id} class="t" data-on={t.id === activeId.value || undefined} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id) } }} onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => menu(t)) }}>
-            <button type="button" role="tab" aria-selected={t.id === activeId.value} onMouseDown={(e) => { if (e.button === 0) activeId.value = t.id }} onClick={() => (activeId.value = t.id)}
+            <button type="button" role="tab" aria-selected={t.id === activeId.value} tabIndex={t.id === activeId.value ? 0 : -1} onMouseDown={(e) => { if (e.button === 0) activeId.value = t.id }} onClick={() => (activeId.value = t.id)}
               title={t.kind === 'table' ? `${t.schema}.${t.name}` : undefined}><Icon name={icon(t)} /><span>{label(t)}</span><Here tab={t} />{t.kind === 'table' && t.view && <Icon name="list-filter" class="dim" />}</button>
-            <button type="button" class={`x${unsaved.value[t.id] ? ' dirty' : ''}`} tabIndex={-1} aria-label={`Close ${label(t)}`} onClick={() => close(t.id)}><Icon name="x" /></button>
+            <button type="button" class={`x${unsaved.value[t.id] ? ' dirty' : ''}`} tabIndex={-1} aria-hidden title={`Close ${label(t)}`} onClick={() => close(t.id)}><Icon name="x" /></button>
           </div>
         ))}
       </div>

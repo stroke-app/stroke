@@ -51,6 +51,23 @@ describe('who gets in', () => {
     assert.match((await s.fetch(new Request('http://localhost/studio/api/info'))).headers.get('content-type')!, /html/)
   })
 
+  it('sends long answers compressed, but not on this machine', async () => {
+    const d = db()
+    d.exec(Array.from({ length: 60 }, (_, i) => `create table t${i} (id integer primary key, a text, b text)`).join(';'))
+    const s = createStudio({ db: d, auth: false })
+    const gzip = { 'accept-encoding': 'gzip, br' }
+    const far = await s.fetch(post('schema', {}, gzip, 'http://192.168.1.4/x'))
+    assert.equal(far.headers.get('content-encoding'), 'gzip')
+    const text = await new Response(far.body!.pipeThrough(new DecompressionStream('gzip'))).text()
+    assert.equal(JSON.parse(text).tables.length, 62)
+    for (const [headers, base] of [[gzip, 'http://localhost/x'], [{}, 'http://192.168.1.4/x']] as const) {
+      const r = await s.fetch(post('schema', {}, headers, base))
+      assert.equal(r.headers.get('content-encoding'), null)
+      assert.equal(((await r.json()) as any).tables.length, 62)
+    }
+    assert.equal((await s.fetch(post('info', {}, gzip, 'http://192.168.1.4/x'))).headers.get('content-encoding'), null)
+  })
+
   it('takes a password, and a cookie after it', async () => {
     const s = make({ password: 'correct horse' })
     const page = await s.fetch(new Request('http://db.example.com/studio'))

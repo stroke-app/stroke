@@ -220,7 +220,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
       <div class="nums" aria-hidden="true">{Array.from({ length: lines }, (_, i) => <span key={i} class={i + 1 >= l0 && i + 1 <= l1 ? 'on' : ''}>{i + 1}</span>)}</div>
       <div class="code">
         <pre aria-hidden="true" dangerouslySetInnerHTML={{ __html: `${html}\n` }} />
-        <textarea ref={ta} spellcheck={false} autocapitalize="off" autocomplete="off" wrap="off" aria-label="SQL" aria-autocomplete="list" aria-expanded={!!pop.value} aria-controls="sk-complete" defaultValue={text.peek()}
+        <textarea ref={ta} spellcheck={false} autocapitalize="off" autocomplete="off" wrap="off" aria-label="SQL" aria-autocomplete="list" aria-controls={pop.value ? 'sk-complete' : undefined} defaultValue={text.peek()}
           onInput={(e) => { type(e.currentTarget.value); moved(); suggest() }}
           onSelect={moved} onKeyUp={moved} onMouseUp={() => { moved(); pop.value = null }}
           onBlur={() => (pop.value = null)}

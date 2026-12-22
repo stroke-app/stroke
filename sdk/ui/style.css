@@ -9,9 +9,9 @@
   --line: light-dark(#0000001a, #ffffff17);
   --grid: light-dark(#0000000d, #ffffff0d);
   --text: light-dark(#1a1a1f, #ededef);
-  --dim: light-dark(#5c5c66, #a3a3ad);
-  --faint: light-dark(#6f6f7a, #85858f);
-  --blue: light-dark(#3355d1, #4e6ee8);
+  --dim: light-dark(#5a5a64, #a9a9b3);
+  --faint: light-dark(#6c6c77, #8a8a94);
+  --blue: light-dark(#3355d1, #4866dc);
   --blue-text: light-dark(#2f4fc4, #93a9ff);
   --pick: light-dark(#3355d11a, #6c88ff26);
   --bad: light-dark(#c0272d, #ff8a85);
@@ -33,9 +33,9 @@
 
   &[data-theme='light'], &[data-theme='paper'] { color-scheme: light; }
   &[data-theme='dark'], &[data-theme='graphite'], &[data-theme='midnight'] { color-scheme: dark; }
-  &[data-theme='paper'] { --bg: #fbf8f1; --side-bg: #f4efe4; --pop: #fdfbf6; --text: #2a241c; --dim: #675d4e; --faint: #776c5b; --line: #5a47251f; --grid: #5a472512; }
-  &[data-theme='graphite'] { --bg: #1b1c1e; --side-bg: #222326; --pop: #2a2b2f; }
-  &[data-theme='midnight'] { --bg: #0d1220; --side-bg: #121829; --pop: #192136; --line: #a9bdff1f; --grid: #a9bdff12; --dim: #a0abc7; --faint: #8390b0; }
+  &[data-theme='paper'] { --bg: #fbf8f1; --side-bg: #f4efe4; --pop: #fdfbf6; --text: #2a241c; --dim: #62584a; --faint: #746958; --line: #5a47251f; --grid: #5a472512; }
+  &[data-theme='graphite'] { --bg: #1b1c1e; --side-bg: #222326; --pop: #2a2b2f; --dim: #b2b2bc; --faint: #9a9aa4; }
+  &[data-theme='midnight'] { --bg: #0d1220; --side-bg: #121829; --pop: #192136; --line: #a9bdff1f; --grid: #a9bdff12; --dim: #a8b3ce; --faint: #8794b4; }
 
   &:is(html), & body, & #app { height: 100%; margin: 0; }
 
@@ -59,6 +59,7 @@
   & .dim, & .quiet { color: var(--dim); }
   & .quiet { padding: 8px; }
   & .gap { flex: 1; }
+  & .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   & .row { display: flex; align-items: center; gap: 8px; }
   /* Said here too: a site's reset may make every svg a block. */
   & .i { display: inline-block; vertical-align: -2px; width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
@@ -69,11 +70,11 @@
   /* Buttons */
   & .b {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; min-width: 28px; padding: 0 7px; border-radius: 6px; color: var(--dim); white-space: nowrap; flex: none;
-    &:hover:not(:disabled) { background: var(--fill2); color: var(--text); }
+    &:hover:not(:disabled) { --faint: var(--dim); background: var(--fill2); color: var(--text); }
     &[aria-pressed='true'] { background: var(--fill2); color: var(--text); }
     &:has(> .i):not([aria-label]) { padding-inline: 8px 10px; }
     &:not(:has(> .i)) { padding-inline: 10px; }
-    &.main { background: var(--blue); color: #fff; &:hover:not(:disabled) { background: var(--blue); color: #fff; filter: brightness(1.08); } & kbd { color: #ffffffd0; } }
+    &.main { background: var(--blue); color: #fff; &:hover:not(:disabled) { background: var(--blue); color: #fff; filter: brightness(1.08); } & kbd { color: inherit; } }
   }
 
   /* Text fields */
@@ -91,18 +92,18 @@
   & .side {
     position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--side-bg); border-inline-end: 1px solid var(--line);
     & header { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px 0 14px; flex: none; & a { display: flex; } }
-    & .db { flex: 1; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px; border-radius: 6px; margin-inline-start: 2px; &:hover { background: var(--fill2); } & b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { width: 13px; color: var(--faint); } }
+    & .db { flex: 1; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px; border-radius: 6px; margin-inline-start: 2px; &:hover { --faint: var(--dim); background: var(--fill2); } & b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { width: 13px; color: var(--faint); } }
     & > .field { margin: 0 8px 8px; flex: none; }
     & > .quiet { padding: 0 16px 6px; font-size: 12px; flex: none; }
-    & .schema { display: flex; align-items: center; gap: 6px; height: 26px; margin: 0 8px 6px; padding: 0 8px; border-radius: 6px; flex: none; & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { width: 13px; color: var(--faint); } &:hover { background: var(--fill2); } }
+    & .schema { display: flex; align-items: center; gap: 6px; height: 26px; margin: 0 8px 6px; padding: 0 8px; border-radius: 6px; flex: none; & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { width: 13px; color: var(--faint); } &:hover { --faint: var(--dim); background: var(--fill2); } }
     & nav { flex: 1; min-height: 0; overflow: hidden auto; padding: 0 8px 8px; }
     & :is(nav, .foot) > button {
       display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; border-radius: 6px; color: var(--dim); content-visibility: auto; contain-intrinsic-height: 28px;
       & .i { color: var(--faint); }
       & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       & span i { font-style: normal; color: var(--faint); }
-      &:hover { background: var(--fill); color: var(--text); }
-      &[aria-current] { background: var(--fill2); color: var(--text); }
+      &:hover { --faint: var(--dim); background: var(--fill); color: var(--text); }
+      &[aria-current] { --faint: var(--dim); background: var(--fill2); color: var(--text); }
     }
     & .foot { flex: none; padding: 6px 8px 8px; border-top: 1px solid var(--line); }
     & .ghost { height: 8px; margin: 10px 8px; border-radius: 4px; background: var(--fill); }
@@ -113,9 +114,9 @@
   & .t {
     display: flex; align-items: center; flex: none; max-width: 220px; height: 28px; border-radius: 6px; color: var(--dim);
     & [role='tab'] { display: flex; align-items: center; gap: 7px; height: 100%; padding-inline-start: 9px; min-width: 0; border-radius: 6px; & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { width: 14px; color: var(--faint); } & .dim { width: 11px; } }
-    & .x { position: relative; display: grid; place-items: center; width: 20px; height: 20px; margin: 0 4px 0 3px; border-radius: 4px; color: transparent; & .i { width: 12px; } &:hover { background: var(--fill2); } }
-    &:hover { background: var(--fill); & .x { color: var(--faint); } }
-    &[data-on] { background: var(--fill2); color: var(--text); & .x { color: var(--faint); } }
+    & .x { position: relative; display: grid; place-items: center; width: 20px; height: 20px; margin: 0 4px 0 3px; border-radius: 4px; color: transparent; & .i { width: 12px; } &:hover { --faint: var(--dim); background: var(--fill2); } }
+    &:hover { --faint: var(--dim); background: var(--fill); & .x { color: var(--faint); } }
+    &[data-on] { --faint: var(--dim); background: var(--fill2); color: var(--text); & .x { color: var(--faint); } }
     & .x.dirty:not(:hover)::after { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--n); }
     & .x.dirty:not(:hover) .i { opacity: 0; }
   }
@@ -156,7 +157,7 @@
 
   /* The grid */
   & .grid { height: 100%; overflow: auto; outline: 0; font: 12px/28px var(--mono); font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; overscroll-behavior: contain; contain: strict; }
-  & .gh { position: sticky; top: 0; z-index: 4; height: 32px; background: var(--bg); box-shadow: inset 0 -1px var(--line); font-family: inherit; line-height: 32px; & .gc { display: flex; align-items: center; gap: 6px; height: 32px; border-inline-end-color: var(--line); & b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; } & small { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; } & em { font-style: normal; color: var(--blue-text); margin-inline-start: auto; } & .pk { display: flex; & svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; } } &:hover { background: var(--fill); } } }
+  & .gh { position: sticky; top: 0; z-index: 4; height: 32px; background: var(--bg); box-shadow: inset 0 -1px var(--line); font-family: inherit; line-height: 32px; & .gc { display: flex; align-items: center; gap: 6px; height: 32px; border-inline-end-color: var(--line); & b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; } & small { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; } & em { font-style: normal; color: var(--blue-text); margin-inline-start: auto; } & .pk { display: flex; & svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; } } &:hover { --faint: var(--dim); background: var(--fill); } } }
   & .gb { position: relative; min-height: 0; }
   & .gw { position: absolute; top: 0; inset-inline: 0; height: 28px; contain: layout style; }
   & .gn { position: sticky; left: 0; z-index: 2; width: 52px; height: 28px; padding: 0 8px; text-align: end; color: var(--faint); background: var(--bg); border-inline-end: 1px solid var(--line); border-bottom: 1px solid var(--grid); font-size: 11px; overflow: hidden; }
@@ -185,7 +186,7 @@
     & .fields { overflow: hidden auto; padding: 4px 14px 24px; display: flex; flex-direction: column; gap: 10px; }
     & .f { display: block; & > span { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; & b { font-weight: 500; color: var(--dim); overflow: hidden; text-overflow: ellipsis; } & .link { margin-inline-start: auto; font-size: 11px; } } &.edited .box { background: var(--edit-fill); } }
     & section h3 { padding: 8px 0 4px; }
-    & .to { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; margin-inline: -8px; border-radius: 6px; color: var(--dim); & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } &:hover { background: var(--fill2); color: var(--text); } }
+    & .to { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; margin-inline: -8px; border-radius: 6px; color: var(--dim); & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } &:hover { --faint: var(--dim); background: var(--fill2); color: var(--text); } }
   }
 
   /* Structure */
@@ -224,7 +225,7 @@
     &:active { cursor: grabbing; }
     & .world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
     & svg:not(.i) { position: absolute; overflow: visible; width: 1px; height: 1px; & path { fill: none; stroke: var(--faint); stroke-opacity: .55; stroke-width: 1.25; &.on { stroke: var(--blue-text); stroke-opacity: 1; stroke-width: 1.75; } } }
-    & .node { position: absolute; border-radius: 8px; background: var(--side-bg); padding-bottom: 8px; cursor: default; &:hover { background: var(--pop); } & b { display: block; height: 32px; padding: 0 12px; line-height: 32px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & p { display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px; font: 12px/22px var(--mono); color: var(--dim); & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { margin-inline-start: auto; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small:only-child { margin: 0; } &.fk span { color: var(--blue-text); } } }
+    & .node { position: absolute; border-radius: 8px; background: var(--side-bg); padding-bottom: 8px; cursor: default; &:hover { background: var(--pop); } & b { display: block; height: 32px; padding: 0 12px; line-height: 32px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & p { display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px; font: 12px/22px var(--mono); color: var(--dim); & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { margin-inline-start: auto; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small:only-child { margin: 0; } &.fk span { color: var(--blue-text); } } &.small { background: var(--pop); & b { height: 100%; padding: 12px 16px; font-size: 30px; line-height: 1.15; white-space: normal; overflow-wrap: anywhere; } } }
     & .zoom { position: absolute; right: 14px; bottom: 14px; display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 9px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 6px 20px var(--shade); cursor: default; & .num { width: 40px; text-align: center; color: var(--dim); font-size: 12px; } }
   }
 
@@ -236,7 +237,7 @@
     & svg { position: absolute; font-size: 11px; font-variant-numeric: tabular-nums; & text { fill: var(--faint); } & .gl { stroke: var(--line); } & .ln { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; } & circle { fill: var(--blue); stroke: var(--bg); stroke-width: 2; } }
     & .tip { position: absolute; pointer-events: none; display: flex; flex-direction: column; max-width: 160px; padding: 5px 9px; border-radius: 7px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 6px 20px var(--shade); & b { font-weight: 500; } & small { white-space: nowrap; } }
   }
-  & footer .as { display: flex; margin-inline-start: auto; & button { padding: 0 7px; height: 20px; border-radius: 5px; color: var(--faint); &:hover { color: var(--text); } &[aria-selected='true'] { background: var(--fill2); color: var(--text); } } }
+  & footer .as { display: flex; margin-inline-start: auto; & button { padding: 0 7px; height: 20px; border-radius: 5px; color: var(--faint); &:hover { color: var(--text); } &[aria-selected='true'] { --faint: var(--dim); background: var(--fill2); color: var(--text); } } }
   /* What floats */
   & .veil { position: fixed; inset: 0; z-index: 50; }
   & .menu {
@@ -245,15 +246,15 @@
     & .find { width: 100%; height: 28px; padding: 0 8px; margin-bottom: 4px; outline: 0; background: var(--fill); border-radius: 6px; }
     & hr { border: 0; height: 1px; margin: 4px 0; background: var(--line); }
     & p { padding: 5px 8px; font-size: 11px; color: var(--faint); }
-    & [role^='menuitem'] { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 0 8px; border-radius: 6px; outline: 0; & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { color: var(--faint); &.no { visibility: hidden; } } & kbd { margin-inline-start: 16px; } &:focus, &:hover:not(:disabled) { background: var(--fill2); } &.bad { color: var(--bad); & .i { color: inherit; } } }
+    & [role^='menuitem'] { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 0 8px; border-radius: 6px; outline: 0; & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { color: var(--faint); &.no { visibility: hidden; } } & kbd { margin-inline-start: 16px; } &:focus, &:hover:not(:disabled) { --faint: var(--dim); background: var(--fill2); } &.bad { color: var(--bad); & .i { color: inherit; } } }
     &.filter { width: 300px; padding: 10px; display: flex; flex-direction: column; gap: 8px; & .row b { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; } }
-    &.complete { width: 320px; max-height: 236px; overflow: hidden auto; list-style: none; & li { display: flex; justify-content: space-between; gap: 12px; height: 26px; line-height: 26px; padding: 0 8px; border-radius: 5px; font: 12px/26px var(--mono); & span, & small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } &[aria-selected='true'] { background: var(--fill2); } } }
+    &.complete { width: 320px; max-height: 236px; overflow: hidden auto; list-style: none; & li { display: flex; justify-content: space-between; gap: 12px; height: 26px; line-height: 26px; padding: 0 8px; border-radius: 5px; font: 12px/26px var(--mono); & span, & small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } &[aria-selected='true'] { --faint: var(--dim); background: var(--fill2); } } }
   }
   & dialog {
     border: 0; padding: 20px; border-radius: 12px; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); color: inherit; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 24px 64px var(--shade); overflow: auto;
     &, &:focus-visible { outline: 0; }
     &::backdrop { background: #0000004d; }
-    &.palette { margin-top: 12vh; padding: 0; overflow: hidden; & .field { height: 46px; padding: 0 16px; border-radius: 0; background: none; border-bottom: 1px solid var(--line); font-size: 14px; } & .items { height: 372px; overflow: hidden auto; padding: 6px; } & .items button { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border-radius: 6px; & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { color: var(--faint); } &[aria-selected='true'] { background: var(--fill2); } } }
+    &.palette { margin-top: 12vh; padding: 0; overflow: hidden; & .field { height: 46px; padding: 0 16px; border-radius: 0; background: none; border-bottom: 1px solid var(--line); font-size: 14px; } & .items { height: 372px; overflow: hidden auto; padding: 6px; } & .items button { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border-radius: 6px; & span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .i { color: var(--faint); } &[aria-selected='true'] { --faint: var(--dim); background: var(--fill2); } } }
     &.review { width: min(760px, calc(100vw - 32px)); & pre { margin: 14px 0; padding: 14px; max-height: 50vh; overflow: auto; border-radius: 8px; background: var(--fill); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } }
     &.import { width: min(720px, calc(100vw - 32px)); &[open] { display: flex; flex-direction: column; gap: 10px; } & > p { color: var(--dim); } & .tick { display: flex; align-items: center; gap: 8px; } & .maps { overflow: auto; min-height: 0; margin: 4px -20px; padding: 0 20px; } & table { width: 100%; border-collapse: collapse; } & th { position: sticky; top: 0; background: var(--pop); text-align: start; font-weight: 500; font-size: 11px; color: var(--faint); padding: 4px 12px 6px 0; } & td { padding: 3px 12px 3px 0; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; & b { font-weight: 500; } } & td.mono { color: var(--dim); } & select { width: 190px; } }
     &.keys { width: min(880px, calc(100vw - 32px)); &[open] { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 36px; } & dl div { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; color: var(--dim); } & kbd { color: var(--text); } & h2 { margin-bottom: 6px; } }

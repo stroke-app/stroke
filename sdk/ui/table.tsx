@@ -1,7 +1,7 @@
 /** One table: its rows, filters, edits and structure. */
 import { batch, signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useId, useMemo, useRef } from 'preact/hooks'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { Cell, Column, Filter, FilterOp } from '../src/protocol.ts'
 import { copy, copyText, download, FORMATS, tableRef, writer, type Format } from './export.ts'
 import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './grid.ts'
@@ -129,9 +129,10 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     seen.current = touched.value
     if (!m.changes.peek()) void m.reload(true)
   })
-  // The grid is there for the keyboard as soon as its tab is.
+  // The grid is there for the keyboard as soon as its tab is, unless the keyboard is still going along the tabs.
   useSignalEffect(() => {
-    if (activeId.value === tab.id && view.value === 'rows' && (document.activeElement === document.body || document.activeElement?.closest('.tabs,.side nav'))) requestAnimationFrame(() => grid.current?.root.focus({ preventScroll: true }))
+    const at = document.activeElement
+    if (activeId.value === tab.id && view.value === 'rows' && (at === document.body || at?.closest('.side nav,.tabs:not(:has([data-keys]))'))) requestAnimationFrame(() => grid.current?.root.focus({ preventScroll: true }))
   })
 
   /* Other people */
@@ -557,7 +558,7 @@ function FilterPop({ at, draft, columns, close, apply }: { at: { x: number; y: n
   const options = isBool(col) ? ['true', 'false'] : col?.options
   const none = f.op === 'null' || f.op === 'notNull'
   const input = useRef<HTMLInputElement>(null)
-  useEffect(() => { input.current?.focus() }, [])
+  useLayoutEffect(() => { input.current?.focus() }, [])
   const text = isText(col)
   const ops = OPS.filter((o) => text || !/contains|With/i.test(o.op) || o.op === 'contains')
   return (

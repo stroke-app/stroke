@@ -310,7 +310,8 @@ describe('page', { skip: !lib || (chromium && !executablePath), concurrency: 4 }
     await done()
   })
 
-  it('copies when it is allowed to', async () => {
+  // The others share one clipboard, and the test above has it.
+  it('copies when it is allowed to', { skip: kind !== 'webkit' }, async () => {
     const { p, cell, ready, done } = await open('?table=users')
     const copy = async (column: string) => {
       await ready()
@@ -324,6 +325,21 @@ describe('page', { skip: !lib || (chromium && !executablePath), concurrency: 4 }
     await p.reload()
     // Not the long value: Safari on plain http won't copy what had to be fetched.
     await copy('name')
+    await done()
+  })
+
+  it('moves between tabs with the keyboard', async () => {
+    const { p, ready, done } = await open('?table=users')
+    await ready()
+    await p.click('.side nav >> text=posts')
+    const tab = p.locator('.tabs [role=tab][aria-selected=true]')
+    await tab.focus()
+    await p.keyboard.press('ArrowLeft')
+    await eventually(async () => assert.match(await tab.textContent(), /users/))
+    await p.keyboard.press('End')
+    await eventually(async () => assert.match(await p.evaluate('document.activeElement.textContent'), /posts/))
+    await p.keyboard.press('Delete')
+    await eventually(async () => assert.equal(await p.locator('.tabs [role=tab]').count(), 1))
     await done()
   })
 
@@ -419,11 +435,29 @@ describe('page', { skip: !lib || (chromium && !executablePath), concurrency: 4 }
     assert.match(await p.textContent('.structure'), /posts/)
     await p.click('.foot >> text=Diagram')
     assert.equal(await p.locator(`${view}.node`).count(), 5)
-    assert.equal(await p.locator(`${view}.world path[d]`).count(), 1 + (await p.locator(`${view}.node svg path`).count()))
+    assert.match(await p.getAttribute(`${view}.world > svg path`, 'd'), /^M[^M]+$/, 'one line, for the one foreign key')
     await p.locator(`${view}.node`, { hasText: 'posts' }).click()
     await ready()
     await p.click('.side nav >> text=empty')
     await p.waitForSelector('text=No rows yet.')
+    await done()
+  })
+
+  it('draws a large schema in parts', async () => {
+    const { db, p, ready, done, view } = await open('?table=users')
+    await ready()
+    db.exec('begin;' + Array.from({ length: 400 }, (_, i) => `create table t${i} (id integer primary key, up int${i ? ` references t${i >> 1}(id)` : ''}, note text);`).join('') + 'commit')
+    await p.click('.side .db')
+    await p.click('.menu >> text=Reload the table list')
+    await p.waitForSelector('.side nav >> text=t399')
+    await p.click('.foot >> text=Diagram')
+    await p.waitForSelector(`${view}.node.small`)
+    assert.ok((await p.locator(`${view}.node`).count()) > 400, 'all of it fits')
+    for (let i = 0; i < 10; i++) await p.click(`${view}[aria-label=Larger]`)
+    await eventually(async () => {
+      const n = await p.locator(`${view}.node:not(.small)`).count()
+      assert.ok(n > 0 && n < 200, `${n} drawn`)
+    })
     await done()
   })
 

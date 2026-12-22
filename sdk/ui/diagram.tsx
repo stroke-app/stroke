@@ -12,6 +12,8 @@ const HEAD = 32
 const LINE = 22
 const MAX = 14
 type Place = Record<string, [number, number]>
+/** More tables than this and only those near the view are drawn, and only their names when small. */
+const MANY = 60
 const high = (t: SchemaTable) => HEAD + Math.min(MAX, t.columns.length) * LINE + (t.columns.length > MAX ? LINE : 0) + 8
 
 /** Tables in columns: each to the right of what it points at, most linked first, tables without links in rows below. */
@@ -30,6 +32,8 @@ function arrange(list: SchemaTable[]): Place {
     depth.set(t.name, d)
     return d
   }
+  // Columns as tall as makes the whole about as wide as a screen is.
+  const tall = Math.max(1500, Math.sqrt((list.reduce((n, t) => n + high(t) + 28, 0) * (W + 40)) / 1.7))
   const layers: SchemaTable[][] = []
   for (const t of list) if (linked.has(t.name)) (layers[dive(t, new Set())] ??= []).push(t)
   const out: Place = {}
@@ -44,7 +48,7 @@ function arrange(list: SchemaTable[]): Place {
     let y = 0
     let wide = 0
     for (const t of layer) {
-      if (y > 1500) { y = 0; wide++ }
+      if (y > tall) { y = 0; wide++ }
       out[t.name] = [x + wide * (W + 40), y]
       mid.set(t.name, y + high(t) / 2)
       y += high(t) + 28
@@ -73,6 +77,9 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
   const box = useRef<HTMLDivElement>(null)
   const at = (n: string) => moved.value[n] ?? auto[n] ?? [0, 0]
 
+  const many = list.length > MANY
+  const least = many ? 0.04 : 0.15
+
   const fit = () => {
     const b = box.current!.getBoundingClientRect()
     if (!b.width || !list.length) return
@@ -82,7 +89,7 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
     const y0 = Math.min(...ys)
     const w = Math.max(...xs) + W - x0
     const h = Math.max(...list.map((t, i) => ys[i]! + high(t))) - y0
-    const k = Math.min(1, Math.max(0.15, Math.min((b.width - 64) / w, (b.height - 64) / h)))
+    const k = Math.min(1, Math.max(least, Math.min((b.width - 64) / w, (b.height - 64) / h)))
     view.value = { k, x: (b.width - w * k) / 2 - x0 * k, y: (b.height - h * k) / 2 - y0 * k }
   }
   useEffect(fit, [schema])
@@ -91,7 +98,7 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
     const x = cx ?? b.width / 2
     const y = cy ?? b.height / 2
     const v = view.value
-    const k = Math.min(2, Math.max(0.15, v.k * by))
+    const k = Math.min(2, Math.max(least, v.k * by))
     view.value = { k, x: x - ((x - v.x) * k) / v.k, y: y - ((y - v.y) * k) / v.k }
   }
   useEffect(() => {
@@ -133,21 +140,53 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
   }
 
   const v = view.value
-  const lines = list.flatMap((t) => t.foreignKeys.flatMap((f) => {
-    const o = list.find((x) => x.name === f.refTable)
-    if (!o) return []
-    const row = (x: SchemaTable, c: string) => HEAD + (Math.min(MAX, Math.max(0, x.columns.findIndex((k) => k.name === c))) + 0.5) * LINE
-    const [ax, ay] = at(t.name)
-    const [bx, by] = at(o.name)
-    const y1 = ay! + row(t, f.columns[0]!)
-    const y2 = by! + row(o, f.refColumns[0]!)
-    const right = ax! + W / 2 < bx! + W / 2 - 1
-    const own = t === o
-    const x1 = right || own ? ax! + W : ax!
-    const x2 = own ? bx! + W : right ? bx! : bx! + W
-    const pull = own ? 40 : Math.max(36, Math.abs(x2 - x1) / 2)
-    return [{ id: `${t.name}.${f.name}.${f.columns}`, on: hot.value === t.name || hot.value === o.name, d: `M${x1} ${y1}C${right || own ? x1 + pull : x1 - pull} ${y1} ${own ? x2 + pull : right ? x2 - pull : x2 + pull} ${y2} ${x2} ${y2}` }]
-  }))
+  // The view in steps of half a screen, so that moving it seldom changes what is drawn.
+  const step = 800 / v.k
+  const near = many ? [Math.floor(-v.x / v.k / step), Math.floor(-v.y / v.k / step), Math.round(Math.log2(v.k) * 2)].join() : ''
+  const small = many && v.k < 0.4
+  const shown = useMemo(() => {
+    if (!many) return list
+    const b = box.current?.getBoundingClientRect()
+    if (!b?.width) return []
+    const [w, h] = [b.width / v.k + step, b.height / v.k + step]
+    const [x0, y0] = [-v.x / v.k - step, -v.y / v.k - step]
+    return list.filter((t) => { const [x, y] = at(t.name); return x! + W > x0 && x! < x0 + w + step && y! + high(t) > y0 && y! < y0 + h + step })
+  }, [auto, moved.value, near])
+
+  /** Every line as one path, or those of one table. */
+  const draw = (only = ''): string => {
+    const by = new Map(list.map((t) => [t.name, t]))
+    const seen = new Set(shown)
+    let d = ''
+    for (const t of list) for (const f of t.foreignKeys) {
+      const o = by.get(f.refTable)
+      if (!o || (only ? t.name !== only && o.name !== only : !seen.has(t) && !seen.has(o))) continue
+      const row = (x: SchemaTable, c: string) => HEAD + (Math.min(MAX, Math.max(0, x.columns.findIndex((k) => k.name === c))) + 0.5) * LINE
+      const [ax, ay] = at(t.name)
+      const [bx, by_] = at(o.name)
+      const y1 = ay! + row(t, f.columns[0]!)
+      const y2 = by_! + row(o, f.refColumns[0]!)
+      const own = t === o
+      const right = own || ax! < bx! - 1
+      const x1 = right ? ax! + W : ax!
+      const x2 = right && !own ? bx! : bx! + W
+      const pull = own ? 40 : Math.max(36, Math.abs(x2 - x1) / 2)
+      d += `M${x1} ${y1}C${right ? x1 + pull : x1 - pull} ${y1} ${right && !own ? x2 - pull : x2 + pull} ${y2} ${x2} ${y2}`
+    }
+    return d
+  }
+  const lines = useMemo(() => draw(), [shown, moved.value])
+  const lit = useMemo(() => (hot.value ? draw(hot.value) : ''), [hot.value, shown, moved.value])
+  // Kept between draws, so moving the view moves one element and nothing else.
+  const nodes = useMemo(() => shown.map((t) => {
+    const [x, y] = at(t.name)
+    const fk = new Set(t.foreignKeys.flatMap((f) => f.columns))
+    return <div key={t.name} class={`node${small ? ' small' : ''}`} style={{ transform: `translate(${x}px,${y}px)`, width: `${W}px`, height: small ? `${high(t)}px` : undefined }} onPointerDown={(e) => drag(e, t.name)} onMouseEnter={() => (hot.value = t.name)} onMouseLeave={() => (hot.value = '')}>
+      <b>{t.name}</b>
+      {!small && t.columns.slice(0, MAX).map((c) => <p key={c.name} class={fk.has(c.name) ? 'fk' : ''}>{c.primaryKey && <Icon name="key-round" class="pk" />}<span>{c.name}</span><small>{tidy(c.type)}</small></p>)}
+      {!small && t.columns.length > MAX && <p><small>and {t.columns.length - MAX} more</small></p>}
+    </div>
+  }), [shown, moved.value, small])
   return (
     <div class="diagram" ref={box} tabIndex={0} role="group" aria-label={`Diagram of ${schema}`} onPointerDown={(e) => drag(e)} onKeyDown={(e) => {
       const d = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[e.key]
@@ -159,16 +198,8 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
       e.preventDefault()
     }}>
       <div class="world" style={{ transform: `translate(${v.x}px,${v.y}px) scale(${v.k})` }}>
-        <svg aria-hidden="true">{lines.map((l) => <path key={l.id} d={l.d} class={l.on ? 'on' : ''} />)}</svg>
-        {list.map((t) => {
-          const [x, y] = at(t.name)
-          const fk = new Set(t.foreignKeys.flatMap((f) => f.columns))
-          return <div key={t.name} class="node" style={{ transform: `translate(${x}px,${y}px)`, width: `${W}px` }} onPointerDown={(e) => drag(e, t.name)} onMouseEnter={() => (hot.value = t.name)} onMouseLeave={() => (hot.value = '')}>
-            <b>{t.name}</b>
-            {t.columns.slice(0, MAX).map((c) => <p key={c.name} class={fk.has(c.name) ? 'fk' : ''}>{c.primaryKey && <Icon name="key-round" class="pk" />}<span>{c.name}</span><small>{tidy(c.type)}</small></p>)}
-            {t.columns.length > MAX && <p><small>and {t.columns.length - MAX} more</small></p>}
-          </div>
-        })}
+        <svg aria-hidden="true"><path d={lines} /><path d={lit} class="on" /></svg>
+        {nodes}
       </div>
       {!list.length && <div class="note"><p>No tables in {schema || 'this database'}.</p></div>}
       <div class="zoom" onPointerDown={(e) => e.stopPropagation()}>
