@@ -228,6 +228,15 @@
     & .zoom { position: absolute; right: 14px; bottom: 14px; display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 9px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 6px 20px var(--shade); cursor: default; & .num { width: 40px; text-align: center; color: var(--dim); font-size: 12px; } }
   }
 
+  & .chart {
+    position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; background: var(--bg);
+    & .row { display: flex; gap: 14px; color: var(--dim); & select { margin-inline-start: 4px; max-width: 200px; } }
+    & .bars { flex: 1; min-height: 0; overflow: auto; & > div { display: grid; grid-template-columns: minmax(60px, 200px) 1fr; gap: 12px; align-items: center; height: 26px; & > span { text-align: end; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & > div { display: flex; align-items: center; gap: 8px; padding-inline-end: 72px; } & i { flex: none; height: 14px; min-width: 1px; background: var(--blue); border-radius: 0 4px 4px 0; &.neg { border-radius: 4px 0 0 4px; } } & b { font-weight: 400; } } & p { padding: 10px 0; color: var(--faint); } }
+    & .line { flex: 1; min-height: 0; position: relative; outline-offset: 2px; border-radius: 6px; }
+    & svg { position: absolute; font-size: 11px; font-variant-numeric: tabular-nums; & text { fill: var(--faint); } & .gl { stroke: var(--line); } & .ln { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; } & circle { fill: var(--blue); stroke: var(--bg); stroke-width: 2; } }
+    & .tip { position: absolute; pointer-events: none; display: flex; flex-direction: column; max-width: 160px; padding: 5px 9px; border-radius: 7px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 6px 20px var(--shade); & b { font-weight: 500; } & small { white-space: nowrap; } }
+  }
+  & footer .as { display: flex; margin-inline-start: auto; & button { padding: 0 7px; height: 20px; border-radius: 5px; color: var(--faint); &:hover { color: var(--text); } &[aria-selected='true'] { background: var(--fill2); color: var(--text); } } }
   /* What floats */
   & .veil { position: fixed; inset: 0; z-index: 50; }
   & .menu {

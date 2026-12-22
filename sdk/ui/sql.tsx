@@ -1,15 +1,16 @@
 /** The SQL console. */
 import { batch, signal, useSignal, useSignalEffect, type Signal } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useMemo, useRef } from 'preact/hooks'
 import type { QueryResult } from '../src/protocol.ts'
 import { kindOf, splitSql } from '../src/sql.ts'
 import { ApiError } from './api.ts'
+import { Chart, plots } from './chart.tsx'
 import { Editor, dialect, type EditorHandle } from './editor.tsx'
 import { download, FORMATS, writer, type Format } from './export.ts'
 import { Grid, show } from './grid.ts'
 import { Btn, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
-import { activeId, api, complain, host, info, learnAll, read, reloadTables, tabs, toast, write, touched, type Tab } from './state.ts'
+import { activeId, api, complain, host, info, learnAll, read, reloadTables, tabs, toast, touched, write, type Tab } from './state.ts'
 import { pretty, tidy } from './text.ts'
 
 interface Kept { sql: string; name?: string }
@@ -32,6 +33,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
   const ed = useRef<EditorHandle | null>(null)
   const ran = useSignal<Ran[]>([])
   const pick = useSignal(0)
+  const chart = useSignal(false)
   const busy = useSignal(false)
   const stop = useRef<AbortController | null>(null)
   const split = useSignal(read(`${host.store}:split`, 40))
@@ -134,19 +136,21 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
           : r.error ? <div class="note bad"><Icon name="triangle-alert" /><pre>{r.error.message}</pre>
             {r.error.info.detail && <p>{r.error.info.detail}</p>}{r.error.info.hint && <p>{r.error.info.hint}</p>}
             {bad >= 0 && <Btn onClick={() => ed.current!.show(bad)}>Go to line {ed.current!.text().slice(0, bad).split('\n').length}</Btn>}</div>
-          : r.result!.columns.length ? <Results key={pick.value} r={r.result!} name={tab.title} />
+          : r.result!.columns.length ? <Results key={pick.value} r={r.result!} name={tab.title} chart={chart} />
           : <div class="note"><p>{r.result!.command ?? 'Done'}{r.result!.rowCount != null && `, ${plural(r.result!.rowCount, 'row')} changed`}</p></div>}
       </div>
       <footer>
         {r?.result && <span class="num">{r.result.columns.length > 0 && <>{r.result.more && 'First '}{plural(r.result.rows.length, 'row')} · </>}{r.result.durationMs < 1000 ? `${r.result.durationMs} ms` : `${(r.result.durationMs / 1000).toFixed(1)} s`}</span>}
         {busy.value && !r && <span>Running</span>}
+        {r?.result && plots(r.result) && <div class="as" role="tablist" aria-label="Result as">{([['Table', false], ['Chart', true]] as const).map(([l, v]) => <button key={l} type="button" role="tab" aria-selected={chart.value === v} onClick={() => (chart.value = v)}>{l}</button>)}</div>}
         {info.value?.readonly && <span class="why"><Icon name="lock" /> Read-only</span>}
       </footer>
     </div>
   )
 }
 
-function Results({ r, name }: { r: QueryResult; name: string }) {
+function Results({ r, name, chart }: { r: QueryResult; name: string; chart: Signal<boolean> }) {
+  const can = useMemo(() => plots(r), [r])
   const holder = useRef<HTMLDivElement>(null)
   const grid = useRef<Grid | null>(null)
   const types = r.types?.map(tidy) ?? []
@@ -186,6 +190,7 @@ function Results({ r, name }: { r: QueryResult; name: string }) {
     grid.current!.setData(r.columns.map((n, i) => ({ name: n, type: types[i] ?? '' })), { count: () => r.rows.length, cell: (y, x) => r.rows[y]![x] })
   }, [r])
   return <div class="pane"><div class="holder" ref={holder} />
+    {chart.value && can && <Chart key={r.columns.join()} r={r} can={can} />}
     {!r.rows.length && <div class="note"><p>No rows.</p></div>}
     <Btn class="float" icon="download" label="Export the result" onClick={(e) => menuUnder(e, () => FORMATS.map((f) => ({ label: f.label, run: () => { const x = out(f.id, r.rows, all); download(`${name}.${x.w.ext}`, [x.text], x.w.type) } })))} />
   </div>

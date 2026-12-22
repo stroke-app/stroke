@@ -253,6 +253,31 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     await done()
   })
 
+  it('draws a result as a chart', async () => {
+    const { p, done } = await open('?sql')
+    await p.keyboard.press('Alt+KeyN')
+    const run = async (sql: string) => {
+      await p.locator('.view:not([hidden]) textarea').click()
+      await p.keyboard.press('Control+KeyA')
+      await p.keyboard.insertText(sql)
+      await p.keyboard.press('Control+Enter')
+    }
+    await run("select '2026-01-0' || age as day, count(*) as people, id from users where age between 1 and 9 group by age order by 1 desc")
+    await p.click('[role=tab]:has-text("Chart")')
+    await p.waitForSelector('.chart svg .ln')
+    const box = await p.locator('.chart .line').boundingBox()
+    await p.mouse.move(box.x + 53, box.y + 50)
+    assert.match(await p.textContent('.chart .tip'), /2026-01-0134/)
+    await run("select name, age - 3 as score from users where id < 7")
+    await p.waitForSelector('.chart .bars')
+    assert.deepEqual(await p.locator('.chart .bars b').allTextContents(), ['-2', '-1', '0', '1', '2', '3'])
+    // One column can't be drawn.
+    await run('select name from users limit 3')
+    await p.waitForSelector('footer:has-text("3 rows")')
+    assert.equal(await p.locator('.chart').count(), 0)
+    await done()
+  })
+
   it('completes names in SQL', async () => {
     const { p, ready, done, view } = await open('?table=users')
     await ready()
