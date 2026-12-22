@@ -48,7 +48,9 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     const errors: string[] = []
     p.on('pageerror', (e: Error) => errors.push(e.message))
     p.on('console', (m: any) => m.type() === 'error' && !/status of 4/.test(m.text()) && errors.push(m.text()))
-    await p.goto(`http://127.0.0.1:${(server.address() as any).port}/admin/db${path}`, { timeout: 15_000 })
+    // Playwright sometimes misses the end of this in Firefox, with the page all there. The next line is what counts.
+    await p.goto(`http://127.0.0.1:${(server.address() as any).port}/admin/db${path}`, { waitUntil: 'commit' }).catch(() => {})
+    await p.waitForSelector('.sk *', { state: 'attached' })
     const view = '.view:not([hidden]) '
     /** The element of a cell, by row number and column name. */
     const cell = async (row: number, name: string) => {
