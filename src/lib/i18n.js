@@ -3,15 +3,10 @@
 // to English, then to the key itself, so partial translation never breaks the UI.
 //
 // Migrating strings is incremental: wrap a literal in `$t('some.key')` and add
-// the key to DICT.en (plus other locales as they're translated).
+// the key to locales/en.js (plus other locales as they're translated).
 
-import { writable, derived } from 'svelte/store'
+import { writable, derived, get } from 'svelte/store'
 import en from './locales/en.js'
-import es from './locales/es.js'
-import fr from './locales/fr.js'
-import de from './locales/de.js'
-import pt from './locales/pt.js'
-import ja from './locales/ja.js'
 
 const STORAGE_KEY = 'stroke:locale'
 
@@ -55,15 +50,42 @@ export function setLocale(id) {
 // ── Dictionaries ──────────────────────────────────────────────────────────────
 // Keyed by dotted namespace. English is the source of truth; other locales may
 // be partial and fall back to English per key.
-// One file per language in ./locales; English is the source of truth and
-// other languages fall back to it per key.
-const DICT = { en, es, fr, de, pt, ja }
+// One file per language in ./locales; English is the source of truth and other
+// languages fall back to it per key. English is always loaded. Another language
+// is loaded when it is chosen, so nobody parses five they don't read.
+
+/** @type {Record<string, () => Promise<{ default: Record<string, string> }>>} */
+const LOADERS = {
+  es: () => import('./locales/es.js'),
+  fr: () => import('./locales/fr.js'),
+  de: () => import('./locales/de.js'),
+  pt: () => import('./locales/pt.js'),
+  ja: () => import('./locales/ja.js'),
+}
+
+/** The languages loaded so far. A store, so text redraws when one arrives. */
+const dicts = writable(/** @type {Record<string, Record<string, string>>} */ ({ en }))
+
+/** @param {string} id */
+async function loadDict(id) {
+  if (!LOADERS[id] || get(dicts)[id]) return
+  try {
+    const { default: dict } = await LOADERS[id]()
+    dicts.update((d) => ({ ...d, [id]: dict }))
+  } catch (e) {
+    console.warn(`[i18n] ${id} did not load, showing English`, e)
+  }
+}
+
+/** Resolves when the language in use at startup is ready to draw. */
+export const localeReady = loadDict(get(locale))
+locale.subscribe((id) => void loadDict(id))
 
 /**
- * @param {string} loc @param {string} key @param {Record<string, unknown>} [vars]
+ * @param {Record<string, string> | undefined} dict @param {string} key @param {Record<string, unknown>} [vars]
  */
-function translate(loc, key, vars) {
-  const s = DICT[loc]?.[key] ?? DICT.en[key] ?? key
+function translate(dict, key, vars) {
+  const s = dict?.[key] ?? en[key] ?? key
   return vars ? s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? `{${k}}`)) : s
 }
 
@@ -72,7 +94,7 @@ function translate(loc, key, vars) {
  * `{$t('greeting', { name })}`. Re-runs when the locale changes.
  * @type {import('svelte/store').Readable<(key: string, vars?: Record<string, unknown>) => string>}
  */
-export const t = derived(locale, ($loc) => (key, vars) => translate($loc, key, vars))
+export const t = derived([locale, dicts], ([$loc, $dicts]) => (key, vars) => translate($dicts[$loc], key, vars))
 
 /**
  * Translator with a fallback: `$tx('cmd.SQL editor', 'SQL editor')` is the
@@ -80,7 +102,7 @@ export const t = derived(locale, ($loc) => (key, vars) => translate($loc, key, v
  * key). For text keyed by its own English, like command names.
  * @type {import('svelte/store').Readable<(key: string, fallback: string, vars?: Record<string, unknown>) => string>}
  */
-export const tx = derived(locale, ($loc) => (key, fallback, vars) => {
-  const s = DICT[$loc]?.[key] ?? DICT.en[key] ?? fallback
+export const tx = derived([locale, dicts], ([$loc, $dicts]) => (key, fallback, vars) => {
+  const s = $dicts[$loc]?.[key] ?? en[key] ?? fallback
   return vars ? s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? `{${k}}`)) : s
 })
