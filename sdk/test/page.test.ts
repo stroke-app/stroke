@@ -48,7 +48,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     const errors: string[] = []
     p.on('pageerror', (e: Error) => errors.push(e.message))
     p.on('console', (m: any) => m.type() === 'error' && !/status of 4/.test(m.text()) && errors.push(m.text()))
-    await p.goto(`http://127.0.0.1:${(server.address() as any).port}/admin/db${path}`)
+    await p.goto(`http://127.0.0.1:${(server.address() as any).port}/admin/db${path}`, { timeout: 15_000 })
     const view = '.view:not([hidden]) '
     /** The element of a cell, by row number and column name. */
     const cell = async (row: number, name: string) => {
@@ -163,6 +163,52 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.click('.tabs [role=tab] >> nth=1')
     await ready()
     await p.context().close()
+  })
+
+  it('keeps edits with their rows while the list is saved and read again', async () => {
+    const { p, cell, ready, done, get, db, view } = await open('?table=users')
+    await ready()
+    db.exec('update users set age = 100 - id')
+    // Sorted by what is about to change, so the rows trade places.
+    await p.locator(`${view}.gh .gc`, { hasText: 'age' }).click()
+    await eventually(async () => assert.equal(await (await cell(1, 'age')).textContent(), '-2900'))
+    // Held back until the test lets them go, so nothing here depends on how fast a browser types.
+    const letGo: Record<string, () => void> = {}
+    for (const call of ['save', 'rows']) {
+      const wait = new Promise<void>((x) => (letGo[call] = x))
+      await p.route(`**/api/${call}`, async (r: any) => { await wait; await r.continue().catch(() => {}) })
+    }
+    const edit = async (row: number, name: string, text: string) => {
+      const id = Number(await (await cell(row, 'id')).textContent())
+      await (await cell(row, name)).dblclick()
+      await p.keyboard.press('Control+a')
+      await p.keyboard.type(text)
+      return id
+    }
+    const top = await edit(1, 'age', '999')
+    await p.keyboard.press('Enter')
+    const saved = p.waitForResponse('**/api/save')
+    const reading = p.waitForRequest('**/api/rows')
+    await p.keyboard.press('Control+s')
+    const a = await edit(3, 'name', 'while saving')
+    await p.keyboard.press('Enter')
+    letGo.save!()
+    await saved
+    await reading
+    const b = await edit(5, 'name', 'while loading')
+    await p.keyboard.press('Enter')
+    const c = await edit(8, 'name', 'open all along')
+    letGo.rows!()
+    await eventually(async () => assert.notEqual(Number(await (await cell(1, 'id')).textContent()), top))
+    await p.keyboard.press('Enter')
+    assert.equal(await p.textContent(`${view}.savebar b`), '3')
+    assert.equal(get(`select age from users where id = ${top}`).age, 999)
+    await p.unrouteAll({ behavior: 'ignoreErrors' })
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector(`${view}.savebar`, { state: 'detached' })
+    assert.deepEqual([a, b, c].map((id) => get(`select name from users where id = ${id}`).name), ['while saving', 'while loading', 'open all along'])
+    assert.equal(get("select count(*) n from users where name like 'while%' or name like 'open%'").n, 3)
+    await done()
   })
 
   // WebKit without a window has no clipboard to paste from.

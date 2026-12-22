@@ -146,7 +146,7 @@ export class Grid {
       if (!this.height && this.root.clientHeight) this.root.scrollTo(this.place[1], this.place[0])
       this.height = this.root.clientHeight
       this.width = this.root.clientWidth
-      this.queue()
+      this.now()
     })
     this.observer.observe(this.root)
   }
@@ -173,6 +173,8 @@ export class Grid {
       this.focus = this.anchor = null
     }
     this.refresh()
+    // Now and not in the next frame: a click in between would land on a row that isn't the one on screen.
+    this.now()
   }
 
   setSort(s: Sort[]): void {
@@ -200,10 +202,13 @@ export class Grid {
   }
 
   private queue() {
-    this.frame ||= requestAnimationFrame(() => {
-      this.frame = 0
-      this.draw()
-    })
+    this.frame ||= requestAnimationFrame(() => this.now())
+  }
+
+  private now() {
+    cancelAnimationFrame(this.frame)
+    this.frame = 0
+    this.draw()
   }
 
   private measure() {
@@ -240,6 +245,8 @@ export class Grid {
   }
 
   private draw() {
+    // Not measured yet, or behind another tab. The observer draws it as soon as it has a size.
+    if (!this.height) return
     const { scrollTop, scrollLeft } = this.root
     const n = this.src.count()
     const cols = this.order.length

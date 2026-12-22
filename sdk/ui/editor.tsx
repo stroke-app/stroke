@@ -214,7 +214,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
       const s = statement()
       return s ? { text: s.text, from: s.from } : { text: '', from: 0 }
     },
-    focus: () => ta.current!.focus({ preventScroll: true }),
+    focus: () => ta.current?.focus({ preventScroll: true }),
     show: (n) => {
       const e = ta.current!
       e.focus()
@@ -236,8 +236,10 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
   const l0 = s ? text.value.slice(0, s.from).split('\n').length : 1
   const l1 = s ? l0 + s.text.split('\n').length - 1 : 1
   const moved = () => {
-    at.value = ta.current!.selectionStart
-    shared?.select?.(ta.current!.selectionStart, ta.current!.selectionEnd)
+    // The key that closed the tab comes up after it is gone.
+    if (!ta.current) return
+    at.value = ta.current.selectionStart
+    shared?.select?.(ta.current.selectionStart, ta.current.selectionEnd)
   }
   /** Where a place in the text is on the page. */
   const spot = (n: number) => {

@@ -1,5 +1,5 @@
 /** One table: its rows, filters, edits and structure. */
-import { batch, signal, useSignal, useSignalEffect } from '@preact/signals'
+import { batch, effect, signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { Cell, Column, Filter, FilterOp } from '../src/protocol.ts'
@@ -110,7 +110,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     return () => { stop?.(); g.destroy() }
   }, [m])
 
-  useSignalEffect(() => {
+  // Not useSignalEffect, which waits for a frame: a click in between would land on a row that isn't the one on screen.
+  useEffect(() => effect(() => {
     m.fresh.value
     const by = new Map(m.columns.map((c) => [c.name, c]))
     const refs = new Set(m.table?.foreignKeys.flatMap((f) => f.columns) ?? [])
@@ -120,7 +121,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const kept = read<string[]>(`${host.place}:hide:${tab.id}`, [])
     if (kept.length) g.setHidden((hidden.value = new Set(kept.map((n) => m.names.indexOf(n)).filter((i) => i >= 0))))
     g.setSort(m.sort.peek())
-  })
+  }), [m])
   useSignalEffect(() => { m.tick.value; grid.current?.refresh() })
   // Rows changed elsewhere, or could not be read: read them again once this is in front, unless there are edits to keep.
   const seen = useRef(touched.peek())
@@ -166,7 +167,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     review.value = null
     void m.save().then((ok) => {
       if (ok) live?.changed(`${tab.schema}.${tab.name}`)
-      grid.current?.root.focus({ preventScroll: true })
+      // From the button, which is gone now. Not from the next cell, if someone is typing there already.
+      if (document.activeElement === document.body) grid.current?.root.focus({ preventScroll: true })
     })
   }
   useEffect(() => {
@@ -202,6 +204,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const col = column(c)
     if (!m.editable && !(m.rows.length && key === undefined)) return void toast(m.why)
     let v: Cell | undefined
+    const now = m.hold(p.r)
+    const put = (x: Cell) => { const r = now(); r < 0 ? complain('Not kept', 'That row is no longer in this list.') : m.put([[r, c, x]]) }
     try {
       v = await m.whole(p.r, c)
     } catch (e) {
@@ -213,8 +217,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     if (options && !locked && key === undefined) {
       const o = g.layer.getBoundingClientRect()
       return openMenu({ x: o.left + box.x, y: o.top + box.y + box.height }, () => [
-        ...options.map((x) => ({ label: x, checked: isBool(col) ? v != null && String(truthy(v)) === x : v === x, run: () => m.put([[p.r, c, isBool(col) ? x === 'true' : x]]) })),
-        ...(col?.nullable ? ['-' as const, { label: 'NULL', checked: v === null, run: () => m.put([[p.r, c, null]]) }] : []),
+        ...options.map((x) => ({ label: x, checked: isBool(col) ? v != null && String(truthy(v)) === x : v === x, run: () => put(isBool(col) ? x === 'true' : x) })),
+        ...(col?.nullable ? ['-' as const, { label: 'NULL', checked: v === null, run: () => put(null) }] : []),
       ], options.length > 8)
     }
     const text = key ?? (v == null ? '' : pretty(show(v), col?.type))
@@ -240,7 +244,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       const t = area.value
       area.remove()
       live?.publish({ editing: null })
-      if (keep && !locked && (t !== text || key !== undefined)) m.put([[p.r, c, value(c, t)]])
+      if (keep && !locked && (t !== text || key !== undefined)) put(value(c, t))
       g.root.focus({ preventScroll: true })
       if (dr || dc) g.go({ r: p.r + dr, c: p.c + dc })
     }
@@ -604,13 +608,15 @@ function Field({ m, r, c, name }: { m: Rows; r: number; c: number; name: string 
   const box = useRef<HTMLTextAreaElement>(null)
   // Drawn again while someone types in it: what they typed stays.
   const typing = box.current && box.current === document.activeElement
+  const now = useRef(() => r)
+  const put = (x: Cell) => { if (now.current() >= 0) m.put([[now.current(), c, x]]) }
   return (
     <label class={`f${st.includes('e') ? ' edited' : ''}`}>
       <span><b class="mono">{name}</b><small>{tidy(col?.type ?? '')}</small>
         {st.includes('c') && <button type="button" class="link" onClick={() => void m.whole(r, c).then(() => m.tick.value++, (e) => complain('Not loaded', e))}>Load all of it</button>}
         {!locked && col?.nullable && v !== null && <button type="button" class="link" onClick={() => m.put([[r, c, null]])}>Set NULL</button>}</span>
       <textarea ref={box} class="box mono" autocomplete="off" rows={lines} spellcheck={false} value={typing ? box.current!.value : text} readOnly={locked || st.includes('c')} placeholder={v === undefined ? (col?.default ? `default: ${col.default}` : blank(col)) : v === null ? 'NULL' : ''}
-        onChange={(e) => { const t = e.currentTarget.value; if (t !== text) m.put([[r, c, t === '' && col?.nullable && !isText(col) ? null : t]]) }} />
+        onFocus={() => (now.current = m.hold(r))} onChange={(e) => { const t = e.currentTarget.value; if (t !== text) put(t === '' && col?.nullable && !isText(col) ? null : t) }} />
     </label>
   )
 }

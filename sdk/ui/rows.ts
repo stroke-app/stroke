@@ -91,9 +91,12 @@ export class Rows {
     try {
       const r = await api.rows({ ...this.scope(), limit, sort: this.sort.value }, busy.signal)
       if (busy.signal.aborted) return
+      // Edits made while this was on its way belong to rows, not to places in the list.
+      const held = [...new Set([...this.edits.keys(), ...this.gone])].filter((id) => id >= 0).map((id) => [id, this.keyText(id)] as const)
       this.names = r.columns
       this.kept = keep
       this.rows = r.rows
+      if (held.length) this.follow(held)
       this.cut = new Set((r.cut ?? []).map((x) => x.join()))
       this.done = r.rows.length < limit
       this.error.value = ''
@@ -110,6 +113,26 @@ export class Rows {
     } finally {
       if (this.busy === busy) this.busy = null
     }
+  }
+  private follow(held: (readonly [number, string])[]) {
+    const now = new Map(this.rows.map((_, i) => [this.keyText(i), i]))
+    const edits = new Map([...this.edits].filter(([id]) => id < 0))
+    const gone = new Set<number>()
+    let lost = 0
+    for (const [id, key] of held) {
+      const to = now.get(key)
+      const e = this.edits.get(id)
+      if (to === undefined) lost++
+      else {
+        if (e) edits.set(to, e)
+        if (this.gone.has(id)) gone.add(to)
+      }
+    }
+    this.edits = edits
+    this.gone = gone
+    this.undo = []
+    this.changed()
+    if (lost) complain('An edit was dropped', 'Its row is no longer in this list.')
   }
   /** Columns as the rows have them, which for an older bridge may be all there is. */
   names: string[] = []
@@ -188,13 +211,29 @@ export class Rows {
     return Object.fromEntries(this.key.map((k) => [k, this.rows[id]![this.names.indexOf(k)]]))
   }
 
+  private keyText(id: number) {
+    return JSON.stringify(Object.values(this.keyFor(id)))
+  }
+  /** Follows a row while the list may be read again under it: gives where it is in the grid now, or -1. */
+  hold(r: number): () => number {
+    const id = this.row(r)
+    const row = this.rows[id]
+    const key = row && this.keyText(id)
+    return () => {
+      if (id < 0) return this.added.indexOf(id)
+      const i = this.rows[id] === row ? id : this.rows.findIndex((_, x) => this.keyText(x) === key)
+      return i < 0 ? -1 : i + this.added.length
+    }
+  }
+
   /** The whole value, fetched when only the start of it is here. */
   async whole(r: number, c: number): Promise<Cell | undefined> {
     const id = this.row(r)
     if (this.cut.has(`${id},${c}`) && this.edits.get(id)?.[this.names[c]!] === undefined) {
       if (!this.key.length) throw new Error('Only the start of this value is loaded, and without a primary key the rest can only be read with SQL.')
-      this.rows[id]![c] = await api.cell(this.schema, this.name, this.keyFor(id), this.names[c]!)
-      this.cut.delete(`${id},${c}`)
+      const row = this.rows[id]!
+      row[c] = await api.cell(this.schema, this.name, this.keyFor(id), this.names[c]!)
+      if (this.rows[id] === row) this.cut.delete(`${id},${c}`)
     }
     return this.cell(r, c)
   }
@@ -215,7 +254,8 @@ export class Rows {
       const id = this.row(r)
       const n = this.names[c]
       const col = this.columns.find((x) => x.name === n)
-      if (!n || !col || col.generated) continue
+      if (r < 0 || !n || !col || col.generated) continue
+      if (id < 0 && this.saving.peek()) return toast('That row is being saved')
       const e = this.edits.get(id) ?? {}
       before.push([id, n, n in e, e[n]])
       const was = this.original(id, c)
@@ -291,10 +331,28 @@ export class Rows {
     this.saving.value = true
     // What was wrong the last time is no longer news.
     toasts.value = toasts.value.filter((t) => !t.bad)
+    const sent = new Map([...this.edits].map(([id, e]) => [id, { ...e }]))
+    const { gone, added } = this
     try {
       await api.save(changes)
       const counted = changes.some((c) => c.op !== 'update')
-      this.discard()
+      // Only what was sent is done with. What was typed since stays.
+      for (const [id, was] of sent) {
+        const row = this.rows[id]
+        const e = this.edits.get(id) ?? {}
+        for (const n in was) {
+          const c = this.names.indexOf(n)
+          if (!(n in e)) e[n] = row?.[c]
+          else if (e[n] === was[n]) delete e[n]
+          if (row) row[c] = was[n] as Cell
+        }
+        if (Object.keys(e).length && row && !gone.has(id)) this.edits.set(id, e)
+        else this.edits.delete(id)
+      }
+      this.gone = new Set([...this.gone].filter((id) => !gone.has(id)))
+      this.added = this.added.filter((id) => !added.includes(id))
+      this.undo = []
+      this.changed()
       await this.reload(true)
       toast(`Saved ${changes.length} change${changes.length === 1 ? '' : 's'}`)
       if (counted) void reloadTables()

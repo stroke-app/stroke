@@ -26,7 +26,8 @@ const common = { platform: 'browser', transform: { target: 'es2023' }, plugins: 
 
 const ui = await rolldown({ ...common, input: 'ui/main.tsx', treeshake: true })
 const { output } = await ui.generate({ format: 'esm', minify: !dev, codeSplitting: false })
-const js = output[0].code
+// The notes for bundlers have done their work. After a word, as in `return`, a space has to stay.
+const js = output[0].code.replace(/(\w?)\/\* @__PURE__ \*\/ /g, (_, word) => (word ? `${word} ` : ''))
 // The same gzip, packed harder: 4% smaller for a second of build time.
 const packed = Buffer.from(await zopfli.gzipAsync(Buffer.from(js), { numiterations: 15 }))
 const name = `studio-${createHash('sha256').update(js).digest('hex').slice(0, 10)}.js`
