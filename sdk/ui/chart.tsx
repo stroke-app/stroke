@@ -10,20 +10,32 @@ const num = (v: Cell | undefined): number => (typeof v === 'number' ? v : typeof
 const DATE = /^\d{4}-\d\d(-\d\d([T ]\d\d:\d\d.*)?)?$/
 const day = (v: Cell | undefined) => (typeof v === 'string' && DATE.test(v) ? Date.parse(v.replace(' ', 'T').replace(/(:\d\d.*[+-]\d\d)$/, '$1:00')) : NaN)
 const all = (r: QueryResult, c: number, is: (v: Cell) => boolean) => {
-  const vs = r.rows.map((x) => x[c]!).filter((v) => v !== null)
-  return vs.length > 0 && vs.every(is)
+  let some = false
+  for (const row of r.rows) {
+    const v = row[c]!
+    if (v === null) continue
+    if (!is(v)) return false
+    some = true
+  }
+  return some
 }
 const MOST = 40
 
+type Plots = { xs: number[]; ys: number[] } | null
+const known = new WeakMap<QueryResult, Plots>()
+
 /** The columns that can be measured, and what they can be set against. */
-export function plots(r: QueryResult): { xs: number[]; ys: number[] } | null {
+export function plots(r: QueryResult): Plots {
   if (r.rows.length < 2 || r.columns.length < 2) return null
-  const cols = r.columns.map((_, i) => i)
-  const ys = cols.filter((c) => all(r, c, (v) => Number.isFinite(num(v))))
-  if (!ys.length) return null
-  // Dates first, then names, then numbers such as a year.
-  const rank = (c: number) => (all(r, c, (v) => day(v) === day(v)) ? 0 : ys.includes(c) ? 2 : 1)
-  return { xs: cols.toSorted((a, b) => rank(a) - rank(b)), ys }
+  let p = known.get(r)
+  if (p === undefined) {
+    // Dates first, then names, then numbers such as a year.
+    const rank = r.columns.map((_, c) => (all(r, c, (v) => day(v) === day(v)) ? 0 : all(r, c, (v) => Number.isFinite(num(v))) ? 2 : 1))
+    const ys = [...rank.keys()].filter((c) => rank[c] === 2)
+    p = ys.length ? { xs: [...rank.keys()].sort((a, b) => rank[a]! - rank[b]!), ys } : null
+    known.set(r, p)
+  }
+  return p
 }
 
 /** Round steps, so the lines sit at numbers people say. */

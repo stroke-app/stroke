@@ -149,7 +149,7 @@ function Side() {
         </button>
         <Btn icon="panel-left" label="Hide the sidebar" combo="Mod+B" onClick={() => set({ sidebar: false })} />
       </header>
-      <label class="field"><Icon name="search" /><input placeholder="Find a table" aria-label="Find a table" value={find.value} spellcheck={false} onInput={(e) => (find.value = e.currentTarget.value)}
+      <label class="field"><Icon name="search" /><input autocomplete="off" placeholder="Find a table" aria-label="Find a table" value={find.value} spellcheck={false} onInput={(e) => (find.value = e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && hits[0] && q) { openTable(hits[0].schema, hits[0].name); find.value = ''; e.currentTarget.blur() }
           else if (e.key === 'Escape') { find.value = ''; e.currentTarget.blur() }
@@ -326,7 +326,7 @@ function Palette() {
   useEffect(() => { list.current?.children[i]?.scrollIntoView({ block: 'nearest' }) })
   return (
     <Dialog title="Go to anything" close={shut} class="palette">
-      <label class="field"><Icon name="search" /><input autofocus role="combobox" aria-expanded="true" aria-controls="sk-found" aria-activedescendant={`sk-f${i}`} placeholder="Tables, columns, queries, commands" aria-label="Go to anything" spellcheck={false} value={q.value} onInput={(e) => { q.value = e.currentTarget.value; at.value = 0 }}
+      <label class="field"><Icon name="search" /><input autofocus autocomplete="off" role="combobox" aria-expanded="true" aria-controls="sk-found" aria-activedescendant={`sk-f${i}`} placeholder="Tables, columns, queries, commands" aria-label="Go to anything" spellcheck={false} value={q.value} onInput={(e) => { q.value = e.currentTarget.value; at.value = 0 }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') at.value = (i + 1) % found.length
           else if (e.key === 'ArrowUp') at.value = (i - 1 + found.length) % found.length

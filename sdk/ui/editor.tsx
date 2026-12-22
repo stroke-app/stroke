@@ -5,7 +5,7 @@
  */
 import { useSignal } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useMemo, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { Dialect } from '../src/protocol.ts'
 import { splitSql } from '../src/sql.ts'
 import type { Cursor, SharedText } from './live.ts'
@@ -181,7 +181,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
     const all = splitSql(text.value, dialect())
     return all.find((s) => pos >= s.from && pos <= s.to + 1) ?? all.findLast((s) => s.to < pos) ?? all[0]
   }
-  useEffect(() => handle({
+  useLayoutEffect(() => handle({
     text: () => ta.current!.value,
     set: (s) => insert(0, ta.current!.value.length, s),
     picked() {

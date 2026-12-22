@@ -272,6 +272,17 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await shows(2, 'age', '77')
     assert.match(await p.locator('.inspect .f', { hasText: 'meta' }).locator('textarea').inputValue(), /\n {2}"n": 2\n/)
     assert.equal(await p.locator('.inspect .f', { hasText: 'twice' }).locator('textarea').getAttribute('readonly'), '')
+    // Drawn again halfway through a word: the word stays.
+    await f.fill('5')
+    await p.evaluate(() => (document.querySelector('.view:not([hidden]) [aria-label="Reload"], .view:not([hidden]) [aria-label^="Reload"]') as HTMLElement).click())
+    await p.waitForTimeout(150)
+    assert.equal(await f.inputValue(), '5')
+    // Typed, and then another row clicked: it belongs to the row it was typed in.
+    await f.fill('78')
+    await (await cell(4, 'name')).click()
+    await shows(2, 'age', '78')
+    await eventually(async () => assert.equal(await f.inputValue(), await (await cell(4, 'age')).textContent()))
+    assert.notEqual(await f.inputValue(), '78')
     await done()
   })
 
@@ -279,7 +290,9 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     const { p, ready, done, view, get } = await open('?table=users')
     await ready()
     await p.keyboard.press('Alt+n')
+    await p.keyboard.type('select 42')
     const ed = p.locator(`${view}textarea[aria-label=SQL]`)
+    assert.equal(await ed.inputValue(), 'select 42')
     await ed.fill('select name from users where id = 1;\n\nselect count(*) as n from posts;')
     await ed.press('Control+Enter')
     await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), '50'))

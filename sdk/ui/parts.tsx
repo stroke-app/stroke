@@ -98,7 +98,7 @@ export function Menu(): JSX.Element | null {
   return (
     <div class="veil" onMouseDown={(e) => e.target === e.currentTarget && shut(false)} onContextMenu={(e) => { e.preventDefault(); shut() }}>
       <div ref={box} class="menu" role="menu">
-        {m.search && <input class="find" placeholder="Find" aria-label="Find in the menu" value={typed.value} onInput={(e) => (typed.value = e.currentTarget.value)} />}
+        {m.search && <input class="find" autocomplete="off" placeholder="Find" aria-label="Find in the menu" value={typed.value} onInput={(e) => (typed.value = e.currentTarget.value)} />}
         <div class="items">
           {items.map((i, n) => i === '-' ? <hr key={n} /> : 'title' in i ? <p key={n}>{i.title}</p> : (
             <button key={n} type="button" role={i.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={i.checked} disabled={i.off} class={i.bad ? 'bad' : ''} tabIndex={-1}

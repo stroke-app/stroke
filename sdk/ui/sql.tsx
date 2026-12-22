@@ -1,7 +1,7 @@
 /** The SQL console. */
-import { batch, signal, useSignal, useSignalEffect, type Signal } from '@preact/signals'
+import { batch, signal, useSignal, type Signal } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useMemo, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 import type { QueryResult } from '../src/protocol.ts'
 import { kindOf, splitSql } from '../src/sql.ts'
 import { ApiError } from './api.ts'
@@ -97,7 +97,13 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
   ]
 
   useEffect(() => { if (!api.has('schema')) void learnAll() }, [])
-  useSignalEffect(() => { if (activeId.value === tab.id) requestAnimationFrame(() => ed.current?.focus()) })
+  const on = activeId.value === tab.id
+  useLayoutEffect(() => {
+    if (!on) return
+    // At once, so the first letters aren't lost, and again after a dialog that closes gives focus back.
+    ed.current!.focus()
+    requestAnimationFrame(() => ed.current?.focus())
+  }, [on])
   const drag = (e: MouseEvent) => {
     e.preventDefault()
     const b = root.current!.getBoundingClientRect()
@@ -150,7 +156,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
 }
 
 function Results({ r, name, chart }: { r: QueryResult; name: string; chart: Signal<boolean> }) {
-  const can = useMemo(() => plots(r), [r])
+  const can = plots(r)
   const holder = useRef<HTMLDivElement>(null)
   const grid = useRef<Grid | null>(null)
   const types = r.types?.map(tidy) ?? []
@@ -164,6 +170,7 @@ function Results({ r, name, chart }: { r: QueryResult; name: string; chart: Sign
       edit: (p, box) => {
         const v = r.rows[p.r]![p.c]
         const area = document.createElement('textarea')
+        area.autocomplete = 'off'
         area.className = 'edit long'
         area.readOnly = true
         area.value = v == null ? '' : pretty(show(v), types[p.c])

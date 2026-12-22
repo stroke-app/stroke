@@ -420,6 +420,8 @@ export class Grid {
       return
     }
     if (e.button !== 0 || t.closest('.edit')) return
+    // Whatever is being typed elsewhere is finished before the row under it changes.
+    this.root.focus({ preventScroll: true })
     const h = t.closest<HTMLElement>('[data-h]')
     if (h) return this.on.sort?.(this.order[Number(h.dataset.h)]!, e.shiftKey)
     if (t.closest('.gh')) return this.src.count() ? this.selectRows(0, this.src.count() - 1) : undefined

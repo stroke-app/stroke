@@ -219,6 +219,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     }
     const text = key ?? (v == null ? '' : pretty(show(v), col?.type))
     const area = document.createElement('textarea')
+    area.autocomplete = 'off'
     const long = text.includes('\n') || text.length * 7.4 > Math.max(260, box.width) || /json/i.test(col?.type ?? '')
     area.className = `edit${long ? ' long' : ''}`
     area.value = text
@@ -475,7 +476,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
               {api.has('where') && api.has('filters')
                 ? <button type="button" class="kind" title={sqlWhere.value ? 'Search as text' : 'Write a condition in SQL'} onClick={flip}>{sqlWhere.value ? 'WHERE' : <Icon name="search" />}</button>
                 : <Icon name="search" />}
-              <input id={fieldId} key={String(sqlWhere.value)} spellcheck={false} defaultValue={sqlWhere.value ? m.where.peek() : m.search.peek()}
+              <input id={fieldId} autocomplete="off" key={String(sqlWhere.value)} spellcheck={false} defaultValue={sqlWhere.value ? m.where.peek() : m.search.peek()}
                 placeholder={sqlWhere.value ? "status = 'paid' and total > 100" : api.has('filters') ? 'Search rows' : 'SQL condition'} aria-label={sqlWhere.value ? 'Condition in SQL' : 'Search rows'}
                 onInput={(e) => { if (!sqlWhere.value && api.has('filters')) onSearch(e.currentTarget.value) }}
                 onKeyDown={(e) => {
@@ -566,7 +567,7 @@ function FilterPop({ at, draft, columns, close, apply }: { at: { x: number; y: n
       <form class="menu filter" style={{ left: `${Math.max(8, Math.min(at.x, innerWidth - 320))}px`, top: `${at.y}px` }} onSubmit={(e) => { e.preventDefault(); apply(none ? { column: f.column, op: f.op } : f) }} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }}>
         <div class="row"><b class="mono">{f.column}</b>
           <select aria-label="How to compare" value={f.op} onChange={(e) => { draft.value = { ...f, op: e.currentTarget.value as FilterOp }; input.current?.focus() }}>{ops.map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}</select></div>
-        {!none && <input ref={input} class="box mono" aria-label="Value" list={options ? 'sk-options' : undefined} value={String(f.value ?? '')} placeholder={f.op === 'in' ? 'one, two, three' : col?.type ? tidy(col.type) : 'value'} onInput={(e) => (draft.value = { ...f, value: e.currentTarget.value })} />}
+        {!none && <input ref={input} autocomplete="off" class="box mono" aria-label="Value" list={options ? 'sk-options' : undefined} value={String(f.value ?? '')} placeholder={f.op === 'in' ? 'one, two, three' : col?.type ? tidy(col.type) : 'value'} onInput={(e) => (draft.value = { ...f, value: e.currentTarget.value })} />}
         {options && <datalist id="sk-options">{options.map((o) => <option key={o} value={o} />)}</datalist>}
         <div class="row"><span class="gap" /><Btn onClick={close}>Cancel</Btn><button type="submit" class="b main">Apply</button></div>
       </form>
@@ -583,7 +584,7 @@ function Inspector({ m, r }: { m: Rows; r: number }) {
     <aside class="inspect" aria-label="Row details">
       <header><b>{id === null ? 'Row' : id < 0 ? 'New row' : `Row ${m.label(r)}`}</b><span class="gap" /><Btn icon="x" label="Close" onClick={() => set({ inspector: false })} /></header>
       {id === null ? <p class="quiet">Pick a row to see all of it.</p> : <div class="fields">
-        {m.names.map((name, c) => <Field key={`${id}:${name}`} m={m} r={r} c={c} name={name} />)}
+        {m.names.map((name, c) => <Field key={name} m={m} r={r} c={c} name={name} />)}
         {api.has('filters') && m.pointers(id).length > 0 && <section>
           <h3>Points here</h3>
           {m.pointers(id).map((x) => <button key={x.name + x.columns} type="button" class="to" onClick={() => openTable(x.schema, x.name, { filters: x.filters })}><Icon name="table" /><span>{x.name}</span><small>{x.columns.join(', ')}</small><Icon name="arrow-up-right" /></button>)}
@@ -600,12 +601,15 @@ function Field({ m, r, c, name }: { m: Rows; r: number; c: number; name: string 
   const locked = !m.editable || !!col?.generated
   const text = v == null ? '' : pretty(show(v), col?.type)
   const lines = Math.min(12, Math.max(1, text.split('\n').length, Math.ceil(text.length / 38)))
+  const box = useRef<HTMLTextAreaElement>(null)
+  // Drawn again while someone types in it: what they typed stays.
+  const typing = box.current && box.current === document.activeElement
   return (
     <label class={`f${st.includes('e') ? ' edited' : ''}`}>
       <span><b class="mono">{name}</b><small>{tidy(col?.type ?? '')}</small>
         {st.includes('c') && <button type="button" class="link" onClick={() => void m.whole(r, c).then(() => m.tick.value++, (e) => complain('Not loaded', e))}>Load all of it</button>}
         {!locked && col?.nullable && v !== null && <button type="button" class="link" onClick={() => m.put([[r, c, null]])}>NULL</button>}</span>
-      <textarea class="box mono" rows={lines} spellcheck={false} value={text} readOnly={locked || st.includes('c')} placeholder={v === undefined ? (col?.default ? `default: ${col.default}` : blank(col)) : v === null ? 'NULL' : ''}
+      <textarea ref={box} class="box mono" autocomplete="off" rows={lines} spellcheck={false} value={typing ? box.current!.value : text} readOnly={locked || st.includes('c')} placeholder={v === undefined ? (col?.default ? `default: ${col.default}` : blank(col)) : v === null ? 'NULL' : ''}
         onChange={(e) => { const t = e.currentTarget.value; if (t !== text) m.put([[r, c, t === '' && col?.nullable && !isText(col) ? null : t]]) }} />
     </label>
   )
