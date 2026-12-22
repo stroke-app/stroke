@@ -85,10 +85,13 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
     await Promise.all(big.map((t) => one(highestRowid(t)).then((r) => (t.rows = Number(r.rows[0]?.[0] ?? 201)), () => (t.rows = null))))
   }
 
-  const changeStep = async (c: Change, plain?: boolean): Promise<Step> => {
+  const writeTo = async (c: Change) => {
     const t = await table(c.schema, c.table)
     if (t.kind === 'view') throw new StudioError(`${t.name} is a view.`)
-    if (c.op === 'insert') return insert(d, t, obj(c.values), plain)
+    return t
+  }
+  const changeStep = async (c: Change, plain?: boolean): Promise<Step> => {
+    const t = await writeTo(c)
     if (c.op === 'update') return update(d, t, obj(c.key), obj(c.set), plain)
     if (c.op === 'delete') return remove(d, t, obj(c.key), plain)
     throw new StudioError('Unknown change.')
@@ -141,7 +144,30 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
     async save(b: { changes: Change[]; dry?: boolean }, ran: (s: Ran[]) => void): Promise<{ rowCount: number; sql?: string[] }> {
       if (!Array.isArray(b.changes) || !b.changes.length || b.changes.length > 1000) throw new StudioError('Expected 1 to 1,000 changes.')
       const steps: Step[] = []
-      for (const c of b.changes) steps.push(await changeStep(obj(c) as unknown as Change, b.dry))
+      // Rows with the same columns go in together: a file of 1,000 is a few round trips, not 1,000.
+      const most = driver.textOnly ? 100 : d === 'sqlite' ? 900 : 5000
+      let batch: Values[] = []
+      let at = ''
+      let into: Change | undefined
+      const flush = async () => {
+        if (batch.length) steps.push(insert(d, await writeTo(into!), batch, b.dry))
+        batch = []
+      }
+      for (const x of b.changes) {
+        const c = obj(x) as unknown as Change
+        if (c.op !== 'insert') {
+          await flush()
+          steps.push(await changeStep(c, b.dry))
+          continue
+        }
+        const names = Object.keys(obj(c.values))
+        const same = JSON.stringify([c.schema, c.table, names])
+        if (same !== at || !names.length || (batch.length + 1) * names.length > most) await flush()
+        at = same
+        into = c
+        batch.push(c.values)
+      }
+      await flush()
       if (b.dry) return { sql: steps.map((s) => s.sql), rowCount: 0 }
       ran(steps)
       const done = await run(steps, 'write')

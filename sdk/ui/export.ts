@@ -16,6 +16,11 @@ export function ident(name: string): string {
   return q === '[' ? `[${name.replaceAll(']', ']]')}]` : `${q}${name.replaceAll(q, q + q)}${q}`
 }
 export const tableRef = (schema: string, name: string): string => (schema && !['public', 'main', 'dbo'].includes(schema) && schema !== info.value?.database ? `${ident(schema)}.${ident(name)}` : ident(name))
+/** As a person would type it: quotes only round a name that needs them. */
+export const typed = (schema: string, name: string): string => {
+  const one = (n: string) => (/^[a-z_][a-z0-9_]*$/.test(n) ? n : ident(n))
+  return tableRef(schema, '').length > 2 ? `${one(schema)}.${one(name)}` : one(name)
+}
 export function literal(v: Cell): string {
   if (v === null) return 'NULL'
   if (typeof v === 'number') return String(v)

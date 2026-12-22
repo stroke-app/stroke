@@ -208,6 +208,20 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       await assert.rejects(call('save', { changes: [{ op: 'delete', schema, table: 'v_users', key: { id: 1 } }] }), /view/)
     })
 
+    it('puts many rows in with few statements, all or none', async () => {
+      const add = (n: number, email: (i: number) => string) => Array.from({ length: n }, (_, i) => ({ op: 'insert', ...T, values: { email: email(i), ...(i % 400 === 399 ? { note: 'odd one out' } : {}) } }))
+      const before = (await call('count', { ...T, exact: true })).total
+      const start = performance.now()
+      assert.equal((await call('save', { changes: add(1000, (i) => `many${i}@x.io`) })).rowCount, 1000)
+      assert.ok(performance.now() - start < 3000)
+      assert.equal((await call('count', { ...T, exact: true })).total, before + 1000)
+      await assert.rejects(call('save', { changes: add(600, (i) => (i === 580 ? 'many1@x.io' : `more${i}@x.io`)) }))
+      assert.equal((await call('count', { ...T, exact: true })).total, before + 1000)
+      const dry = await call('save', { changes: add(3, (i) => `${i}`), dry: true })
+      assert.equal(dry.sql.length, 1)
+      await call('query', { sql: `delete from ${kind === 'postgres' ? `"${schema}".` : ''}users where email like 'many%'` })
+    })
+
     it('runs SQL and stops at the row limit', async () => {
       const r = await call('query', { sql: 'select id, email from users order by id;', max: 5 })
       assert.equal(r.rows.length, 5)

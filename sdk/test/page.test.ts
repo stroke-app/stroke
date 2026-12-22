@@ -273,7 +273,7 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
   it('exports every row', async () => {
     const { p, ready, done } = await open('?table=users')
     await ready()
-    await p.click('[aria-label=Export]')
+    await p.click('[aria-label="Export and import"]')
     const [file] = await Promise.all([p.waitForEvent('download'), p.click('.menu >> text=CSV')])
     const { readFileSync } = await import('node:fs')
     const csv = readFileSync(await file.path(), 'utf8')
@@ -281,6 +281,34 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     assert.equal(csv.trim().split('\n').length, 3001)
     assert.match(csv, /^2,user 2,2,0,"bio, ""2""","\{""n"":2\}",4$/m)
     assert.match(csv, /z{3000}/, 'long values are whole')
+    await done()
+  })
+
+  it('imports CSV and JSON', async () => {
+    const { p, ready, done, get } = await open('?table=users')
+    await ready()
+    const give = async (name: string, body: string) => {
+      await p.click(`[aria-label="Export and import"]:visible`)
+      const [chooser] = await Promise.all([p.waitForEvent('filechooser'), p.click('.menu >> text=Import CSV or JSON')])
+      await chooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(body) })
+      await p.waitForSelector('dialog.import')
+    }
+    const rows = Array.from({ length: 2500 }, (_, i) => `"new, ${i}",${i % 80},${i % 2 ? 'yes' : 'no'},${i === 0 ? '""' : ''}`)
+    await give('people.csv', `\ufeffName;AGE;vip;bio\r\n${rows.join('\r\n').replaceAll(',yes,', ';yes;').replaceAll(',no,', ';no;').replace(/",(\d+);/g, '";$1;')}\r\n`)
+    assert.match(await p.textContent('dialog.import'), /people\.csv, 2,500 rows/)
+    await p.click('dialog.import .main')
+    await p.waitForSelector('text=Imported 2,500 rows')
+    assert.deepEqual({ ...get("select count(*) n, sum(vip) v, sum(bio is null) b from users where name like 'new, %'") }, { n: 2500, v: 1250, b: 2499 })
+    await eventually(async () => assert.match(await p.textContent('.view:not([hidden]) footer'), /5,500/))
+    await give('more.json', JSON.stringify([{ name: 'json one', meta: { a: [1] }, extra: 1 }, { name: 'json two', age: 4 }]))
+    await p.click('dialog.import .main')
+    await p.waitForSelector('text=Imported 2 rows')
+    assert.deepEqual({ ...get("select meta, age from users where name = 'json one'") }, { meta: '{"a":[1]}', age: null })
+    // A name is required, so nothing of this goes in.
+    await give('bad.json', '[{"id":90001,"name":"fine"},{"id":1,"name":"taken"}]')
+    await p.click('dialog.import .main')
+    await p.waitForSelector('text=Nothing was imported')
+    assert.equal(get('select count(*) n from users where id = 90001').n, 0)
     await done()
   })
 

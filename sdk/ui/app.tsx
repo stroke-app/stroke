@@ -7,6 +7,8 @@ import { Diagram } from './diagram.tsx'
 import { Btn, Dialog, Icon, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
 import type { IconName } from './icons.ts'
 import { loadQueries, savedQueries, SqlTab } from './sql.tsx'
+import { typed } from './export.ts'
+import { Import, pickFile } from './import.tsx'
 import { active, activeId, api, close, complain, drop, failure, findRef, host, idOf, info, load, needsLogin, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, set, settings, tables, tabs, toast, toasts, unsaved, write, type Tab } from './state.ts'
 import { TableTab } from './table.tsx'
 import { themeMenu, THEMES } from './theme.ts'
@@ -77,6 +79,7 @@ export function App(): JSX.Element {
       {needsLogin.value && <Dialog title="Signed out" close={() => (needsLogin.value = false)} class="again"><Login again /></Dialog>}
       {overlay.value === 'palette' && <Palette />}
       {overlay.value === 'keys' && <Shortcuts />}
+      <Import />
       <Menu />
       <Toasts />
     </>
@@ -163,10 +166,29 @@ function Side() {
   )
 }
 
+/** Commands that change the database are written for you, not run. */
+const ddl = (text: string, title: string) => () => openSql(`${text}\n`, title)
+const newTable = (): void => {
+  const e = info.value?.engine
+  const id = e === 'postgres' ? 'bigint generated always as identity primary key' : e === 'mysql' ? 'bigint auto_increment primary key' : 'integer primary key'
+  const at = e === 'postgres' ? 'timestamptz not null default now()' : `${e === 'mysql' ? 'datetime' : 'text'} not null default current_timestamp`
+  ddl(`create table ${typed(schema.value, 'new_table')} (\n  id ${id},\n  name ${e === 'mysql' ? 'varchar(255)' : 'text'} not null,\n  created_at ${at}\n);`, 'New table')()
+}
+const canDdl = () => !!api?.canEdit && api.has('query') && /postgres|mysql|sqlite/.test(info.value?.engine ?? '')
 const tableMenu = (t: SchemaTable): MenuEntry[] => [
   { label: 'Open', icon: 'table', run: () => openTable(t.schema, t.name) },
-  ...(api.has('query') ? [{ label: 'Query it', icon: 'terminal' as const, run: () => openSql(`select *\nfrom ${/^[a-z_][a-z0-9_]*$/.test(t.name) ? t.name : JSON.stringify(t.name)}\nlimit 100;\n`, t.name) }] : []),
+  ...(api.has('query') ? [{ label: 'Query it', icon: 'terminal' as const, run: () => openSql(`select *\nfrom ${typed(t.schema, t.name)}\nlimit 100;\n`, t.name) }] : []),
   { label: 'Copy name', icon: 'copy', run: () => void navigator.clipboard.writeText(t.name) },
+  ...(api.has('save') && t.kind === 'table' ? [{ label: 'Import CSV or JSON', icon: 'upload' as const, run: () => pickFile(t.schema, t.name) }] : []),
+  ...(canDdl() ? [
+    { title: 'Written as SQL for you to run' },
+    ...(t.kind === 'table' ? [
+      { label: 'Add a column', run: ddl(`alter table ${typed(t.schema, t.name)}\n  add column new_column text;`, `Alter ${t.name}`) },
+      { label: 'Rename', run: ddl(`alter table ${typed(t.schema, t.name)}\n  rename to ${typed('', `${t.name}_new`)};`, `Rename ${t.name}`) },
+      { label: 'Delete every row', bad: true, run: ddl(info.value?.engine === 'sqlite' ? `delete from ${typed(t.schema, t.name)};` : `truncate table ${typed(t.schema, t.name)};`, `Empty ${t.name}`) },
+    ] : []),
+    { label: `Drop the ${t.kind}`, bad: true, run: ddl(`drop ${t.kind} ${typed(t.schema, t.name)};`, `Drop ${t.name}`) },
+  ] : []),
 ]
 async function signOut() {
   try {
@@ -182,6 +204,7 @@ const mainMenu = (): MenuEntry[] => [
   ...(info.value?.user ? [{ title: `Signed in as ${info.value.user}` }] : []),
   { label: 'Go to anything', icon: 'search', hint: keys('Mod+K'), run: () => (overlay.value = 'palette') },
   { label: 'Reload the table list', icon: 'refresh-cw', run: () => void reloadTables() },
+  ...(canDdl() ? [{ label: 'New table', icon: 'plus' as const, run: newTable }] : []),
   { label: 'Theme', icon: 'palette', run: () => openMenu({ x: 12, y: 48 }, themeMenu) },
   { label: 'Keyboard shortcuts', icon: 'keyboard', hint: '?', run: () => (overlay.value = 'keys') },
   ...(host.links ?? []).map((l) => ({ label: l.label, icon: 'arrow-up-right' as const, run: () => void open(l.href, '_blank', 'noopener') })),
@@ -260,6 +283,7 @@ function Palette() {
     ...(api?.has('query') ? [{ label: 'New SQL console', icon: 'terminal' as const, run: () => openSql() }] : []),
     { label: `Diagram of ${schema.value}`, icon: 'workflow', run: () => openDiagram(schema.value) },
     { label: 'Reload the table list', icon: 'refresh-cw', run: () => void reloadTables() },
+  ...(canDdl() ? [{ label: 'New table', icon: 'plus' as const, run: newTable }] : []),
     { label: 'Keyboard shortcuts', icon: 'keyboard', run: () => (overlay.value = 'keys') },
     { label: settings.value.sidebar ? 'Hide the sidebar' : 'Show the sidebar', icon: 'panel-left', run: () => set({ sidebar: !settings.value.sidebar }) },
     ...THEMES.map((t): Entry => ({ label: `Theme: ${t.label}`, icon: 'palette', run: () => set({ theme: t.id }) })),

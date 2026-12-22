@@ -133,6 +133,8 @@ function add(t: Tab) {
 }
 
 /** Tabs with edits that aren't saved say so before they close. */
+/** Goes up when rows may have changed outside their own tab: an import, or SQL that writes. */
+export const touched: Signal<number> = signal(0)
 export const unsaved: Signal<Record<string, number>> = signal({})
 export function close(id: string): void {
   const n = unsaved.value[id]

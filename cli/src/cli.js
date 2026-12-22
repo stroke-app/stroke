@@ -3,7 +3,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { findConnection, engineOf, redact, URL_KEYS } from './find.js'
 import { installedScheme, appLink, openUrl } from './app.js'
-import { openEngine } from './engines.js'
+import { openEngine, openStudio } from './engines.js'
 import { startBridge, studioUrl, makeRoutes, STUDIO_ORIGIN } from './bridge.js'
 import { newShare, shareUrl, startRelayHost } from './relay.js'
 
@@ -154,9 +154,10 @@ export async function main(argv) {
     return 1
   }
   quietSqliteWarning()
-  let db
+  let db, page
   try {
     db = await openEngine(engine, found.uri)
+    page = await openStudio(engine, found.uri, { write: true })
   } catch (e) {
     console.error(`Could not connect: ${e instanceof Error ? e.message : e}`)
     return 1
@@ -165,6 +166,7 @@ export async function main(argv) {
   const studio = process.env.STROKE_STUDIO_URL || `${STUDIO_ORIGIN}/studio`
   const bridge = await startBridge({
     engine: db,
+    studio: page,
     name,
     origins: [new URL(studio).origin],
     port: values.port ? Number(values.port) : 0,
@@ -179,14 +181,16 @@ export async function main(argv) {
   let relay = null
   /** @type {import('./engines.js').Engine | null} */
   let sharedDb = null
+  let sharedPage = page
   if (values.share) {
     try {
       // Its own connection, read-only unless --write: the engine itself
       // refuses writes, not just the routes.
       sharedDb = values.write ? db : await openEngine(engine, found.uri, { readOnly: true })
+      if (!values.write) sharedPage = await openStudio(engine, found.uri)
       const share = newShare()
       relay = await startRelayHost({
-        routes: makeRoutes({ engine: sharedDb, name, shared: true, write: !!values.write }),
+        routes: makeRoutes({ engine: sharedDb, studio: sharedPage, name, shared: true, write: !!values.write }),
         ...share,
         base: new URL(studio).origin,
         onStatus: (status, detail) => say(status === 'online' ? '  Sharing: online' : `  Sharing: ${detail ?? 'offline'}`),
@@ -210,6 +214,8 @@ export async function main(argv) {
   relay?.close()
   if (sharedDb && sharedDb !== db) await sharedDb.close().catch(() => {})
   await bridge.close()
+  if (sharedPage !== page) await sharedPage.close().catch(() => {})
+  await page.close().catch(() => {})
   await db.close().catch(() => {})
   console.log('\nStopped.')
   return 0

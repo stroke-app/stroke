@@ -571,4 +571,22 @@ export function openEngine(engine, uri, opts = {}) {
   return openSqlite(uri, opts)
 }
 
+/**
+ * The same database for the newer studio page. It opens its connections when
+ * the page first asks, so nothing is spent on people who use the old one.
+ * @param {'postgres' | 'mysql' | 'sqlite'} engine
+ * @param {string} uri
+ * @param {{ write?: boolean }} [opts]
+ * @returns {Promise<import('stroke-studio').Studio>}
+ */
+export async function openStudio(engine, uri, { write = false } = {}) {
+  const { createStudio } = await import('stroke-studio')
+  if (engine !== 'sqlite') return createStudio({ db: uri, auth: false, write })
+  const { DatabaseSync } = await import('node:sqlite')
+  // As above: read-only at the file, which no statement can undo.
+  const db = new DatabaseSync(uri, { readOnly: !write })
+  const studio = createStudio({ db, auth: false, write })
+  return { ...studio, close: async () => db.close() }
+}
+
 const READ_ONLY = 'This shared studio is read-only.'

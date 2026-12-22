@@ -85,6 +85,13 @@ export interface Studio {
   node: (req: any, res: any, next?: (error?: unknown) => void) => void
   /** For Fastify: `app.register(studio.fastify, { prefix: '/studio' })`. */
   fastify: (app: any, options: unknown, done: () => void) => void
+  /**
+   * One call without HTTP, for a page that reaches you over a socket or RPC
+   * (`mountStudio` in `stroke-studio/client` takes any transport). Nothing
+   * checks who is asking: do that before you call it. `write` is the option
+   * above unless it is given here.
+   */
+  call(name: string, body?: unknown, by?: { write?: boolean; user?: string }, context?: any): Promise<unknown>
   /** Closes connections the studio opened itself. */
   close(): Promise<void>
 }
@@ -146,15 +153,17 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
     return r === true ? { write } : { write: r.write ?? write, user: r.user }
   }
 
-  async function call(name: string, request: Request, context: Context, who: Access): Promise<unknown> {
+  async function read(request: Request): Promise<unknown> {
     const text = await request.text()
     if (text.length > MAX_BODY) throw new StudioError('That is too large to send at once.', 413)
-    let body: any
     try {
-      body = text ? JSON.parse(text) : {}
+      return text ? JSON.parse(text) : {}
     } catch {
       throw new StudioError('The body is not JSON.')
     }
+  }
+
+  async function call(name: string, body: any, context: Context, who: Access): Promise<unknown> {
     if (!body || typeof body !== 'object') throw new StudioError('Expected an object.')
     const e = await engine(context)
     if (!sql && (name === 'query' || body.where)) throw new StudioError('SQL is turned off in this studio.', 403)
@@ -219,7 +228,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
         const who = await access(request, context)
         if (who instanceof Response) return who
         if (!who) return reply({ error: gate ? 'Enter the password.' : 'Not signed in.', login: !!gate } satisfies ErrorBody, 401)
-        return reply(await call(api[1]!, request, context, who))
+        return reply(await call(api[1]!, await read(request), context, who))
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return reply({ error: 'Not found.' }, 404)
       const { page, script } = await import('./page.ts')
@@ -260,6 +269,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
       app.route({ method: ['GET', 'POST'], url: '/*', handler: handle })
       done()
     },
+    call: (name, body = {}, by, context) => call(name, body, context, { write: by?.write ?? write, user: by?.user }),
     async close() {
       await Promise.all([...urls.values()].map((e) => e.then((x) => x.close(), () => {})))
       urls.clear()

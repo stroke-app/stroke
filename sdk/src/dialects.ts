@@ -226,13 +226,15 @@ const writable = (t: Table, v: Values) => {
   return names
 }
 
-export function insert(d: Dialect, t: Table, values: Values, plain?: boolean): Step {
+/** One statement for all of `list`, which has the same columns in every row. */
+export function insert(d: Dialect, t: Table, list: Values[], plain?: boolean): Step {
   const p = new Params(d, plain)
-  const names = writable(t, values)
+  const names = writable(t, list[0]!)
   const into = `INSERT INTO ${from(d, t)}`
   if (!names.length) return { sql: `${into} ${d === 'mysql' ? '() VALUES ()' : 'DEFAULT VALUES'}`, params: [], expect: 1 }
-  const vals = names.map((n) => p.value(values[n], col(t, n)))
-  return { sql: `${into} (${names.map((n) => quote(d, n)).join(', ')}) VALUES (${vals.join(', ')})`, params: p.list, expect: 1 }
+  const cols = names.map((n) => col(t, n))
+  const rows = list.map((v) => `(${names.map((n, i) => p.value(v[n], cols[i]!)).join(', ')})`)
+  return { sql: `${into} (${names.map((n) => quote(d, n)).join(', ')}) VALUES ${rows.join(list.length > 1 && plain ? ',\n  ' : ', ')}`, params: p.list, expect: list.length }
 }
 
 export function update(d: Dialect, t: Table, key: Values, set: Values, plain?: boolean): Step {

@@ -9,7 +9,7 @@ import { Editor, dialect, type EditorHandle } from './editor.tsx'
 import { download, FORMATS, writer, type Format } from './export.ts'
 import { Grid, show } from './grid.ts'
 import { Btn, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
-import { activeId, api, complain, host, info, learnAll, read, reloadTables, tabs, toast, write, type Tab } from './state.ts'
+import { activeId, api, complain, host, info, learnAll, read, reloadTables, tabs, toast, write, touched, type Tab } from './state.ts'
 import { pretty, tidy } from './text.ts'
 
 interface Kept { sql: string; name?: string }
@@ -70,6 +70,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
     if (!wrap) remember(whole.text.trim())
     if (list.some((s) => /^(create|alter|drop|truncate|insert|delete|rename|comment)$/.test(kindOf(s.text, d).verb)) && !out.at(-1)?.error) {
       void reloadTables()
+      touched.value++
       host.live?.changed('')
     }
   }

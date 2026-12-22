@@ -612,7 +612,8 @@ export class Grid {
           d.textContent = m.typing
           d.classList.add('typing')
         }
-        flag(b.x, m.cell.r ? b.y - 15 : b.y + ROW, 'gt', m.typing !== null ? `${m.name} is typing` : m.name)
+        // One name at a time: the pointer's own tag is enough on the same cell.
+        if (m.typing !== null || m.pointer?.r !== m.cell.r || m.pointer.c !== m.cell.c) flag(b.x, m.cell.r ? b.y - 15 : b.y + ROW, 'gt', m.typing !== null ? `${m.name} is typing` : m.name)
       }
       if (m.pointer) {
         const b = this.box(m.pointer)
@@ -622,36 +623,46 @@ export class Grid {
   }
 }
 
-/** Text copied from a spreadsheet: tabs, new lines, and quotes round a cell that has either. */
-export function parseTsv(text: string): string[][] {
-  const rows: string[][] = [[]]
-  const s = text.replace(/\r\n?/g, '\n').replace(/\n$/, '')
-  // A single value may hold quotes and new lines of its own.
-  if (!s.includes('\t') && !s.startsWith('"') && !s.includes('\n')) return [[s]]
+/**
+ * Rows from text with `sep` between the values, and quotes round a value that
+ * holds one of its own. Nothing at all between two separators is null; `""` is
+ * an empty text.
+ */
+export function parseRows(text: string, sep: string): (string | null)[][] {
+  const rows: (string | null)[][] = [[]]
+  const s = text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').replace(/\n$/, '')
+  const stop = sep === '\t' ? /[\t\n]/g : new RegExp(`[${sep}\n]`, 'g')
   for (let i = 0; i <= s.length; ) {
-    let v = ''
+    let v: string | null = null
     if (s[i] === '"') {
+      v = ''
       let j = i + 1
-      for (; j < s.length; j++) {
-        if (s[j] === '"') {
-          if (s[j + 1] === '"') j++
-          else break
-        }
-        v += s[j]
+      for (;;) {
+        const q = s.indexOf('"', j)
+        v += s.slice(j, q < 0 ? s.length : q)
+        j = q < 0 ? s.length : q + 1
+        if (s[j] !== '"') break
+        v += '"'
+        j++
       }
-      i = j + 1
+      i = j
     }
-    const stop = /[\t\n]/g
     stop.lastIndex = i
     const m = stop.exec(s)
     const end = m ? m.index : s.length
-    v += s.slice(i, end)
+    if (end > i) v = (v ?? '') + s.slice(i, end)
     rows.at(-1)!.push(v)
     if (!m) break
     if (s[end] === '\n') rows.push([])
     i = end + 1
   }
   return rows
+}
+/** Text copied from a spreadsheet. */
+export function parseTsv(text: string): string[][] {
+  // A single value may hold quotes and new lines of its own.
+  if (!text.includes('\t') && !text.startsWith('"') && !/\n./.test(text)) return [[text.replace(/\r?\n$/, '')]]
+  return parseRows(text, '\t').map((r) => r.map((v) => v ?? ''))
 }
 
 export type { CellRef }

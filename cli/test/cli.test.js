@@ -202,6 +202,36 @@ test('share: read-only routes drop edits and keep reading SQL only', async () =>
   assert.equal(typeof rw['/update'], 'function')
 })
 
+test('the newer page gets its own calls, and the old ones stay as they were', async () => {
+  const { makeRoutes } = await import('../src/bridge.js')
+  const { openStudio } = await import('../src/engines.js')
+  const { DatabaseSync } = await import('node:sqlite')
+  const file = path.join(tmp(), 'a.db')
+  const made = new DatabaseSync(file)
+  made.exec("create table t(id integer primary key, name text); insert into t(name) values ('Ada'), ('Grace'), ('Edsger')")
+  made.close()
+  const engine = await openSqlite(file)
+  const page = await openStudio('sqlite', file, { write: true })
+  const rw = /** @type {Record<string, (b: any) => Promise<any>>} */ (makeRoutes({ engine, studio: page, name: 'mine' }))
+  const info = await rw['/info']({})
+  assert.equal(info.features.includes('edit'), true)
+  assert.equal(info.studio.name, 'mine')
+  assert.ok(info.studio.features.includes('save'))
+  const t = { schema: 'main', table: 't' }
+  assert.deepEqual((await rw['/studio/rows']({ ...t, limit: 10, search: 'grace' })).rows, [[2, 'Grace']])
+  await rw['/studio/save']({ changes: [{ op: 'update', ...t, key: { id: 1 }, set: { name: 'Ada L' } }, { op: 'delete', ...t, key: { id: 3 } }] })
+  assert.deepEqual((await rw['/rows']({ ...t, limit: 10 })).rows, [[1, 'Ada L'], [2, 'Grace']])
+
+  const reader = await openStudio('sqlite', file)
+  const ro = /** @type {typeof rw} */ (makeRoutes({ engine, studio: reader, name: 'mine', shared: true, write: false }))
+  assert.equal(ro['/studio/save'], undefined)
+  assert.equal((await ro['/info']({})).studio.readonly, true)
+  await assert.rejects(() => ro['/studio/query']({ sql: 'delete from t' }), /read-only/)
+  await reader.close()
+  await page.close()
+  await engine.close()
+})
+
 test('share: sealed calls round-trip with the link key and fail with another', async () => {
   const { newShare, importKey, seal, open, shareUrl } = await import('../src/relay.js')
   const a = newShare()

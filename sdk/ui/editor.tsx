@@ -250,7 +250,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
             } else return
             e.preventDefault()
           }} />
-        {others.value.map((o) => <span key={o.id} class="caret" style={{ ...spot(o.to), color: o.color }}><b style={{ background: o.color }}>{o.name}</b></span>)}
+        {others.value.map((o) => <span key={o.id} class={!text.value.slice(0, o.to).includes('\n') ? 'caret top' : 'caret'} style={{ ...spot(o.to), color: o.color }}><b style={{ background: o.color }}>{o.name}</b></span>)}
         {!text.value && <p class="hint">select * from {tables.value[0]?.name ?? 'table'}</p>}
       </div>
       {pop.value && <ul id="sk-complete" class="menu complete" role="listbox" ref={list} style={{ left: `${pop.value.x}px`, top: `${pop.value.y}px` }}>

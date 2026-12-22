@@ -8,7 +8,8 @@ import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './
 import type { CellRef } from './live.ts'
 import { Btn, Dialog, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
 import { Rows } from './rows.ts'
-import { api, activeId, complain, host, info, openTable, set, settings, toast, write, read, type Tab } from './state.ts'
+import { api, activeId, complain, host, info, openTable, set, settings, toast, touched, write, read, type Tab } from './state.ts'
+import { loadFile, pickFile } from './import.tsx'
 import { Structure } from './structure.tsx'
 import { isBool, isText, pretty, tidy, truthy } from './text.ts'
 
@@ -121,6 +122,13 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     g.setSort(m.sort.peek())
   })
   useSignalEffect(() => { m.tick.value; grid.current?.refresh() })
+  // Rows changed elsewhere: read them again once this is in front, unless there are edits to keep.
+  const seen = useRef(touched.peek())
+  useSignalEffect(() => {
+    if (activeId.value !== tab.id || seen.current === touched.value) return
+    seen.current = touched.value
+    if (!m.changes.peek()) void m.reload(true)
+  })
   // The grid is there for the keyboard as soon as its tab is.
   useSignalEffect(() => {
     if (activeId.value === tab.id && view.value === 'rows' && (document.activeElement === document.body || document.activeElement?.closest('.tabs,.side nav'))) requestAnimationFrame(() => grid.current?.root.focus({ preventScroll: true }))
@@ -487,14 +495,14 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
           <span class="gap" />
           {can && <Btn icon="plus" label="Add a row" onClick={() => { m.add(); grid.current!.root.scrollTop = 0; grid.current!.go({ r: 0, c: 0 }); grid.current!.root.focus() }}>Row</Btn>}
           <Btn icon="columns-3" label="Columns" on={hidden.value.size > 0} onClick={(e) => menuUnder(e, () => m.names.map((name, c) => ({ label: name, checked: !hidden.value.has(c), stay: true, run: () => hide(c) })), m.names.length > 10)} />
-          <Btn icon="download" label="Export" onClick={(e) => menuUnder(e, () => [{ title: total ? `All ${total.about ? 'about ' : ''}${plural(total.n, 'row')}${m.filters.value.length || m.search.value || m.where.value ? ' that match' : ''}` : 'All rows' }, ...FORMATS.map((f) => ({ label: f.label, run: () => void exportAll(f.id) }))])} />
+          <Btn icon="download" label="Export and import" onClick={(e) => menuUnder(e, () => [{ title: total ? `All ${total.about ? 'about ' : ''}${plural(total.n, 'row')}${m.filters.value.length || m.search.value || m.where.value ? ' that match' : ''}` : 'All rows' }, ...FORMATS.map((f) => ({ label: f.label, run: () => void exportAll(f.id) })), ...(can && api.has('save') ? [{ title: 'Into this table' }, { label: 'Import CSV or JSON', icon: 'upload' as const, run: () => pickFile(m.schema, m.name) }] : [])])} />
           <Btn icon="refresh-cw" label="Reload" class={m.loading.value ? 'spin' : ''} onClick={() => reload(true)} />
           <Btn icon="panel-right" label="Row details" combo="Space" on={settings.value.inspector} onClick={() => set({ inspector: !settings.value.inspector })} />
         </>}
       </div>
       <div class="split" hidden={view.value !== 'rows'}>
         <div class="pane">
-          <div class="holder" ref={holder} />
+          <div class="holder" ref={holder} onDragOver={(e) => { if (can) e.preventDefault() }} onDrop={(e) => { const f = e.dataTransfer?.files[0]; if (!can || !f) return; e.preventDefault(); void loadFile(f, m.schema, m.name) }} />
           {m.error.value ? <div class="note bad"><Icon name="triangle-alert" /><pre>{m.error.value}</pre><Btn onClick={() => void m.reload()}>Try again</Btn></div>
             : !m.loading.value && !m.count_() && <div class="note"><p>{m.filters.value.length || m.search.value || m.where.value ? 'Nothing matches.' : 'No rows yet.'}</p>{m.filters.value.length > 0 && <Btn onClick={() => { m.filters.value = []; void m.reload() }}>Clear the filters</Btn>}</div>}
           {n > 0 && <div class="savebar" role="status">

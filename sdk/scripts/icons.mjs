@@ -2,7 +2,7 @@
 // Usage: node scripts/icons.mjs <path to lucide-react>
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-const names = 'search table eye terminal x plus refresh-cw panel-left panel-right key-round arrow-up-right chevron-down play download trash-2 list-filter check copy palette history bookmark workflow undo-2 lock log-out columns-3 arrow-up arrow-down triangle-alert keyboard list-tree rows-3 minus scan pencil braces'.split(' ')
+const names = 'search table eye terminal x plus refresh-cw panel-left panel-right key-round arrow-up-right chevron-down play download trash-2 list-filter check copy palette history bookmark workflow undo-2 lock log-out columns-3 arrow-up arrow-down triangle-alert keyboard list-tree rows-3 minus scan pencil braces upload'.split(' ')
 const out = {}
 for (const n of names) {
   const { __iconNode: node } = await import(join(resolve(process.argv[2]), 'dist/esm/icons', `${n}.mjs`))
