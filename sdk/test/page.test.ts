@@ -1,6 +1,7 @@
 /**
  * The page in a real browser. It needs two paths, so it only runs when they are given:
  * TEST_PLAYWRIGHT=<folder of playwright-core> TEST_CHROME=<chrome> npm test
+ * With TEST_BROWSER=firefox or webkit it uses the copy Playwright installed.
  */
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
@@ -9,13 +10,14 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, before, describe, it } from 'node:test'
 import { createStudio } from '../src/index.ts'
 
-const { TEST_PLAYWRIGHT: lib, TEST_CHROME: executablePath } = process.env
+const { TEST_PLAYWRIGHT: lib, TEST_CHROME: executablePath, TEST_BROWSER: kind = 'chromium' } = process.env
+const chromium = kind === 'chromium'
 
-describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
+describe('page', { skip: !lib || (chromium && !executablePath), concurrency: 4 }, () => {
   let browser: any
   const servers: Server[] = []
   before(async () => {
-    browser = await createRequire(import.meta.url)(lib!).chromium.launch({ executablePath, args: ['--no-sandbox'] })
+    browser = await createRequire(import.meta.url)(lib!)[kind].launch(chromium ? { executablePath, args: ['--no-sandbox'] } : { firefoxUserPrefs: { 'dom.events.testing.asyncClipboard': true } })
   })
   after(async () => {
     await browser?.close()
@@ -38,7 +40,7 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     const server = createServer((q, r) => studio.node(q, r)).listen(0)
     servers.push(server)
     await new Promise((r) => server.once('listening', r))
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 760 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'], ...page })
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 760 }, acceptDownloads: true, ...(kind !== 'firefox' && { permissions: ['clipboard-read', ...(chromium ? ['clipboard-write'] : [])] }), ...page })
     const p = await ctx.newPage()
     p.setDefaultTimeout(4000)
     const errors: string[] = []
@@ -60,8 +62,18 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     const done = async () => { assert.deepEqual(errors, []); await ctx.close() }
     return { db, p, cell, shows, ready, done, view, get: (sql: string): any => db.prepare(sql).get() }
   }
-  async function eventually(fn: () => unknown) {
-    const until = Date.now() + 3000
+  /** What a paste would give. Read by pasting, since not every browser lets a page read. */
+  async function pasted(p: any): Promise<string> {
+    const q = await p.context().newPage()
+    await q.setContent('<textarea autofocus></textarea>')
+    await q.focus('textarea')
+    await q.keyboard.press('Control+v')
+    const t = await q.inputValue('textarea')
+    await q.close()
+    return t
+  }
+  async function eventually(fn: () => unknown, ms = 3000) {
+    const until = Date.now() + ms
     for (;;) {
       try { return await fn() } catch (e) { if (Date.now() > until) throw e }
       await new Promise((r) => setTimeout(r, 25))
@@ -105,10 +117,10 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
   })
 
   it('adds rows, and says what the database said when it refuses', async () => {
-    const { p, cell, ready, done, get } = await open('?table=users')
+    const { p, cell, shows, ready, done, get } = await open('?table=users')
     await ready()
     await p.click('[title="Add a row"]')
-    assert.equal(await (await cell(1, 'name')).textContent(), 'required')
+    await shows(1, 'name', 'required')
     await (await cell(1, 'age')).dblclick()
     await p.keyboard.type('41')
     await p.keyboard.press('Tab')
@@ -125,14 +137,15 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     await done()
   })
 
-  it('copies and pastes blocks', async () => {
+  // WebKit without a window has no clipboard to paste from.
+  it('copies and pastes blocks', { skip: kind === 'webkit' }, async () => {
     const { p, cell, shows, ready, done } = await open('?table=users')
     await ready()
     await (await cell(1, 'name')).click()
     await p.keyboard.press('Shift+ArrowDown')
     await p.keyboard.press('Shift+ArrowRight')
     await p.keyboard.press('Control+c')
-    assert.equal(await p.evaluate('navigator.clipboard.readText()'), 'user 1\t1\nuser 2\t2')
+    assert.equal(await pasted(p), 'user 1\t1\nuser 2\t2')
     await (await cell(5, 'name')).click()
     await p.keyboard.press('Control+v')
     await shows(5, 'name', 'user 1')
@@ -142,7 +155,22 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     // A value cut short in the list is copied whole.
     await (await cell(3, 'bio')).click()
     await p.keyboard.press('Control+c')
-    await eventually(async () => assert.equal((await p.evaluate('navigator.clipboard.readText()')).length, 3000))
+    await eventually(async () => assert.equal((await pasted(p)).length, 3000))
+    // From the menu, for other programs. Then the same on plain http, where there is no clipboard object.
+    for (const plain of [false, true]) {
+      if (plain) {
+        await p.addInitScript("Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => undefined })")
+        await p.reload()
+        await ready()
+      }
+      await (await cell(3, 'bio')).click({ button: 'right' })
+      await p.click('.menu >> text=Copy as JSON')
+      await p.waitForSelector('.toasts >> text=Copied 1 row')
+      await eventually(async () => assert.deepEqual(JSON.parse(await pasted(p)), [{ bio: 'z'.repeat(3000) }]))
+      await (await cell(2, 'name')).click({ button: 'right' })
+      await p.locator('.menu button').first().click()
+      await eventually(async () => assert.equal(await pasted(p), 'user 2'))
+    }
     await done()
   })
 
@@ -194,8 +222,11 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     await eventually(async () => {
       await p.locator(`${view}.grid`).evaluate((g: HTMLElement) => { g.scrollTop = g.scrollHeight })
       assert.match(await p.textContent(`${view}footer`), /3,000 of 3,000/)
+    }, 8000)
+    await eventually(async () => {
+      await p.locator(`${view}.grid`).evaluate((g: HTMLElement) => { g.scrollTop = g.scrollHeight })
+      assert.ok((await p.locator(`${view}.gw:not([hidden]) .gc`).allTextContents()).includes('user 3000'))
     })
-    await eventually(async () => assert.ok((await p.locator(`${view}.gw:not([hidden]) .gc`).allTextContents()).includes('user 3000')))
     assert.ok((await p.locator('.gw').count()) < 80, 'only what is on screen exists')
     await done()
   })
@@ -279,6 +310,23 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     await done()
   })
 
+  it('copies when it is allowed to', async () => {
+    const { p, cell, ready, done } = await open('?table=users')
+    const copy = async (column: string) => {
+      await ready()
+      await (await cell(3, column)).click({ button: 'right' })
+      await p.click('.menu >> text=Copy as JSON')
+      await p.waitForSelector('.toasts >> text=/Copied 1 row|Not copied/')
+      assert.equal(await p.locator('.toasts .bad').count(), 0)
+    }
+    await copy('bio')
+    await p.addInitScript("Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => undefined })")
+    await p.reload()
+    // Not the long value: Safari on plain http won't copy what had to be fetched.
+    await copy('name')
+    await done()
+  })
+
   it('completes names in SQL', async () => {
     const { p, ready, done, view } = await open('?table=users')
     await ready()
@@ -291,8 +339,11 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     await p.waitForSelector('.complete')
     await p.keyboard.press('Tab')
     assert.equal(await ed.inputValue(), 'select u.name from users u')
-    await p.keyboard.press('Control+z')
-    assert.equal(await ed.inputValue(), 'select u.na from users u')
+    // WebKit without a window can't undo, not even typing.
+    if (kind !== 'webkit') {
+      await p.keyboard.press('Control+z')
+      assert.equal(await ed.inputValue(), 'select u.na from users u')
+    }
     await done()
   })
 

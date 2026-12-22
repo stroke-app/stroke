@@ -7,7 +7,7 @@ import { Diagram } from './diagram.tsx'
 import { Btn, Dialog, Icon, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
 import type { IconName } from './icons.ts'
 import { loadQueries, savedQueries, SqlTab } from './sql.tsx'
-import { typed } from './export.ts'
+import { copyText, typed } from './export.ts'
 import { Import, pickFile } from './import.tsx'
 import { active, activeId, api, close, complain, drop, failure, findRef, host, idOf, info, load, needsLogin, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, set, settings, tables, tabs, toast, toasts, unsaved, write, type Tab } from './state.ts'
 import { TableTab } from './table.tsx'
@@ -178,7 +178,7 @@ const canDdl = () => !!api?.canEdit && api.has('query') && /postgres|mysql|sqlit
 const tableMenu = (t: SchemaTable): MenuEntry[] => [
   { label: 'Open', icon: 'table', run: () => openTable(t.schema, t.name) },
   ...(api.has('query') ? [{ label: 'Query it', icon: 'terminal' as const, run: () => openSql(`select *\nfrom ${typed(t.schema, t.name)}\nlimit 100;\n`, t.name) }] : []),
-  { label: 'Copy name', icon: 'copy', run: () => void navigator.clipboard.writeText(t.name) },
+  { label: 'Copy name', icon: 'copy', run: () => copyText(t.name) },
   ...(api.has('save') && t.kind === 'table' ? [{ label: 'Import CSV or JSON', icon: 'upload' as const, run: () => pickFile(t.schema, t.name) }] : []),
   ...(canDdl() ? [
     { title: 'Written as SQL for you to run' },

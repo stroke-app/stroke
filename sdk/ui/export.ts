@@ -1,6 +1,38 @@
 /** Rows as text for other programs, and the download. */
 import type { Cell } from '../src/protocol.ts'
-import { info } from './state.ts'
+import { complain, info, toast, type Toast } from './state.ts'
+
+/**
+ * Copies text. Safari only allows it while a click or key is being handled, so
+ * text that has to be fetched first goes in as a promise. A page on plain http
+ * has no clipboard object, and the old command does it there.
+ */
+export async function copy(text: string | Promise<string>): Promise<void> {
+  const c = navigator.clipboard as Clipboard | undefined
+  if (c && typeof text !== 'string') {
+    try {
+      return await c.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })])
+    } catch (e) {
+      // When the text itself failed, that is the reason to show.
+      await text
+      throw e
+    }
+  }
+  const s = await text
+  if (c) return c.writeText(s)
+  const was = document.activeElement as HTMLElement | null
+  const area = document.createElement('textarea')
+  area.value = s
+  area.style.cssText = 'position:fixed;top:0;opacity:0'
+  document.body.append(area)
+  area.select()
+  const done = document.execCommand('copy')
+  area.remove()
+  was?.focus({ preventScroll: true })
+  if (!done) throw new Error('The browser said no. It allows it over https.')
+}
+/** Copies, and says so when `done` is given. */
+export const copyText = (text: string, done = '', more?: Partial<Toast>): void => void copy(text).then(() => { if (done) toast(done, more) }, (e) => complain('Not copied', e))
 
 export type Format = 'csv' | 'json' | 'sql' | 'md'
 export const FORMATS: { id: Format; label: string }[] = [

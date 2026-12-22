@@ -3,9 +3,9 @@ import { useSignal } from '@preact/signals'
 import type { JSX } from 'preact'
 import { useEffect } from 'preact/hooks'
 import type { Structure as S } from '../src/protocol.ts'
-import { ident, tableRef } from './export.ts'
+import { copyText, ident, tableRef } from './export.ts'
 import { Btn, Icon, plural } from './parts.tsx'
-import { api, find, openTable, tables, toast } from './state.ts'
+import { api, find, openTable, tables } from './state.ts'
 import { tidy } from './text.ts'
 
 export function Structure({ schema, name }: { schema: string; name: string }): JSX.Element {
@@ -34,7 +34,7 @@ export function Structure({ schema, name }: { schema: string; name: string }): J
       {error.value && <div class="note bad"><Icon name="triangle-alert" /><pre>{error.value}</pre></div>}
       <section>
         <header><h2>{plural(columns.length, 'column')}</h2><span class="gap" />
-          <Btn icon="copy" onClick={() => void navigator.clipboard.writeText(ddl()).then(() => toast('Copied', { detail: 'An outline from the columns and keys. Checks and options are not in it.' }))}>Copy as SQL</Btn></header>
+          <Btn icon="copy" onClick={() => copyText(ddl(), 'Copied', { detail: 'An outline from the columns and keys. Checks and options are not in it.' })}>Copy as SQL</Btn></header>
         <table>
           <thead><tr><th>Name</th><th>Type</th><th>Null</th><th>Default</th><th>Points at</th></tr></thead>
           <tbody>{columns.map((c) => {

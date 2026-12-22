@@ -7,7 +7,7 @@ import { kindOf, splitSql } from '../src/sql.ts'
 import { ApiError } from './api.ts'
 import { Chart, plots } from './chart.tsx'
 import { Editor, dialect, type EditorHandle } from './editor.tsx'
-import { download, FORMATS, writer, type Format } from './export.ts'
+import { copyText, download, FORMATS, writer, type Format } from './export.ts'
 import { Grid, show } from './grid.ts'
 import { Btn, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
 import { activeId, api, complain, host, info, learnAll, read, reloadTables, tabs, toast, touched, write, type Tab } from './state.ts'
@@ -174,11 +174,11 @@ function Results({ r, name, chart }: { r: QueryResult; name: string; chart: Sign
         g.layer.append(area)
         area.focus({ preventScroll: true })
       },
-      menu: (at, p, h) => openMenu(at, () => (h !== undefined ? [{ label: 'Copy name', icon: 'copy', run: () => void navigator.clipboard.writeText(r.columns[h]!) }, { label: 'Fit to the text', run: () => g.fit(h) }] : [
-        { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => void navigator.clipboard.writeText(g.text()) },
+      menu: (at, p, h) => openMenu(at, () => (h !== undefined ? [{ label: 'Copy name', icon: 'copy', run: () => copyText(r.columns[h]!) }, { label: 'Fit to the text', run: () => g.fit(h) }] : [
+        { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => copyText(g.text()) },
         ...FORMATS.map((f) => ({ label: `Copy as ${f.label}`, run: () => {
           const s = g.range!
-          void navigator.clipboard.writeText(out(f.id, r.rows.slice(s.r0, s.r1 + 1), all.slice(s.c0, s.c1 + 1)).text)
+          copyText(out(f.id, r.rows.slice(s.r0, s.r1 + 1), all.slice(s.c0, s.c1 + 1)).text)
         } })),
         ...(p ? ['-' as const, { label: 'Show the whole value', hint: '↵', run: () => g.startEdit(p) }] : []),
       ])),

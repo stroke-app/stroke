@@ -3,7 +3,7 @@ import { batch, signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
 import { useEffect, useId, useMemo, useRef } from 'preact/hooks'
 import type { Cell, Column, Filter, FilterOp } from '../src/protocol.ts'
-import { download, FORMATS, tableRef, writer, type Format } from './export.ts'
+import { copy, copyText, download, FORMATS, tableRef, writer, type Format } from './export.ts'
 import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './grid.ts'
 import type { CellRef } from './live.ts'
 import { Btn, Dialog, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
@@ -283,8 +283,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       toast(`${plural(cut.length, 'long value')} copied cut short`, { detail: 'Export gives them whole.' })
       return false
     }
-    void Promise.all(cut.map(([r, c]) => m.whole(r, c)))
-      .then(() => navigator.clipboard.writeText(grid.current!.text()))
+    void copy(Promise.all(cut.map(([r, c]) => m.whole(r, c))).then(() => grid.current!.text()))
       .catch((e) => complain('Not copied', e))
     return true
   }
@@ -293,11 +292,14 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     try {
       const cs: number[] = []
       for (let c = g.c0; c <= g.c1; c++) cs.push(grid.current!.order[c]!)
-      const rows: Cell[][] = []
-      for (const r of selected()) rows.push(await Promise.all(cs.map(async (c) => (await m.whole(r, c)) ?? null)))
+      const ids = selected()
       const w = writer(f, cs.map((c) => m.names[c]!), cs.map((c) => column(c)?.type ?? ''), tableRef(m.schema, m.name))
-      await navigator.clipboard.writeText(w.head + w.rows(rows, true) + w.foot)
-      toast(`Copied ${plural(rows.length, 'row')}`)
+      await copy((async () => {
+        const rows: Cell[][] = []
+        for (const r of ids) rows.push(await Promise.all(cs.map(async (c) => (await m.whole(r, c)) ?? null)))
+        return w.head + w.rows(rows, true) + w.foot
+      })())
+      toast(`Copied ${plural(ids.length, 'row')}`)
     } catch (e) {
       complain('Not copied', e)
     }
@@ -330,7 +332,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const pointers = rows.length === 1 ? m.pointers(id) : []
     const filters = api.has('filters')
     return [
-      { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => { if (!copyCut()) void navigator.clipboard.writeText(grid.current!.text()) } },
+      { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => { if (!copyCut()) copyText(grid.current!.text()) } },
       ...FORMATS.map((f) => ({ label: `Copy as ${f.label}`, run: () => void copyAs(f.id) })),
       ...(filters && id >= 0 ? ['-' as const,
         { label: v == null ? `${n} is NULL` : `Only this ${n}`, icon: 'list-filter' as const, run: () => addFilter(v == null ? { column: n, op: 'null' } : { column: n, op: 'eq', value: m.original(id, c) }) },
@@ -376,7 +378,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       { label: 'Fit to the text', run: () => grid.current!.fit(c) },
       { label: 'Hide', icon: 'eye', run: () => hide(c) },
       '-',
-      { label: 'Copy name', icon: 'copy', run: () => void navigator.clipboard.writeText(column) },
+      { label: 'Copy name', icon: 'copy', run: () => copyText(column) },
     ]
   }
   const hide = (c: number) => {
@@ -526,7 +528,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       {review.value && <Dialog title="Review SQL" class="review" close={() => (review.value = null)}>
         <h2>{plural(review.value.length, 'statement')}, in one transaction</h2>
         <pre>{review.value.join(';\n\n')};</pre>
-        <div class="row"><Btn onClick={() => { void navigator.clipboard.writeText(`${review.value!.join(';\n')};`); toast('Copied') }} icon="copy">Copy</Btn><span class="gap" /><Btn onClick={() => (review.value = null)}>Close</Btn>
+        <div class="row"><Btn onClick={() => copyText(`${review.value!.join(';\n')};`, 'Copied')} icon="copy">Copy</Btn><span class="gap" /><Btn onClick={() => (review.value = null)}>Close</Btn>
           <Btn class="main" onClick={save}>Save</Btn></div>
       </Dialog>}
     </div>
