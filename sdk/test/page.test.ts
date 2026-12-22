@@ -1,0 +1,346 @@
+/**
+ * The page in a real browser. It needs two paths, so it only runs when they are given:
+ * TEST_PLAYWRIGHT=<folder of playwright-core> TEST_CHROME=<chrome> npm test
+ */
+import assert from 'node:assert/strict'
+import { createServer, type Server } from 'node:http'
+import { createRequire } from 'node:module'
+import { DatabaseSync } from 'node:sqlite'
+import { after, before, describe, it } from 'node:test'
+import { createStudio } from '../src/index.ts'
+
+const { TEST_PLAYWRIGHT: lib, TEST_CHROME: executablePath } = process.env
+
+describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
+  let browser: any
+  const servers: Server[] = []
+  before(async () => {
+    browser = await createRequire(import.meta.url)(lib!).chromium.launch({ executablePath, args: ['--no-sandbox'] })
+  })
+  after(async () => {
+    await browser?.close()
+    for (const s of servers) { s.closeAllConnections(); s.close() }
+  })
+
+  async function open(path = '', options: object = { auth: false, write: true }, page: object = {}) {
+    const db = new DatabaseSync(':memory:')
+    db.exec(`create table users (id integer primary key, name text not null, age int, vip boolean not null default 0, bio text, meta json, twice int generated always as (age * 2));
+      create table posts (id integer primary key, user_id int references users(id), title text);
+      create table empty (id integer primary key, a text);
+      create table pairs (a int, b text, v text, primary key (a, b));
+      create table nokey (v text);
+      insert into nokey values ('x');
+      insert into pairs values (1, 'x', 'one'), (1, 'y', 'two');
+      insert into users (name, age, bio, meta) with recursive g(n) as (select 1 union all select n + 1 from g where n < 3000) select 'user ' || n, n % 90, case when n = 3 then printf('%.3000c', 'z') when n % 2 then null else 'bio, "' || n || '"' end, '{"n":' || n || '}' from g;
+      insert into posts (user_id, title) select id, 'post ' || id from users where id <= 50;
+      create view adults as select * from users where age > 17;`)
+    const studio = createStudio({ db, ...options } as any)
+    const server = createServer((q, r) => studio.node(q, r)).listen(0)
+    servers.push(server)
+    await new Promise((r) => server.once('listening', r))
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 760 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'], ...page })
+    const p = await ctx.newPage()
+    p.setDefaultTimeout(4000)
+    const errors: string[] = []
+    p.on('pageerror', (e: Error) => errors.push(e.message))
+    p.on('console', (m: any) => m.type() === 'error' && !/status of 4/.test(m.text()) && errors.push(m.text()))
+    await p.goto(`http://127.0.0.1:${(server.address() as any).port}/admin/db${path}`)
+    const view = '.view:not([hidden]) '
+    /** The element of a cell, by row number and column name. */
+    const cell = async (row: number, name: string) => {
+      const i = await p.locator(`${view}.gh .gc b`).allTextContents()
+      const at = i.indexOf(name)
+      assert.ok(at >= 0, `${name} is not on screen: ${i}`)
+      return p.locator(`${view}.gw[aria-rowindex="${row}"] .gc`).nth(at)
+    }
+    const text = async (row: number, name: string) => (await cell(row, name)).textContent()
+    /** The grid draws in the next frame, so what it shows is asked for until it is there. */
+    const shows = (row: number, name: string, want: string) => eventually(async () => assert.equal(await text(row, name), want))
+    const ready = () => p.waitForSelector(`${view}.gw:not([hidden]) .gc:not(:empty)`)
+    const done = async () => { assert.deepEqual(errors, []); await ctx.close() }
+    return { db, p, cell, shows, ready, done, view, get: (sql: string): any => db.prepare(sql).get() }
+  }
+  async function eventually(fn: () => unknown) {
+    const until = Date.now() + 3000
+    for (;;) {
+      try { return await fn() } catch (e) { if (Date.now() > until) throw e }
+      await new Promise((r) => setTimeout(r, 25))
+    }
+  }
+
+  it('edits, undoes, reviews and saves', async () => {
+    const { db, p, cell, shows, ready, done, get } = await open('?table=users')
+    db.exec('delete from posts where user_id = 4')
+    await ready()
+    await (await cell(1, 'name')).click()
+    await p.keyboard.type('Ada')
+    await p.keyboard.press('Enter')
+    await shows(1, 'name', 'Ada')
+    // Enter went down one row; typing there and Escape leaves it as it was.
+    await p.keyboard.type('nope')
+    await p.keyboard.press('Escape')
+    await shows(2, 'name', 'user 2')
+    await (await cell(2, 'age')).click()
+    await p.keyboard.press('Delete')
+    await shows(2, 'age', 'NULL')
+    await p.keyboard.press('Control+z')
+    await shows(2, 'age', '2')
+    await (await cell(2, 'vip')).click()
+    await p.keyboard.press('Space')
+    await (await cell(4, 'name')).click()
+    await p.keyboard.press('Control+Delete')
+    assert.equal(get('select name from users where id = 1').name, 'user 1', 'nothing is written before Save')
+    await p.click('text=Review SQL')
+    const sql = await p.textContent('dialog pre')
+    assert.match(sql, /UPDATE .*"name" = 'Ada' WHERE "id" = 1/)
+    assert.match(sql, /DELETE FROM .* WHERE "id" = 4/)
+    await p.keyboard.press('Escape')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector('text=Saved 3 changes')
+    assert.equal(get('select name from users where id = 1').name, 'Ada')
+    assert.equal(get('select vip from users where id = 2').vip, 1)
+    assert.equal(get('select count(*) n from users where id = 4').n, 0)
+    await shows(4, 'name', 'user 5')
+    await done()
+  })
+
+  it('adds rows, and says what the database said when it refuses', async () => {
+    const { p, cell, ready, done, get } = await open('?table=users')
+    await ready()
+    await p.click('[title="Add a row"]')
+    assert.equal(await (await cell(1, 'name')).textContent(), 'required')
+    await (await cell(1, 'age')).dblclick()
+    await p.keyboard.type('41')
+    await p.keyboard.press('Tab')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector('.toasts .bad')
+    assert.match(await p.textContent('.toasts .bad'), /NOT NULL/)
+    assert.equal(await p.textContent('.savebar b'), '1', 'the edits are still there')
+    await (await cell(1, 'name')).click()
+    await p.keyboard.type('New')
+    await p.keyboard.press('Enter')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector('.savebar', { state: 'detached' })
+    assert.deepEqual({ ...get("select age, twice from users where name = 'New'") }, { age: 41, twice: 82 })
+    await done()
+  })
+
+  it('copies and pastes blocks', async () => {
+    const { p, cell, shows, ready, done } = await open('?table=users')
+    await ready()
+    await (await cell(1, 'name')).click()
+    await p.keyboard.press('Shift+ArrowDown')
+    await p.keyboard.press('Shift+ArrowRight')
+    await p.keyboard.press('Control+c')
+    assert.equal(await p.evaluate('navigator.clipboard.readText()'), 'user 1\t1\nuser 2\t2')
+    await (await cell(5, 'name')).click()
+    await p.keyboard.press('Control+v')
+    await shows(5, 'name', 'user 1')
+    await shows(6, 'age', '2')
+    await p.keyboard.press('Control+z')
+    await shows(6, 'name', 'user 6')
+    // A value cut short in the list is copied whole.
+    await (await cell(3, 'bio')).click()
+    await p.keyboard.press('Control+c')
+    await eventually(async () => assert.equal((await p.evaluate('navigator.clipboard.readText()')).length, 3000))
+    await done()
+  })
+
+  it('edits a long value whole', async () => {
+    const { p, cell, ready, done, get } = await open('?table=users')
+    await ready()
+    await (await cell(3, 'bio')).click()
+    await p.keyboard.press('Enter')
+    await p.waitForSelector('textarea.edit')
+    assert.equal((await p.inputValue('textarea.edit')).length, 3000)
+    await p.keyboard.type('!')
+    await p.keyboard.press('Control+Enter')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector('text=Saved')
+    assert.equal(get('select length(bio) n from users where id = 3').n, 3001)
+    await done()
+  })
+
+  it('filters, searches, sorts, and keeps the tab', async () => {
+    const { p, shows, ready, done, view } = await open('?table=users')
+    await ready()
+    await p.click('.tools >> text=Filter')
+    await p.click('.menu >> text=age')
+    await p.keyboard.type('7')
+    await p.keyboard.press('Enter')
+    await shows(2, 'name', 'user 97')
+    await p.fill('[aria-label="Search rows"]', 'user 18')
+    await shows(1, 'name', 'user 187')
+    await p.fill('[aria-label="Search rows"]', '')
+    await p.click('[aria-label="Remove the filter"]')
+    await shows(2, 'name', 'user 2')
+    await p.locator(`${view}.gh .gc`, { hasText: 'age' }).first().click()
+    await p.locator(`${view}.gh .gc`, { hasText: 'age' }).first().click()
+    await shows(1, 'age', '89')
+    await p.click('.kind')
+    await p.fill('[aria-label="Condition in SQL"]', 'age = 5 and id > 100')
+    await p.keyboard.press('Enter')
+    await shows(1, 'name', 'user 185')
+    await p.reload()
+    await ready()
+    assert.equal(await p.textContent('.t[data-on]'), 'users')
+    assert.match(p.url(), /table=main\.users/)
+    await done()
+  })
+
+  it('scrolls to the end of the table', async () => {
+    const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    await eventually(async () => {
+      await p.locator(`${view}.grid`).evaluate((g: HTMLElement) => { g.scrollTop = g.scrollHeight })
+      assert.match(await p.textContent(`${view}footer`), /3,000 of 3,000/)
+    })
+    await eventually(async () => assert.ok((await p.locator(`${view}.gw:not([hidden]) .gc`).allTextContents()).includes('user 3000')))
+    assert.ok((await p.locator('.gw').count()) < 80, 'only what is on screen exists')
+    await done()
+  })
+
+  it('follows foreign keys both ways', async () => {
+    const { p, cell, shows, ready, done, view } = await open('?table=posts')
+    await ready()
+    await (await cell(7, 'user_id')).click()
+    await p.keyboard.press('Alt+Enter')
+    await shows(1, 'name', 'user 7')
+    await (await cell(1, 'name')).click()
+    await p.keyboard.press('Space')
+    await p.click(`${view}.inspect .to`)
+    await shows(1, 'title', 'post 7')
+    await done()
+  })
+
+  it('edits in the row details', async () => {
+    const { p, cell, shows, ready, done } = await open('?table=users')
+    await ready()
+    await (await cell(2, 'name')).click()
+    await p.keyboard.press('Space')
+    const f = p.locator('.inspect .f', { hasText: 'age' }).locator('textarea')
+    await f.fill('77')
+    await f.blur()
+    await shows(2, 'age', '77')
+    assert.match(await p.locator('.inspect .f', { hasText: 'meta' }).locator('textarea').inputValue(), /\n {2}"n": 2\n/)
+    assert.equal(await p.locator('.inspect .f', { hasText: 'twice' }).locator('textarea').getAttribute('readonly'), '')
+    await done()
+  })
+
+  it('runs SQL: one, all, errors, history', async () => {
+    const { p, ready, done, view, get } = await open('?table=users')
+    await ready()
+    await p.keyboard.press('Alt+n')
+    const ed = p.locator(`${view}textarea[aria-label=SQL]`)
+    await ed.fill('select name from users where id = 1;\n\nselect count(*) as n from posts;')
+    await ed.press('Control+Enter')
+    await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), '50'))
+    await ed.press('Control+Shift+Enter')
+    await p.waitForSelector('.seg.small')
+    await p.click('.seg.small >> text=Result 1')
+    await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), 'user 1'))
+    await ed.fill('selec 1')
+    await ed.press('Control+Enter')
+    await p.waitForSelector('.note.bad')
+    assert.match(await p.textContent(`${view}.note.bad`), /syntax/)
+    await ed.fill("insert into nokey values ('from the console')")
+    await ed.press('Control+Enter')
+    await p.waitForSelector('text=1 row changed')
+    assert.equal(get('select count(*) n from nokey').n, 2)
+    await p.click('[aria-label="Saved and earlier queries"]')
+    await p.click('.menu >> text=select name from users')
+    assert.match(await ed.inputValue(), /^select name/)
+    await done()
+  })
+
+  it('completes names in SQL', async () => {
+    const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    await p.keyboard.press('Alt+n')
+    const ed = p.locator(`${view}textarea[aria-label=SQL]`)
+    await ed.focus()
+    await p.keyboard.type('select u. from users u')
+    for (let i = 0; i < ' from users u'.length; i++) await p.keyboard.press('ArrowLeft')
+    await p.keyboard.type('na')
+    await p.waitForSelector('.complete')
+    await p.keyboard.press('Tab')
+    assert.equal(await ed.inputValue(), 'select u.name from users u')
+    await p.keyboard.press('Control+z')
+    assert.equal(await ed.inputValue(), 'select u.na from users u')
+    await done()
+  })
+
+  it('exports every row', async () => {
+    const { p, ready, done } = await open('?table=users')
+    await ready()
+    await p.click('[aria-label=Export]')
+    const [file] = await Promise.all([p.waitForEvent('download'), p.click('.menu >> text=CSV')])
+    const { readFileSync } = await import('node:fs')
+    const csv = readFileSync(await file.path(), 'utf8')
+    assert.equal(file.suggestedFilename(), 'users.csv')
+    assert.equal(csv.trim().split('\n').length, 3001)
+    assert.match(csv, /^2,user 2,2,0,"bio, ""2""","\{""n"":2\}",4$/m)
+    assert.match(csv, /z{3000}/, 'long values are whole')
+    await done()
+  })
+
+  it('shows what can not be edited, and why', async () => {
+    const a = await open('?table=nokey')
+    await a.ready()
+    assert.match(await a.p.textContent(`${a.view}footer`), /No primary key/)
+    await (await a.cell(1, 'v')).click()
+    await a.p.keyboard.press('Delete')
+    await a.shows(1, 'v', 'x')
+    await a.done()
+    const b = await open('?table=users', { auth: false })
+    await b.ready()
+    assert.match(await b.p.textContent(`${b.view}footer`), /Read-only/)
+    assert.equal(await b.p.locator('[title="Add a row"]').count(), 0)
+    await b.done()
+  })
+
+  it('has a diagram, a structure view and an empty state', async () => {
+    const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    await p.click('text=Structure')
+    assert.match(await p.textContent('.structure'), /posts/)
+    await p.click('.foot >> text=Diagram')
+    assert.equal(await p.locator(`${view}.node`).count(), 5)
+    assert.equal(await p.locator(`${view}.world path[d]`).count(), 1 + (await p.locator(`${view}.node svg path`).count()))
+    await p.locator(`${view}.node`, { hasText: 'posts' }).click()
+    await ready()
+    await p.click('.side nav >> text=empty')
+    await p.waitForSelector('text=No rows yet.')
+    await done()
+  })
+
+  it('asks for the password, and again when it runs out', async () => {
+    const { p, ready, done } = await open('?table=users', { password: 'correct horse', write: true })
+    await p.waitForSelector('.login')
+    await p.keyboard.type('wrong horse')
+    await p.keyboard.press('Enter')
+    await p.waitForSelector('text=Wrong password.')
+    await p.keyboard.type('correct horse')
+    await p.keyboard.press('Enter')
+    await ready()
+    await p.context().clearCookies()
+    await p.click('[aria-label=Reload]')
+    await p.waitForSelector('dialog .login')
+    await p.fill('dialog input', 'correct horse')
+    await p.keyboard.press('Enter')
+    await p.waitForSelector('dialog', { state: 'detached' })
+    await done()
+  })
+
+  it('keeps still while it loads', async () => {
+    const { p, ready, done } = await open('?table=users')
+    await ready()
+    await p.addInitScript(`window.moved = 0; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.moved += e.value }).observe({ type: 'layout-shift', buffered: true })`)
+    await p.reload()
+    await ready()
+    for (const t of ['posts', 'pairs', 'users']) { await p.click(`.side nav >> text=${t}`); await ready() }
+    const moved = await p.evaluate('window.moved')
+    assert.ok(moved < 0.01, `moved ${moved}`)
+    await done()
+  })
+})

@@ -1,7 +1,7 @@
 /** One table: its rows, filters, edits and structure. */
 import { batch, signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useMemo, useRef } from 'preact/hooks'
+import { useEffect, useId, useMemo, useRef } from 'preact/hooks'
 import type { Cell, Column, Filter, FilterOp } from '../src/protocol.ts'
 import { download, FORMATS, tableRef, writer, type Format } from './export.ts'
 import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './grid.ts'
@@ -152,6 +152,31 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     return live.watch(draw)
   }, [m])
 
+  const save = () => {
+    review.value = null
+    void m.save().then((ok) => {
+      if (ok) live?.changed(`${tab.schema}.${tab.name}`)
+      grid.current?.root.focus({ preventScroll: true })
+    })
+  }
+  useEffect(() => {
+    // Wherever the focus is: Save is about the tab, not about what was clicked last.
+    const down = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || activeId.value !== tab.id) return
+      if (e.key === 's') {
+        e.preventDefault()
+        // An open editor hands over what was typed when it loses the focus.
+        ;(document.activeElement as HTMLElement)?.blur()
+        save()
+      } else if (e.key === 'f' && view.value === 'rows') {
+        e.preventDefault()
+        bar.current?.querySelector('input')?.focus()
+      }
+    }
+    addEventListener('keydown', down)
+    return () => removeEventListener('keydown', down)
+  }, [m])
+
   const column = (c: number) => m.columns.find((x) => x.name === m.names[c])
   const each = (g: Range, fn: (r: number, c: number) => void) => {
     for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) fn(r, grid.current!.order[c]!)
@@ -213,6 +238,10 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       if (e.key === 'Escape') finish(false)
       else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) finish(true, long && !(e.metaKey || e.ctrlKey) ? 0 : 1)
       else if (e.key === 'Tab') finish(true, 0, e.shiftKey ? -1 : 1)
+      else if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+        finish(true)
+        save()
+      }
       else return
       e.preventDefault()
     })
@@ -394,6 +423,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   }
 
   const timer = useRef(0)
+  const fieldId = useId()
   const onSearch = (v: string) => {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => {
@@ -403,6 +433,16 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       void m.reload()
     }, sqlWhere.value ? 0 : 220)
   }
+  /** Text to look for, or a condition. Only one of them, so nothing narrows the rows out of sight. */
+  const flip = () => {
+    const had = m.where.value || m.search.value
+    if (had && !keepEdits()) return
+    clearTimeout(timer.current)
+    m.where.value = m.search.value = ''
+    sqlWhere.value = !sqlWhere.value
+    if (had) void m.reload()
+    requestAnimationFrame(() => bar.current?.querySelector('input')?.focus())
+  }
   const total = m.total.value
   const loaded = m.rows.length
   const n = m.changes.value
@@ -411,21 +451,18 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   m.fresh.value
 
   return (
-    <div class="tab" onKeyDown={(e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); void m.save().then((ok) => ok && live?.changed(`${tab.schema}.${tab.name}`)) }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'f' && view.value === 'rows') { e.preventDefault(); bar.current?.querySelector('input')?.focus() }
-    }}>
+    <div class="tab">
       <div class="tools">
         <div class="seg" role="tablist" aria-label="View">
           {(['rows', 'structure'] as const).map((v) => <button key={v} type="button" role="tab" aria-selected={view.value === v} onClick={() => (view.value = v)}>{v === 'rows' ? 'Rows' : 'Structure'}</button>)}
         </div>
         {view.value === 'rows' && <>
           <div class="find-rows" ref={bar}>
-            {(api.has('filters') || api.has('where')) && <label class={`field${sqlWhere.value ? ' mono' : ''}`}>
+            {(api.has('filters') || api.has('where')) && <label class={`field${sqlWhere.value ? ' mono' : ''}`} for={fieldId}>
               {api.has('where') && api.has('filters')
-                ? <button type="button" class="kind" title={sqlWhere.value ? 'Search as text' : 'Write a condition in SQL'} onClick={() => { sqlWhere.value = !sqlWhere.value }}>{sqlWhere.value ? 'WHERE' : <Icon name="search" />}</button>
+                ? <button type="button" class="kind" title={sqlWhere.value ? 'Search as text' : 'Write a condition in SQL'} onClick={flip}>{sqlWhere.value ? 'WHERE' : <Icon name="search" />}</button>
                 : <Icon name="search" />}
-              <input key={String(sqlWhere.value)} spellcheck={false} defaultValue={sqlWhere.value ? m.where.peek() : m.search.peek()}
+              <input id={fieldId} key={String(sqlWhere.value)} spellcheck={false} defaultValue={sqlWhere.value ? m.where.peek() : m.search.peek()}
                 placeholder={sqlWhere.value ? "status = 'paid' and total > 100" : api.has('filters') ? 'Search rows' : 'SQL condition'} aria-label={sqlWhere.value ? 'Condition in SQL' : 'Search rows'}
                 onInput={(e) => { if (!sqlWhere.value && api.has('filters')) onSearch(e.currentTarget.value) }}
                 onKeyDown={(e) => {
@@ -462,7 +499,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
             <span><b>{n}</b> {n === 1 ? 'change' : 'changes'}</span>
             {api.has('save') && <Btn onClick={() => void api.save(m.pending(), true).then((r) => (review.value = r.sql ?? []), (e) => complain('Not possible', e))}>Review SQL</Btn>}
             <Btn onClick={() => m.discard()}>Discard</Btn>
-            <Btn class="main" disabled={m.saving.value} onClick={() => void m.save().then((ok) => ok && live?.changed(`${tab.schema}.${tab.name}`))}>{m.saving.value ? 'Saving' : 'Save'} <kbd>{keys('Mod+S')}</kbd></Btn>
+            <Btn class="main" disabled={m.saving.value} onClick={save}>{m.saving.value ? 'Saving' : 'Save'} <kbd>{keys('Mod+S')}</kbd></Btn>
           </div>}
         </div>
         {settings.value.inspector && <Inspector m={m} r={p ? p.r : loaded || m.added.length ? 0 : -1} />}
@@ -480,7 +517,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
         <h2>{plural(review.value.length, 'statement')}, in one transaction</h2>
         <pre>{review.value.join(';\n\n')};</pre>
         <div class="row"><Btn onClick={() => { void navigator.clipboard.writeText(`${review.value!.join(';\n')};`); toast('Copied') }} icon="copy">Copy</Btn><span class="gap" /><Btn onClick={() => (review.value = null)}>Close</Btn>
-          <Btn class="main" onClick={() => { review.value = null; void m.save() }}>Save</Btn></div>
+          <Btn class="main" onClick={save}>Save</Btn></div>
       </Dialog>}
     </div>
   )

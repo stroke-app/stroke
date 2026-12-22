@@ -125,8 +125,9 @@ export class Grid {
     this.root.addEventListener('dblclick', this.dbl)
     this.root.addEventListener('contextmenu', this.context)
     this.root.addEventListener('keydown', this.key)
-    this.root.addEventListener('copy', this.copyEvent)
-    this.root.addEventListener('paste', this.pasteEvent)
+    // On the document: with nothing selected as text, a browser may send these to the body.
+    document.addEventListener('copy', this.copyEvent)
+    document.addEventListener('paste', this.pasteEvent)
     if (on.pointer) {
       let last = 0
       this.root.addEventListener('mousemove', (e) => {
@@ -152,6 +153,8 @@ export class Grid {
 
   destroy(): void {
     this.observer.disconnect()
+    document.removeEventListener('copy', this.copyEvent)
+    document.removeEventListener('paste', this.pasteEvent)
     cancelAnimationFrame(this.frame)
     this.root.remove()
   }
@@ -573,13 +576,13 @@ export class Grid {
   }
 
   private copyEvent = (e: ClipboardEvent) => {
-    if (e.target !== this.root || !this.focus) return
+    if (document.activeElement !== this.root || !this.focus) return
     e.clipboardData?.setData('text/plain', this.text())
     e.preventDefault()
   }
 
   private pasteEvent = (e: ClipboardEvent) => {
-    if (e.target !== this.root || !this.focus || !this.on.paste) return
+    if (document.activeElement !== this.root || !this.focus || !this.on.paste) return
     const text = e.clipboardData?.getData('text/plain')
     if (!text) return
     e.preventDefault()
