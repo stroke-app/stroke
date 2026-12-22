@@ -1697,12 +1697,12 @@ pre code,
 /* ── Sheet ───────────────────────────────────────────────────────────────────
    A small dialog drawn like the connect card (ConnectCard.svelte): 28px corners,
    an edge lit along the top and bottom, and a strip tucked under the body. */
-.lit-sheet {
+:root .lit-sheet { /* over the dialog's own bg utility */
   border: 0;
   border-radius: 28px;
-  background: color-mix(in oklab, var(--foreground) 5%, var(--background));
+  background: color-mix(in oklab, var(--foreground) 6%, var(--background));
 }
-.dark .lit-sheet { background: color-mix(in oklab, var(--foreground) 1%, var(--popover)); }
+:root.dark .lit-sheet { background: color-mix(in oklab, var(--foreground) 1%, var(--popover)); }
 .lit-sheet-body {
   --face: var(--popover);
   position: relative;

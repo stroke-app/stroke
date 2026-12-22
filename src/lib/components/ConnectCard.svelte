@@ -8,7 +8,8 @@
    * a form longer than that scrolls inside. Opening a form, going back, typing and
    * changing tab move nothing.
    *
-   * The light behind it is the theme's accent. It is not the engine's colour: a
+   * The light behind it is the theme's accent, and white in the light themes, where
+   * a blue one over cream or grey turns to mud. It is not the engine's colour: a
    * red or orange page behind Redis or D1 reads as an error. With a GPU it answers
    * typing and follows the pointer along the card's edge. Linux draws in software,
    * so there it stays still.
@@ -85,8 +86,12 @@
   .backdrop {
     container: connect / size;
     /* Flat: a second page-wide gradient here cost 16ms a keystroke on Linux. */
-    background: var(--background);
+    --page: var(--background);
+    --glow: oklch(1 0 0);
+    --glint: var(--foreground);
+    background: var(--page);
   }
+  :global(.dark) .backdrop { --glow: var(--primary); --glint: var(--primary); }
   /* The heights are fixed, so the top is the same sum on every step. */
   .page {
     --mark-h: 6.5rem;
@@ -109,12 +114,11 @@
   .glow {
     position: absolute;
     inset: 0;
-    background:
-      radial-gradient(closest-side, color-mix(in oklab, var(--primary) 34%, transparent), color-mix(in oklab, var(--primary) 13%, transparent) 45%, transparent);
+    background: radial-gradient(closest-side, var(--glow), color-mix(in oklab, var(--glow) 55%, transparent) 45%, transparent);
   }
-  :global(html:not(.dark)) .glow { opacity: 0.55; }
+  :global(.dark) .glow { background: radial-gradient(closest-side, color-mix(in oklab, var(--glow) 34%, transparent), color-mix(in oklab, var(--glow) 13%, transparent) 45%, transparent); }
   /* Dither: a gradient this dark shows its steps as rings on a good screen. */
-  .grain::after {
+  :global(.dark) .grain::after {
     content: '';
     position: absolute;
     inset: 0;
@@ -128,20 +132,20 @@
   /* One shadow, and none in the dark themes, where the lit edge already lifts the
      card. Without a GPU the engine blurs a shadow again on every keystroke:
      --elevate-3 here took a frame from 23ms to 49ms. */
-  .shelf { background: color-mix(in oklab, var(--foreground) 5%, var(--background)); box-shadow: 0 12px 32px -8px oklch(0 0 0 / 0.16); }
+  .shelf { background: color-mix(in oklab, var(--foreground) 6%, var(--background)); box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 9%, transparent), 0 16px 32px -16px color-mix(in oklab, var(--foreground) 26%, transparent); }
   /* The edge catches light along the top and bottom and loses it round the
      corners, with the accent on top, brightest by the pointer and stronger while
      the cursor is in the card. It is a background under a clear border: as a
      masked overlay it made every keystroke redraw the card, 15ms on Linux. */
   .card {
     --face: var(--popover);
-    --edge: 20%;
-    --lit: 40%;
+    --edge: 10%;
+    --lit: 0%;
     position: relative;
     border: 1px solid transparent;
     background:
       linear-gradient(var(--face), var(--face)) padding-box,
-      radial-gradient(20rem 14rem at var(--mx, 50%) var(--my, 0%), color-mix(in oklab, var(--primary) var(--lit), transparent), transparent) border-box,
+      radial-gradient(20rem 14rem at var(--mx, 50%) var(--my, 0%), color-mix(in oklab, var(--glint) var(--lit), transparent), transparent) border-box,
       linear-gradient(
         to right,
         color-mix(in oklab, var(--foreground) 8%, transparent),
@@ -150,14 +154,17 @@
       ) border-box,
       linear-gradient(var(--face), var(--face)) border-box;
   }
-  .shelf:focus-within .card { --lit: 100%; }
+  .shelf:focus-within .card { --lit: 14%; }
   /* A step lighter than a menu in the dark themes: the card is the page's one
      raised thing and has to come off a near-black canvas. */
   :global(.dark) .shelf { background: color-mix(in oklab, var(--foreground) 1%, var(--popover)); box-shadow: none; }
-  :global(.dark) .card { --edge: 30%; --face: color-mix(in oklab, var(--foreground) 6%, var(--popover)); }
+  :global(.dark) .card { --edge: 30%; --lit: 40%; --face: color-mix(in oklab, var(--foreground) 6%, var(--popover)); }
+
+  :global(.dark) .shelf:focus-within .card { --lit: 100%; }
 
   .hull { fill: color-mix(in oklab, var(--foreground) 13%, var(--background)); }
   .left { fill: color-mix(in oklab, var(--foreground) 3%, var(--background)); }
   .right { fill: color-mix(in oklab, var(--foreground) 7%, var(--background)); }
-  .lit { fill: none; stroke: var(--primary); stroke-width: 4; opacity: 0.75; }
+  .lit { fill: none; stroke: var(--glint); stroke-width: 4; opacity: 0.14; }
+  :global(.dark) .lit { opacity: 0.75; }
 </style>

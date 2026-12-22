@@ -50,10 +50,12 @@
 </div>
 
 <style>
-  .tile {
-    background: linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 7%, var(--popover)), var(--popover));
-    box-shadow: var(--rim), var(--elevate-2);
-  }
-  .count { background: color-mix(in oklab, var(--foreground) 16%, var(--background)); box-shadow: 0 0 0 2px var(--background); }
-  .tile.on { background: linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 20%, var(--popover)), color-mix(in oklab, var(--foreground) 11%, var(--popover))); }
+  /* Light: the tiles lie flat on the page and the open one is a white key. Dark:
+     all four are raised and the open one is lit. */
+  .tile { background: color-mix(in oklab, var(--foreground) 3%, var(--background)); }
+  .tile.on { background: var(--popover); box-shadow: 0 1px 2px color-mix(in oklab, var(--foreground) 14%, transparent), 0 6px 14px -6px color-mix(in oklab, var(--foreground) 24%, transparent); }
+  .count { background: color-mix(in oklab, var(--foreground) 12%, var(--background)); box-shadow: 0 0 0 2px var(--page, var(--background)); }
+  :global(.dark) .tile { background: linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 7%, var(--popover)), var(--popover)); box-shadow: var(--rim), var(--elevate-2); }
+  :global(.dark) .tile.on { background: linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 20%, var(--popover)), color-mix(in oklab, var(--foreground) 11%, var(--popover))); }
+  :global(.dark) .count { background: color-mix(in oklab, var(--foreground) 16%, var(--background)); }
 </style>

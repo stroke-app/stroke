@@ -88,7 +88,7 @@
         {#each shown as w (w.id)}
           {@const n = inWorkspace(connections, w.id, $workspaces).length}
           {@const active = w.id === $activeWorkspaceId}
-          <li class={cn('group relative flex h-14 shrink-0 items-center gap-2 rounded-lg pe-2', active ? 'bg-foreground/[0.09]' : 'hover:bg-foreground/[0.04]')}>
+          <li class={cn('group relative flex h-14 shrink-0 items-center gap-2 rounded-lg pe-2', active ? 'bg-foreground/[0.06] dark:bg-foreground/[0.09]' : 'hover:bg-foreground/[0.04]')}>
             <button type="button" class="flex h-full min-w-0 flex-1 items-center gap-3 rounded-lg ps-3 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" onclick={() => pick(w.id)} title={`Switch to ${w.name}`}>
               <WorkspaceMark workspace={w} size="lg" />
               <span class="flex min-w-0 flex-col">

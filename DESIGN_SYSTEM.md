@@ -439,7 +439,9 @@ that are the list's tabs.
   the corners. It is a background under a clear border, not a mask, which redraws
   the card on every keystroke. `lit-sheet` in `app.css` gives the same look to the
   small dialogs that open from here.
-- The light behind the card is `--primary`. It never takes the engine's colour:
+- The light behind the card is `--primary` in the dark themes and white in the
+  light ones, where blue over cream or grey turns to mud. The light themes have no
+  accent on the edge or the logo either. It never takes the engine's colour:
   red behind Redis reads as an error. On macOS and Windows it answers typing and
   follows the pointer along the edge. It stays still on Linux and with reduced
   motion.

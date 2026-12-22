@@ -270,7 +270,7 @@
   let menuFor = $state(null)
 
   const ROW = 'group relative flex h-10 w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg px-3 text-left outline-none'
-  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'on bg-foreground/[0.09]' : 'hover:bg-foreground/[0.04]')
+  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'on bg-foreground/[0.06] dark:bg-foreground/[0.09]' : 'hover:bg-foreground/[0.04]')
   const MARK = 'size-4.5 shrink-0'
   const HEAD = 'flex h-7 items-center px-3 text-ui-xs font-medium text-muted-foreground'
   const META = 'text-ui-xs text-muted-foreground group-[.on]:text-foreground/80'

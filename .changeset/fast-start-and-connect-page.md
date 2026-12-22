@@ -13,6 +13,7 @@
 - **Workspaces** - The switcher, the list of workspaces and the dialog for a new one are redrawn to match the connect page.
 - **Settings and theme buttons** - Shown once at the bottom of the window. They appeared twice while the connect page was open, or with the sidebar on the right.
 - **Status bar** - Table controls are hidden while the connect page covers the table.
+- **Light themes** - Database icons are darker, so thin ones like Postgres and MySQL are easier to see.
 
 #### Performance
 - **Launch** - The first screen loads as one file instead of about 160, and only the language in use is loaded.

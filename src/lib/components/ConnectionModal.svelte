@@ -5646,7 +5646,7 @@
            confirmations in one dialog is one design too many. -->
       {#if duplicatePrompt}
         <div
-          class="absolute inset-0 z-[60] flex items-center justify-center bg-black/65 p-6"
+          class="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-6"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="cn-duplicate-title"
@@ -5699,7 +5699,7 @@
       <!-- Discard-changes confirmation (styled, blocks close until answered) -->
       {#if confirmDiscardOpen}
         <div
-          class="absolute inset-0 z-[60] flex items-center justify-center bg-black/65 p-6"
+          class="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-6"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="cn-discard-title"
@@ -5731,7 +5731,7 @@
     bind:this={pageEl}
     data-connection-modal
     style="top: 0; bottom: var(--app-statusbar-h, 0px);"
-    class="fixed inset-x-0 z-10 flex bg-background text-foreground outline-none"
+    class={cn("fixed inset-x-0 flex bg-background text-foreground outline-none", confirmDiscardOpen || duplicatePrompt ? "z-50" : "z-10")}
     tabindex="-1"
     onkeydown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) onEscape(e); }}
   >{@render panel()}</div>
