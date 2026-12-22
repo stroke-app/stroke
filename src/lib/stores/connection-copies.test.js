@@ -53,6 +53,7 @@ describe('exact copies of a saved connection', () => {
     upsertConnection(/** @type {any} */ (file('a', { lastConnectedAt: 1 })))
     upsertConnection(/** @type {any} */ (file('b', { lastConnectedAt: 5 })))
     setLastConnectionId('b')
+    for (const id of ['a', 'b']) localStorage.setItem(`stroke:chart-groups:${id}`, '["Default"]')
     localStorage.setItem('stroke:sql-tabs', JSON.stringify({ 'a::/a/app.db': [{ sql: 'one' }], 'b::/a/app.db': [{ sql: 'two', active: true }] }))
     localStorage.setItem('stroke:sql-drafts', JSON.stringify({ 'b::/a/app.db': 'two' }))
     expect(await mergeExactCopies({ files: true })).toBe(1)

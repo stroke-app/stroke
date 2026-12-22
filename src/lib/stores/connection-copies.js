@@ -94,7 +94,8 @@ export async function mergeExactCopies({ files = false, openId = '' } = {}) {
   if (!exactCopies(rows(), () => false).length) return 0
   await loadSavedSnapshot()
   const queries = new Set(savedSnapshot().map((q) => q.connectionId))
-  const has = (/** @type {string} */ key) => !['', '[]', '{}'].includes(localStorage.getItem(key) ?? '')
+  // Every connection that was opened has the built-in chart group.
+  const has = (/** @type {string} */ key) => !['', '[]', '{}', '["Default"]'].includes(localStorage.getItem(key) ?? '')
   const pairs = exactCopies(rows(), (id) => queries.has(id) || LIBRARY.some((k) => has(`stroke:${k}:${id}`)))
   let gone = 0
   for (const { keep, drop } of pairs) {
