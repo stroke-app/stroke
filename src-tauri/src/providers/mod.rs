@@ -1370,6 +1370,7 @@ pub async fn provider_oauth_status(
 #[tauri::command]
 pub async fn provider_warm(app: tauri::AppHandle) {
     let map = crate::secrets::read_all_async(&app).await;
+    crate::cloudflare::warm(app, &map).await;
     for p in Provider::ALL {
         let Some(origin) = p.api_origin() else { continue };
         if !map.contains_key(&format!("__{}_access__", p.key())) {

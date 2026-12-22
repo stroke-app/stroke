@@ -435,6 +435,19 @@ pub async fn refreshed_token() -> Option<String> {
     Some(new_token.access_token)
 }
 
+/// Get a D1 connect's two waits done early: the HTTPS connection, and a new
+/// access token when the ten-minute one has run out. Does nothing when nobody is
+/// signed in to Cloudflare.
+pub async fn warm(app: tauri::AppHandle, map: &std::collections::HashMap<String, String>) {
+    if map.get(KEY_ACCESS).map_or(true, |a| a.is_empty()) {
+        return;
+    }
+    tokio::spawn(crate::db::d1::warm());
+    tokio::spawn(async move {
+        let _ = cloudflare_get_valid_token(app, None).await;
+    });
+}
+
 /// Return a valid access token, transparently refreshing via the refresh token if needed.
 #[tauri::command]
 pub async fn cloudflare_get_valid_token(

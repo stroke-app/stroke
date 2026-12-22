@@ -459,7 +459,20 @@ that are the list's tabs.
 - Arrow keys walk the rows; left and right go on to the next tab. Escape clears
   the field, then closes.
 
+- Provider tiles are `h-14` with a second line: what the provider runs, or a green
+  dot and the number of databases once signed in.
+
 The form and the provider pages are the same card without the tiles.
+
+- A provider page is one list (`ProviderDatabases.svelte`, D1 included): a line with
+  the account, sign out, refresh and New database, then a row per database. A click
+  connects. From eight databases it has a search field, which stays in place while
+  the rows scroll. Read-only is on the bar.
+- Whatever arrives late goes after what is already on screen (the account menu
+  after the email, the organization field last), and rows load as placeholders of
+  the same height.
+- Back leaves the step first (new database, password, waiting for the browser),
+  then the page. The cursor returns to the row last picked.
 
 - The header is the engine, which is also the picker for another one.
 - The fields that say where the database is come first, then the name. SSL,

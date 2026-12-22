@@ -32,7 +32,7 @@
   /**
    * @typedef {{ conn: any, mark: string, kind: string, detail: string, when: string }} SavedRow
    * @typedef {import('./ConnectionModal.svelte').LocalTarget} LocalTarget
-   * @typedef {{ value: string, label: string, keywords?: string[], beta?: boolean, provider?: boolean }} Engine
+   * @typedef {{ value: string, label: string, keywords?: string[], beta?: boolean, provider?: boolean, runs?: string, count?: number | null }} Engine
    * @typedef {{ type: string, uri: string, label: string, direct: boolean }} Detected
    * @typedef {{ id: string, label: string, verb: string, run: () => void, edit?: () => void }} Option
    */
@@ -175,7 +175,7 @@
       for (const r of g.rows) out.push({ id: `saved-${r.conn.id}`, label: `Connect to ${r.conn.name || 'this connection'}`, verb: r.conn.id === currentId && !currentLost ? 'Go back' : 'Connect', run: () => onconnect(r.conn), edit: () => onedit(r.conn) })
     }
     for (const t of localRows) if (t.conn) out.push({ id: `local-${t.id}`, label: `Connect to ${t.title}`, verb: 'Connect', run: () => openLocal(t) })
-    for (const e of engineRows) out.push({ id: `engine-${e.value}`, label: `New ${e.label} connection`, verb: e.provider ? 'Sign in' : 'Set up', run: () => onpick(e.value) })
+    for (const e of engineRows) out.push({ id: `engine-${e.value}`, label: `New ${e.label} connection`, verb: !e.provider ? 'Set up' : e.count == null ? 'Sign in' : 'Open', run: () => onpick(e.value) })
     return out
   })
 
@@ -359,11 +359,22 @@
       {@const id = `engine-${e.value}`}
       <div
         id={domId(id)} role="option" tabindex="-1" aria-selected={active?.id === id}
-        class={rowClass(id)}
+        class={cn(rowClass(id), view === 'providers' && 'h-14')}
         onclick={() => onpick(e.value)} onkeydown={() => {}}
       >
         <DbIcon id={e.value} class={cn(MARK, engineTint(e.value))} />
-        <span class="min-w-0 truncate text-ui">{e.label}</span>
+        {#if view === 'providers'}
+          <!-- What it runs, or once signed in, how much is there. -->
+          <span class="flex min-w-0 flex-col gap-0.5">
+            <span class="truncate text-ui">{e.label}</span>
+            <span class={cn(META, 'flex min-w-0 items-center gap-1.5')}>
+              {#if e.count != null}<span class="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true"></span>{/if}
+              <span class="truncate">{e.count == null ? e.runs : `${e.count} database${e.count === 1 ? '' : 's'}`}</span>
+            </span>
+          </span>
+        {:else}
+          <span class="min-w-0 truncate text-ui">{e.label}</span>
+        {/if}
         {#if e.beta}<span class="shrink-0 text-ui-2xs text-muted-foreground">Beta</span>{/if}
       </div>
     {/each}

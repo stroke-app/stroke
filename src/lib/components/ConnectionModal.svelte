@@ -101,6 +101,7 @@
   import { toast } from "$lib/components/ui/sonner/toast.svelte.js";
   import { parseConnectionUri, detectConnectionUri, connectionUrl } from "$lib/connection-uri.js";
   import { PROVIDERS, providerBuildConnection, providerWarm, providerToSaved, AUTH_FAILURE } from "$lib/providers.js";
+  import { knownDatabaseCount } from "$lib/provider-list-cache.js";
   import { appBoringConnectionBar } from "$lib/stores/settings.js";
   import { providerOf, engineLabel, engineId } from "$lib/connection-provider.js";
   import { engineTint } from "$lib/engine-tint.js";
@@ -753,6 +754,15 @@
   const isProvider = $derived(PROVIDER_IDS.includes(dbType));
   // D1 shares the Provider tab (via CloudflareLogin) but is not a ProviderConnect id.
   const isProviderTab = $derived(isProvider || dbType === "d1");
+  /** D1 by account ID and API token instead of the Cloudflare sign-in. */
+  let d1Manual = $state(false);
+  /** The page connects by picking a database, so the form behind it is empty. */
+  const picksDatabase = $derived(isProviderTab && !(dbType === "d1" && d1Manual));
+  /** Which step the sign-in is at (ProviderConnect, CloudflareLogin). */
+  let providerPhase = $state("");
+  /** The provider page, for Back: it has steps of its own.
+   *  @type {{ stepBack: () => boolean } | null} */
+  let providerEl = $state(null);
 
   /**
    * Which half of the flow is on screen: 'pick' asks what you're connecting to,
@@ -763,6 +773,12 @@
   let step = $state("pick");
 
 
+  /** What each provider runs, under its name. @type {Record<string, string>} */
+  const PROVIDER_RUNS = {
+    neon: "Postgres", supabase: "Postgres", prisma: "Postgres", planetscale: "MySQL", tidb: "MySQL",
+    turso: "SQLite", railway: "Postgres, MySQL, Redis", nile: "Postgres", upstash: "Redis",
+    posthog: "Product analytics", convex: "Documents", d1: "SQLite",
+  };
   /** Providers with an account flow, in the order they are offered. */
   const PROVIDER_CARDS = ["neon", "supabase", "prisma", "planetscale", "tidb", "turso", "railway", "nile", "upstash", "posthog", "convex", "d1"];
 
@@ -966,15 +982,15 @@
   });
 
   /** Engines and providers for the list. Providers come in PROVIDER_CARDS order. */
-  const homeEngines = [
+  const homeEngines = $derived([
     ...CATEGORIES.filter((c) => c.label !== "Hosting providers").flatMap((c) =>
       c.drivers.filter((d) => d.id !== "d1").map((d) => ({ value: d.id, label: d.label, keywords: [c.label, d.id], beta: !!d.beta })),
     ),
     ...PROVIDER_CARDS.map((id) => {
       const d = driverById(id);
-      return { value: id, label: d.label, keywords: ["provider", id], provider: true };
+      return { value: id, label: d.label, keywords: ["provider", id], provider: true, runs: PROVIDER_RUNS[id], count: step === "pick" && shown ? knownDatabaseCount(id) : null };
     }),
-  ].filter((e) => !DISABLED_TABS.has(e.value));
+  ].filter((e) => !DISABLED_TABS.has(e.value)));
 
   /** A saved connection as a URL, for a .env file or another client. @param {any} conn */
   async function copySavedUrl(conn) {
@@ -1002,6 +1018,8 @@
     // opening the picker and closing again doesn't ask about discarding changes
     // nobody made. Only editing a saved connection can be dirty.
     if (!editingId) baseline = snapshot();
+    d1Manual = false;
+    providerPhase = "";
     // The form's first field takes the caret, its default selected so typing
     // replaces it. Focus stayed in the picker's search, and the first key
     // typed filtered the saved list instead. File engines have no host field;
@@ -1062,6 +1080,7 @@
   /** Back out of the form. Edits are asked about here, while they are on screen. */
   function goBack() {
     if (isBusy) return;
+    if (picksDatabase && providerEl?.stepBack()) return;
     if (isDirty) {
       discardTo = "list";
       confirmDiscardOpen = true;
@@ -1551,6 +1570,7 @@
       databaseId = conn.databaseId ?? "";
       apiToken = conn.apiToken ?? "";
       d1Oauth = !!conn.oauth;
+      d1Manual = conn.type === "d1" && !conn.oauth;
       libsqlUrl = conn.url ?? "";
       libsqlToken = conn.authToken ?? "";
       mongoUri = conn.uri ?? "mongodb://localhost:27017";
@@ -1666,6 +1686,7 @@
       ifxToken = "";
       connColor = null;
       connWorkspace = getStore(activeWorkspaceId);
+      d1Manual = false;
       cqlHosts = "127.0.0.1:9042";
       cqlKeyspace = "";
       oraMode = "service";
@@ -3053,7 +3074,7 @@
    * close guard stops treating the form as dirty.
    */
   function handleSave() {
-    if (isProviderTab) return; // nothing in the form to save; pick a database
+    if (picksDatabase) return; // nothing in the form to save; pick a database
     error = "";
     const payload = formPayload();
     if (blockedAsDuplicate(payload, handleSave)) return;
@@ -3091,8 +3112,12 @@
   async function handleConnect(opts = {}) {
     // A provider (TiDB Cloud, Neon, D1...) connects by picking a database in its
     // panel; the form behind it is empty, so dialling it hit 127.0.0.1.
-    if (isProviderTab) {
+    if (picksDatabase) {
       failWith("Pick a database above to connect.");
+      return;
+    }
+    if (dbType === "d1" && !(accountId.trim() && databaseId.trim() && apiToken.trim())) {
+      failWith("Fill in the account ID, the database ID and the API token.");
       return;
     }
     const save = opts.save !== false;
@@ -3226,7 +3251,9 @@
       oraClientDir,
     ]);
   }
-  const isDirty = $derived(snapshot() !== baseline);
+  // A provider page has no fields of its own: a database picked there fills the
+  // ones behind it, and that is nothing to discard.
+  const isDirty = $derived(!picksDatabase && snapshot() !== baseline);
 
   /** Full-width status-bar target for the current form. */
   const statusTarget = $derived.by(() => {
@@ -3314,7 +3341,7 @@
       confirmDiscardOpen = true;
     } else if (step === "form" && (home || !openedOnForm) && !isBusy) {
       e.preventDefault();
-      backToPick();
+      goBack();
     }
   }
 
@@ -3649,7 +3676,7 @@
       <span class="min-w-0 truncate text-ui-sm text-foreground">It works{statusTarget && statusTarget !== "—" ? `: ${statusTarget}` : ""}</span>
     {:else}
       <span class="min-w-0 truncate text-ui-xs text-muted-foreground">
-        {#if isProviderTab}Pick a database to connect{:else if editingId && isDirty}Unsaved changes{:else if statusTarget && statusTarget !== "—"}{statusTarget}{:else}No address yet{/if}
+        {#if picksDatabase}{providerPhase === "building" ? "Connecting" : providerPhase === "error" || providerPhase === "checking" ? "" : providerPhase === "selecting" ? "Pick a database to connect" : providerPhase === "fetching" ? "Loading your databases" : providerPhase === "creating" ? "Connects as soon as it is ready" : providerPhase === "password" ? "One more step" : providerPhase === "authorizing" ? "Finish in your browser" : "Sign in to see your databases"}{:else if editingId && isDirty}Unsaved changes{:else if statusTarget && statusTarget !== "—"}{statusTarget}{:else}{dbType === "d1" ? "Fill in all three to connect" : "No address yet"}{/if}
       </span>
     {/if}
   </div>
@@ -3691,16 +3718,14 @@
   /** @type {boolean} */ checked,
   /** @type {(v: boolean) => void} */ onToggle,
   /** @type {boolean} */ disabled = false,
-  /** Text on the edge of a sign-in panel's, past its 32px logo. @type {boolean} */ wide = false,
 )}
   <label
     class={cn(
-      "flex h-12 select-none items-center gap-3 pe-3.5",
-      wide ? "ps-3" : "ps-3.5",
+      "flex h-12 select-none items-center gap-3 px-3.5",
       disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer hover:bg-muted/25",
     )}
   >
-    <span class={cn("grid shrink-0 place-items-center", wide && "w-8")}><Icon name={icon} class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /></span>
+    <Icon name={icon} class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     <span class="min-w-0 flex-1">
       <span class="block truncate text-ui-sm font-medium leading-tight text-foreground">{title}</span>
       <span id="{id}-hint" class="mt-0.5 block truncate text-ui-xs leading-tight text-muted-foreground">{hint}</span>
@@ -3994,11 +4019,30 @@
   </div>
 {/snippet}
 
-<!-- Read-only for the provider / D1 flows, where it is the only option. -->
-{#snippet readOnlyRow()}
-  <div class="overflow-hidden rounded-lg border border-border/40">
-    {@render switchRow("cn-readonly", "eye", "Read-only", "Block writes for this session", readOnly, (v) => (readOnly = v), false, true)}
-  </div>
+<!-- The bar of the provider pages: read-only is the only option they have. -->
+{#snippet providerBar()}
+  <label class="flex h-8 shrink-0 cursor-pointer select-none items-center gap-2.5 rounded-full ps-2 pe-3 text-ui-sm text-muted-foreground hover:text-foreground" title="Block writes on this connection">
+    <Switch id="cn-readonly" checked={readOnly} onCheckedChange={(v) => (readOnly = v === true)} />Read-only
+  </label>
+  <span class="flex-1"></span>
+  {#if dbType === "d1" && (d1Manual || providerPhase !== "creating")}
+    <button
+      type="button" class={cn(PILL, "px-3.5")}
+      onclick={() => {
+        d1Manual = !d1Manual;
+        clearFailure();
+        error = "";
+        if (d1Manual) void tick().then(() => focusField("cn-d1-account"));
+      }}
+    >{d1Manual ? "Use the sign-in" : "Use an API token"}</button>
+    {#if d1Manual}
+      <button
+        type="button" class={SUBMIT_PILL} title="Connect (Enter)"
+        disabled={isBusy || !(accountId.trim() && databaseId.trim() && apiToken.trim())}
+        onclick={() => void handleConnect()}
+      >Connect{#if connecting}<Icon name="loader-2" class="size-3.5 shrink-0 animate-spin" />{:else}<CornerDownLeft class="size-3.5 shrink-0 opacity-60" />{/if}</button>
+    {/if}
+  {/if}
 {/snippet}
 
 {#snippet panel()}
@@ -4050,7 +4094,7 @@
           {/if}
           <!-- ── The form: the list's card, with the engine for a title ── -->
           {#if step === "form"}
-          <ConnectCard bar={isProviderTab ? undefined : formBar}>
+          <ConnectCard bar={isProviderTab ? providerBar : formBar}>
             {#snippet field()}
               <div class="flex h-15 shrink-0 items-center gap-1.5 px-3">
                 <button type="button" onclick={goBack} title="Back (Esc)" aria-label="Back" class={roundBtn}>
@@ -5393,12 +5437,12 @@
                       </div>
                     <!-- /manual column -->
                   {:else if isProvider}
-                    <div class="flex w-full flex-col gap-3.5">
                       <!-- Keyed on the provider so switching fully remounts the flow:
                          re-checks sign-in status and clears the previous provider's
                          database list (otherwise a stale pick hits the wrong account). -->
                       {#key dbType}
                         <ProviderConnect
+                          bind:this={providerEl}
                           provider={dbType}
                           resolvePassword={(host, user) =>
                             saved.find(
@@ -5422,75 +5466,64 @@
                                   : !!dbName && s.database === dbName),
                             )}
                           onselect={(conn) => connectProviderConnection(conn)}
+                          onphase={(p) => (providerPhase = p)}
                         />
                       {/key}
-                      {@render readOnlyRow()}
-                    </div>
                   {:else if dbType === "d1"}
-                    <div class="flex w-full flex-col gap-3.5">
-                      {#key dbType}
-                        <CloudflareLogin
-                          onselect={connectD1Selection}
-                          ondisconnect={() => {
-                            accountId = "";
-                            databaseId = "";
-                            apiToken = "";
-                          }}
-                          initialAccountId={accountId}
-                          initialDatabaseId={databaseId}
-                          initialDatabaseName={editingId ? name : ""}
-                        />
-                      {/key}
-
-                      <details class="group rounded-lg border border-border/50 bg-card/25 px-4 py-2.5 transition-colors open:border-border/70 open:bg-card/35">
-                        <summary
-                          class="flex min-h-7 cursor-pointer list-none select-none items-center gap-2 rounded-md text-ui-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                        >
-                          <Icon
-                            name="chevron-right"
-                            class="size-3.5 shrink-0 motion-safe:transition-transform duration-150 group-open:rotate-90"
-                          />
-                          Enter account and token manually
-                        </summary>
-                        <div class="mt-3.5 flex flex-col gap-3 border-t border-border/40 pt-3.5 pb-1">
-                          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div>
-                              <label for="cn-d1-account" class={lbl}
-                                >Account ID</label
-                              >
-                              <Input
-                                id="cn-d1-account"
-                                bind:value={accountId}
-                                placeholder="abcdef…"
-                                class={cn(inp, "font-mono text-ui-2xs")}
-                              />
-                            </div>
-                            <div>
-                              <label for="cn-d1-dbid" class={lbl}
-                                >Database ID</label
-                              >
-                              <Input
-                                id="cn-d1-dbid"
-                                bind:value={databaseId}
-                                placeholder="xxxxxxxx-…"
-                                class={cn(inp, "font-mono text-ui-2xs")}
-                              />
-                            </div>
+                    <!-- Hidden, not removed: a sign-in waiting on the browser goes on. -->
+                    <div class={d1Manual ? "hidden" : "contents"}>
+                      <CloudflareLogin
+                        bind:this={providerEl}
+                        onselect={connectD1Selection}
+                        onphase={(p) => (providerPhase = p)}
+                        ondisconnect={() => {
+                          accountId = "";
+                          databaseId = "";
+                          apiToken = "";
+                        }}
+                        initialAccountId={accountId}
+                        initialDatabaseId={databaseId}
+                      />
+                    </div>
+                    {#if d1Manual}
+                      <div class="flex flex-col gap-4 pt-1">
+                        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <div>
+                            <label for="cn-d1-account" class={lbl}
+                              >Account ID</label
+                            >
+                            <Input
+                              id="cn-d1-account"
+                              bind:value={accountId}
+                              placeholder="abcdef…"
+                              class={cn(inp, "font-mono text-ui-2xs")}
+                            />
                           </div>
                           <div>
-                            <label for="cn-d1-token" class={lbl}
-                              >API token</label
+                            <label for="cn-d1-dbid" class={lbl}
+                              >Database ID</label
                             >
-                            <PasswordInput
-                              id="cn-d1-token"
-                              bind:value={apiToken}
-                              class={inp}
+                            <Input
+                              id="cn-d1-dbid"
+                              bind:value={databaseId}
+                              placeholder="xxxxxxxx-…"
+                              class={cn(inp, "font-mono text-ui-2xs")}
                             />
                           </div>
                         </div>
-                      </details>
-                      {@render readOnlyRow()}
-                    </div>
+                        <div>
+                          <label for="cn-d1-token" class={lbl}
+                            >API token</label
+                          >
+                          <PasswordInput
+                            id="cn-d1-token"
+                            bind:value={apiToken}
+                            oninput={() => (d1Oauth = false)}
+                            class={inp}
+                          />
+                        </div>
+                      </div>
+                    {/if}
                   {/if}
                 </div>
               </div>
@@ -5564,7 +5597,7 @@
             {#snippet strip()}
               {@render formStatus()}
               <!-- Files the form without connecting. -->
-              {#if !isProviderTab && !isBusy && (!editingId || isDirty || justSaved)}
+              {#if !picksDatabase && !isBusy && (!editingId || isDirty || justSaved)}
                 <button
                   type="button" disabled={justSaved} onclick={handleSave}
                   title="Save without connecting"

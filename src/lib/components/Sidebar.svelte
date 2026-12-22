@@ -30,7 +30,7 @@
   import { smoothScroll } from "$lib/smooth-scroll.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
-  import { setConnectionMeta } from "$lib/stores/connections.js";
+  import { engineFamily, setConnectionMeta } from "$lib/stores/connections.js";
   import PanelRight from "@lucide/svelte/icons/panel-right";
   import PanelLeft from "@lucide/svelte/icons/panel-left";
   import ResizeHandle from "./ResizeHandle.svelte";
@@ -256,8 +256,18 @@
   // No namespaces at all: the backend lists one placeholder schema, "main"
   // (docdb::FLAT_SCHEMA), so a picker would offer a choice of one made-up name.
   const FLAT_ENGINES = new Set(["couchdb", "firestore", "elasticsearch", "opensearch", "neo4j", "influxdb", "dynamodb"])
+  // Engines that always end up with a picker show it while the list loads, or
+  // the search field beside it is pushed aside when the list lands.
+  const SCHEMA_ENGINES = new Set(["postgres", "mysql", "mssql", "clickhouse"])
+  const schemasPending = $derived(loadingTables && !schemas.length && SCHEMA_ENGINES.has(engineFamily(connection?.type)))
+  /** What the picker says: the schema, or while loading the likeliest one. */
+  const schemaLabel = $derived.by(() => {
+    if (!schemasPending || activeSchema !== "public") return activeSchema
+    const family = engineFamily(connection?.type)
+    return family === "postgres" ? activeSchema : family === "mssql" ? "dbo" : connection?.database || activeSchema
+  })
   const showSchemaPicker = $derived(
-    schemas.length > 1 || (schemas.length === 1 && !SINGLE_FILE_ENGINES.has(connection?.type ?? "") && !FLAT_ENGINES.has(connection?.type ?? "")),
+    schemasPending || schemas.length > 1 || (schemas.length === 1 && !SINGLE_FILE_ENGINES.has(connection?.type ?? "") && !FLAT_ENGINES.has(connection?.type ?? "")),
   )
 
   let localFilter = $state(untrack(() => tableFilter));
@@ -1616,6 +1626,9 @@
     const sc = listScrollers.tables
     const p1 = rowProbe, p2 = rowProbe2
     if (!sc) return
+    // Now, not on the observer's first callback: that one comes after the rows
+    // are on screen, and they jumped from the default 28px to their real height.
+    if (p1) untrack(measureTables)
     const ro = new ResizeObserver(() => measureTables())
     ro.observe(sc)
     if (p1) ro.observe(p1)
@@ -1869,7 +1882,8 @@
    * sidebar mounts with a connect, in the same synchronous render as the rest
    * of the connected layout and ahead of the catalog's reply; these two lists
    * (a row, an engine icon and a hover card per saved connection) are not
-   * what anyone looks at in that first frame.
+   * what anyone looks at in that first frame. Folded they are one line, and
+   * that line is there from the start.
    */
   let lowerReady = $state(false)
   onMount(() => {
@@ -2373,7 +2387,7 @@
                           class="flex h-7 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-ui-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground data-[state=open]:bg-sidebar-accent data-[state=open]:text-foreground"
                         >
                           <Icon name="box" class="size-3.5 shrink-0 text-muted-foreground" />
-                          <span class="min-w-0 truncate">{activeSchema}</span>
+                          <span class="min-w-0 truncate">{schemaLabel}</span>
                           <Icon name="chevron-down" class="size-3 shrink-0 text-muted-foreground" />
                         </button>
                       {/snippet}
@@ -3566,7 +3580,7 @@
   <!-- AI chats (beta, AI in a tab): the T3 thread list. A chat that is
        replying says so in place of its time, so you can read a table while it
        works and see when it is done. -->
-  {#if aiInTab && aiChatId && lowerReady}
+  {#if aiInTab && aiChatId && (lowerReady || !chatsOpen || !chats.length)}
     <div class="flex max-h-[40%] shrink-0 flex-col border-t border-sidebar-border/50">
       <div class="flex h-9 shrink-0 items-center gap-1 pr-2 pl-4">
         <button
@@ -3791,7 +3805,7 @@
   <!-- Connections, pinned to the sidebar's foot (T3's "Settled" pattern): a
        header that folds the list away, quiet rows with the engine and when you
        last used it, "Show more", and a hover card with the details. -->
-  {#if wsConnections.length && lowerReady}
+  {#if wsConnections.length && (lowerReady || !connsOpen)}
     <div class="flex max-h-[45%] shrink-0 flex-col border-t border-sidebar-border/50">
       <!-- The fold toggle and the + sit side by side: a button can't hold
            another button. -->

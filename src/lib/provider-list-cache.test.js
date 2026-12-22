@@ -3,6 +3,7 @@ import {
   readProviderList,
   writeProviderList,
   clearProviderLists,
+  knownDatabaseCount,
   _resetProviderListCache,
 } from './provider-list-cache.js'
 
@@ -30,6 +31,19 @@ describe('provider list cache', () => {
     expect(readProviderList('cloudflare:accounts')).toBeUndefined()
     expect(readProviderList('cloudflare:dbs:a')).toBeUndefined()
     expect(readProviderList('provider:neon')).toEqual([{ db_ref: 'p1' }])
+  })
+
+  it('counts the databases of the account last used', () => {
+    expect(knownDatabaseCount('neon')).toBeNull()
+    expect(knownDatabaseCount('d1')).toBeNull()
+    writeProviderList('provider:neon', [])
+    writeProviderList('cloudflare:dbs:a', [{ uuid: '1' }])
+    writeProviderList('cloudflare:dbs:b', [{ uuid: '1' }, { uuid: '2' }])
+    writeProviderList('cloudflare:lastAccount', 'b')
+    expect(knownDatabaseCount('neon')).toBe(0)
+    expect(knownDatabaseCount('d1')).toBe(2)
+    clearProviderLists('cloudflare:')
+    expect(knownDatabaseCount('d1')).toBeNull()
   })
 
   it('treats corrupt storage as empty', () => {

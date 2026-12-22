@@ -46,6 +46,19 @@ export function writeProviderList(key, value) {
   save()
 }
 
+/**
+ * How many databases a provider listed last time, or null when nobody is
+ * signed in to it. For the provider tiles: a read of this cache, no request.
+ * @param {string} provider
+ * @returns {number | null}
+ */
+export function knownDatabaseCount(provider) {
+  const list = provider === 'd1'
+    ? readProviderList(`cloudflare:dbs:${readProviderList('cloudflare:lastAccount') ?? ''}`)
+    : readProviderList(`provider:${provider}`)
+  return Array.isArray(list) ? list.length : null
+}
+
 /** Drop every entry whose key starts with `prefix` (a sign-out). */
 export function clearProviderLists(/** @type {string} */ prefix) {
   const mem = load()
