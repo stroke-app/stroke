@@ -170,8 +170,29 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
       const right = own || ax! < bx! - 1
       const x1 = right ? ax! + W : ax!
       const x2 = right && !own ? bx! : bx! + W
-      const pull = own ? 40 : Math.max(36, Math.abs(x2 - x1) / 2)
-      d += `M${x1} ${y1}C${right ? x1 + pull : x1 - pull} ${y1} ${right && !own ? x2 - pull : x2 + pull} ${y2} ${x2} ${y2}`
+      d += `M${x1} ${y1}`
+      if (own) { d += `C${x1 + 40} ${y1} ${x2 + 40} ${y2} ${x2} ${y2}`; continue }
+      const s = right ? 1 : -1
+      let [x, y] = [x1, y1]
+      const curve = (to: number, y3: number) => {
+        const pull = Math.max(36, Math.abs(to - x) / 2)
+        d += `C${x + s * pull} ${y} ${to - s * pull} ${y3} ${to} ${y3}`
+        x = to
+        y = y3
+      }
+      // Through the gap nearest to the straight way, where other tables stand between the two.
+      let way = many ? [] : list.map((k) => [...at(k.name), high(k)] as [number, number, number]).filter(([l]) => (right ? l >= x1 && l + W <= x2 : l + W <= x1 && l >= x2)).sort((m, n) => s * (m[0] - n[0]))
+      while (way.length) {
+        const l = way[0]![0]
+        const spans = way.filter((k) => Math.abs(k[0] - l) < W).map(([, top, h]) => [top - 14, top + h + 14] as const)
+        way = way.filter((k) => Math.abs(k[0] - l) >= W)
+        const wish = y + ((y2 - y) * (l + W / 2 - x)) / (x2 - x)
+        const free = [wish, ...spans.flat()].filter((c) => !spans.some(([m, n]) => c > m && c < n))
+        curve(right ? l : l + W, free.reduce((m, n) => (Math.abs(n - wish) < Math.abs(m - wish) ? n : m)))
+        d += `h${s * W}`
+        x += s * W
+      }
+      curve(x2, y2)
     }
     return d
   }

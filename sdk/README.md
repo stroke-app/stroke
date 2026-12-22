@@ -34,7 +34,7 @@ Open `/studio`. That is the whole setup: there is no build step, there are no as
 | --- | --- |
 | Hono | `app.all('/studio/*', (c) => studio.fetch(c.req.raw))` |
 | Express, NestJS | `app.use('/studio', studio.node)` |
-| Fastify | `app.register(studio.fastify, { prefix: '/studio' })` |
+| Fastify, NestJS on Fastify | `app.register(studio.fastify, { prefix: '/studio' })` |
 | Elysia | `.mount('/studio', studio.fetch)` |
 | H3 | `app.all('/studio/**', (event) => studio.fetch(event.req))` |
 | Bun | `Bun.serve({ routes: { '/studio': studio.fetch, '/studio/*': studio.fetch } })` |

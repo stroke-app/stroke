@@ -1,10 +1,10 @@
 import type { Cell } from '../protocol.ts'
 import { checkStep, exact, type Driver, type Raw, type RunOptions, type Step } from './types.ts'
 
-/** The built-in types worth a name in a result's header. */
+/** The built-in types worth a name in a result's header, as a table shows them. */
 const NAMES: Record<number, string> = {
-  16: 'bool', 17: 'bytea', 20: 'int8', 21: 'int2', 23: 'int4', 25: 'text', 26: 'oid', 114: 'json', 700: 'float4', 701: 'float8',
-  1042: 'char', 1043: 'varchar', 1082: 'date', 1083: 'time', 1114: 'timestamp', 1184: 'timestamptz', 1186: 'interval', 1700: 'numeric', 2950: 'uuid', 3802: 'jsonb',
+  16: 'boolean', 17: 'bytea', 20: 'bigint', 21: 'smallint', 23: 'integer', 25: 'text', 26: 'oid', 114: 'json', 700: 'real', 701: 'float8',
+  1042: 'char', 1043: 'varchar', 1082: 'date', 1083: 'time', 1114: 'timestamp', 1184: 'timestamptz', 1186: 'interval', 1700: 'numeric', 2950: 'uuid', 3802: 'jsonb', 1007: 'integer[]', 1009: 'text[]', 1016: 'bigint[]',
 }
 
 /** Postgres sends text; only what JSON can hold without loss becomes a number or a boolean. */

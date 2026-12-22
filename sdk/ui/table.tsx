@@ -608,7 +608,7 @@ function Field({ m, r, c, name }: { m: Rows; r: number; c: number; name: string 
     <label class={`f${st.includes('e') ? ' edited' : ''}`}>
       <span><b class="mono">{name}</b><small>{tidy(col?.type ?? '')}</small>
         {st.includes('c') && <button type="button" class="link" onClick={() => void m.whole(r, c).then(() => m.tick.value++, (e) => complain('Not loaded', e))}>Load all of it</button>}
-        {!locked && col?.nullable && v !== null && <button type="button" class="link" onClick={() => m.put([[r, c, null]])}>NULL</button>}</span>
+        {!locked && col?.nullable && v !== null && <button type="button" class="link" onClick={() => m.put([[r, c, null]])}>Set NULL</button>}</span>
       <textarea ref={box} class="box mono" autocomplete="off" rows={lines} spellcheck={false} value={typing ? box.current!.value : text} readOnly={locked || st.includes('c')} placeholder={v === undefined ? (col?.default ? `default: ${col.default}` : blank(col)) : v === null ? 'NULL' : ''}
         onChange={(e) => { const t = e.currentTarget.value; if (t !== text) m.put([[r, c, t === '' && col?.nullable && !isText(col) ? null : t]]) }} />
     </label>

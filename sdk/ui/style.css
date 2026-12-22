@@ -184,7 +184,7 @@
     & header { display: flex; align-items: center; height: 32px; padding: 0 4px 0 14px; flex: none; & b { font-weight: 600; } & .b { height: 24px; } }
     & > .quiet { padding: 8px 14px; }
     & .fields { overflow: hidden auto; padding: 4px 14px 24px; display: flex; flex-direction: column; gap: 10px; }
-    & .f { display: block; flex: none; & > span { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; & b { font-weight: 500; color: var(--dim); overflow: hidden; text-overflow: ellipsis; } & .link { margin-inline-start: auto; font-size: 11px; } } &.edited .box { background: var(--edit-fill); } }
+    & .f { display: block; flex: none; & [rows="1"] { resize: none; } & > span { display: flex; align-items: baseline; gap: 8px; margin-bottom: 3px; & b { font-weight: 500; color: var(--dim); overflow: hidden; text-overflow: ellipsis; } & .link { margin-inline-start: auto; font-size: 11px; } } &.edited .box { background: var(--edit-fill); } }
     & section h3 { padding: 8px 0 4px; }
     & .to { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; padding: 0 8px; margin-inline: -8px; border-radius: 6px; color: var(--dim); & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } &:hover { --faint: var(--dim); background: var(--fill2); color: var(--text); } }
   }
