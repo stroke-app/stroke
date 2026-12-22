@@ -1,0 +1,74 @@
+{
+  "name": "stroke-studio",
+  "version": "0.1.0",
+  "description": "A database studio on a route of your own backend. Works with Hono, Express, Fastify, Next.js, Bun, Deno and Cloudflare Workers.",
+  "license": "Apache-2.0",
+  "homepage": "https://stroke.click/sdk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stroke-app/stroke.git",
+    "directory": "sdk"
+  },
+  "keywords": [
+    "database",
+    "studio",
+    "admin",
+    "postgres",
+    "mysql",
+    "sqlite",
+    "d1",
+    "hono",
+    "express",
+    "fastify",
+    "nextjs",
+    "stroke"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc-rs -p tsconfig.json",
+    "test": "node --test 'test/*.test.ts'",
+    "size": "node scripts/size.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@hono/node-server": "^2.1.13",
+    "@libsql/client": "^0.18.0",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
+    "express": "^5.3.0",
+    "fastify": "^5.12.10",
+    "hono": "^5.0.5",
+    "lightningcss": "^1.33.0",
+    "mysql2": "^3.27.0",
+    "pg": "^8.23.1",
+    "postgres": "^4.3.0",
+    "preact": "^11.3.0",
+    "rolldown": "^1.5.1",
+    "tsc-rs": "^0.9.0",
+    "tsdown": "^0.23.11",
+    "typescript": "^7.1.2"
+  }
+}

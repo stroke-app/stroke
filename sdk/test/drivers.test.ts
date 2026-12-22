@@ -1,0 +1,235 @@
+/** The same checks for every client the studio takes, each on a real database. */
+import assert from 'node:assert/strict'
+import { after, before, describe, it } from 'node:test'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { client, fresh, liteSeed, MARIA, mySeed, MYSQL, PG, pgSeed } from './help.ts'
+
+type Kind = 'postgres' | 'mysql' | 'sqlite'
+interface Made { db: any; seed(sql: string[]): Promise<void>; ask(sql: string): Promise<any[]>; close(): unknown }
+const file = () => join(mkdtempSync(join(tmpdir(), 'studio-')), 'app.db')
+
+const makers: Record<string, [Kind, () => Promise<Made>]> = {
+  pg: ['postgres', async () => {
+    const { default: pg } = await import('pg')
+    const db = new pg.Pool({ connectionString: await fresh(PG, 't_pg'), max: 3 })
+    return { db, seed: async (s) => { for (const x of s) await db.query(x) }, ask: async (q) => (await db.query(q)).rows, close: () => db.end() }
+  }],
+  postgres: ['postgres', async () => {
+    const { default: postgres } = await import('postgres')
+    const db = postgres(await fresh(PG, 't_postgres'), { max: 3, onnotice: () => {} })
+    return { db, seed: async (s) => { for (const x of s) await db.unsafe(x) }, ask: async (q) => [...(await db.unsafe(q))], close: () => db.end() }
+  }],
+  pglite: ['postgres', async () => {
+    const { PGlite } = await import('@electric-sql/pglite')
+    const db = new PGlite()
+    return { db, seed: async (s) => { for (const x of s) await db.exec(x) }, ask: async (q) => (await db.query(q)).rows as any[], close: () => db.close() }
+  }],
+  drizzle: ['postgres', async () => {
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const d = drizzle(await fresh(PG, 't_drizzle'))
+    return { db: d, seed: async (s) => { for (const x of s) await d.$client.query(x) }, ask: async (q) => (await d.$client.query(q)).rows, close: () => (d.$client as any).end() }
+  }],
+  'mysql2 on MySQL': ['mysql', async () => my(await fresh(MYSQL, 't_studio'))],
+  'mysql2 callbacks on MariaDB': ['mysql', async () => my(await fresh(MARIA, 't_studio'), true)],
+  'node:sqlite': ['sqlite', async () => {
+    const db = new DatabaseSync(file())
+    return { db, seed: async (s) => { for (const x of s) db.exec(x) }, ask: async (q) => db.prepare(q).all(), close: () => db.close() }
+  }],
+  'better-sqlite3': ['sqlite', async () => {
+    const { default: B } = await import('better-sqlite3')
+    const db = new B(file())
+    return { db, seed: async (s) => { for (const x of s) db.exec(x) }, ask: async (q) => db.prepare(q).all(), close: () => db.close() }
+  }],
+  libsql: ['sqlite', async () => {
+    const { createClient } = await import('@libsql/client')
+    const db = createClient({ url: `file:${file()}`, intMode: 'bigint' })
+    return { db, seed: async (s) => { for (const x of s) await db.execute(x) }, ask: async (q) => (await db.execute(q)).rows as any[], close: () => db.close() }
+  }],
+}
+
+async function my(uri: string, callbacks = false): Promise<Made> {
+  const p = (await import('mysql2/promise')).default.createPool({ uri, connectionLimit: 3 })
+  const db = callbacks ? (await import('mysql2')).default.createPool({ uri, connectionLimit: 3 }) : p
+  const c = await p.getConnection()
+  return {
+    db,
+    seed: async (s) => { for (const x of s) await c.query(x) },
+    ask: async (q) => (await p.query(q))[0] as any[],
+    close: async () => { c.release(); await p.end(); if (callbacks) await new Promise((r) => (db as any).end(r)) },
+  }
+}
+
+const only = process.env.ONLY
+for (const [name, [kind, make]] of Object.entries(makers)) {
+  if (only && !name.includes(only)) continue
+  describe(name, () => {
+    let made: Made
+    let call: ReturnType<typeof client>['call']
+    let ro: ReturnType<typeof client>
+    before(async () => {
+      made = await make()
+      await made.seed(kind === 'postgres' ? pgSeed : kind === 'mysql' ? mySeed : liteSeed)
+      call = client({ db: made.db, auth: false, write: true, timeout: 1500 }).call
+      ro = client({ db: made.db, auth: false, timeout: 1500 })
+    })
+    const odd = kind === 'mysql' ? 'odd `name' : 'Odd "Name'
+    const cd = kind === 'mysql' ? 'c`d' : 'c"d'
+    const schema = kind === 'postgres' ? 'public' : kind === 'mysql' ? 't_studio' : 'main'
+    const T = { schema, table: 'users' }
+    const col = (r: any, n: string, i = 0) => r.rows[i][r.columns.indexOf(n)]
+    after(() => made.close())
+
+    it('says what it is', async () => {
+      const i = await call('info')
+      assert.equal(i.engine, kind)
+      assert.match(i.version, /^(PostgreSQL|MySQL|MariaDB|SQLite) \d+\.\d+/)
+      assert.ok(i.features.includes('save'))
+      assert.equal((await ro.call('info')).readonly, true)
+    })
+
+    it('reads the catalog', async () => {
+      const { tables } = await call('schema')
+      const users = tables.find((t: any) => t.name === 'users' && t.schema === schema)
+      const by = Object.fromEntries(users.columns.map((c: any) => [c.name, c]))
+      assert.equal(by.id.primaryKey, true)
+      assert.equal(by.email.nullable, false)
+      assert.equal(by.up.generated, true)
+      assert.ok(Math.abs(users.rows - 302) < 40, `rows ${users.rows}`)
+      if (kind !== 'sqlite') assert.deepEqual(by.mood.options, ['ok', "it's bad"])
+      assert.deepEqual(tables.find((t: any) => t.name === 'orders').foreignKeys.map((f: any) => [f.columns, f.refTable, f.refColumns]), [[['user_id'], 'users', ['id']]])
+      assert.equal(tables.find((t: any) => t.name === 'v_users').kind, 'view')
+      assert.deepEqual(tables.find((t: any) => t.name === odd).columns.filter((c: any) => c.primaryKey).map((c: any) => c.name), ['a b', cd])
+      const s = await call('structure', T)
+      assert.ok(s.indexes.some((i: any) => i.unique && i.columns[0] === 'email'))
+    })
+
+    it('gives values without loss, and cuts long ones', async () => {
+      const r = await call('rows', { ...T, limit: 2 })
+      assert.equal(col(r, 'big'), '9007199254740993')
+      assert.equal(col(r, 'big', 1), 5)
+      assert.match(String(col(r, 'price')), kind === 'sqlite' ? /^1\.5$/ : /^1\.1000$/)
+      assert.match(col(r, 'at'), /03:04:05\.123456/)
+      assert.equal(col(r, 'pic'), '\\xdeadbeef')
+      assert.deepEqual(JSON.parse(col(r, 'meta')), { k: 1 })
+      if (kind === 'postgres') assert.equal(col(r, 'tags'), '{a,"b c"}')
+      const n = r.columns.indexOf('note')
+      assert.deepEqual(r.cut, [[0, n]])
+      assert.equal(r.rows[0][n].length, 1024)
+      assert.equal((await call('cell', { ...T, key: { id: 1 }, column: 'note' })).value.length, 5000)
+      assert.equal(col(r, 'note', 1), null)
+    })
+
+    it('pages by key and by offset, always in the same order', async () => {
+      const a = await call('rows', { ...T, limit: 100 })
+      const b = await call('rows', { ...T, limit: 100, after: { id: col(a, 'id', 99) } })
+      const c = await call('rows', { ...T, limit: 100, offset: 100 })
+      assert.deepEqual(b.rows, c.rows)
+      const o1 = await call('rows', { schema, table: odd, limit: 1 })
+      const o2 = await call('rows', { schema, table: odd, limit: 5, offset: 1, after: { 'a b': 1, [cd]: 'x' } })
+      assert.deepEqual([...o1.rows, ...o2.rows].map((x: any) => x[2]), ['one', 'two', 'three'])
+      const s = await call('rows', { ...T, limit: 2, sort: [{ column: 'id', dir: 'desc' }] })
+      assert.ok(col(s, 'id') > col(s, 'id', 1))
+      assert.equal((await call('rows', { schema, table: 'v_users', limit: 3 })).rows.length, 3)
+      assert.equal((await call('rows', { schema, table: 'nokey', limit: 3 })).rows.length, 2)
+    })
+
+    it('filters, searches and counts', async () => {
+      const ids = async (o: any) => (await call('rows', { ...T, limit: 1000, ...o })).rows.length
+      const f = (column: string, op: string, value?: unknown) => ({ filters: [{ column, op, value }] })
+      assert.equal(await ids(f('email', 'eq', 'a@x.io')), 1)
+      assert.equal(await ids(f('email', 'contains', '%_!')), 1)
+      assert.equal(await ids(f('email', 'startsWith', 'U1')), 111)
+      assert.equal(await ids(f('id', 'in', '1, 2,3')), 3)
+      assert.equal(await ids(f('id', 'lte', 10)), 10)
+      assert.equal(await ids(f('big', 'eq', '9007199254740993')), 1)
+      assert.equal(await ids(f('big', 'null')), 300)
+      assert.equal(await ids(f('big', 'neq', 5)), 301)
+      assert.equal(await ids(f('mood', 'eq', 'ok')), 302)
+      assert.equal(await ids({ search: 'X.IO' }), 302)
+      assert.equal(await ids({ search: 'u300@' }), 1)
+      assert.equal(await ids({ where: 'id > 2 -- the rest' }), 300)
+      if (kind === 'postgres') assert.equal(await ids(f('raw', 'eq', '{"z":1, "a":2}')), 1)
+      assert.deepEqual(await call('count', { ...T, ...f('id', 'gt', 2) }), { total: 300, estimated: false })
+      await assert.rejects(ids(f('nope', 'eq', 1)), /no column nope/)
+      for (const where of ['1=1) or (1=1', 'id = 1; drop table orders', "id = '1", 'id = 1 /*', 'id = 1)) union select 1 --']) await assert.rejects(ids({ where }), /one condition/)
+    })
+
+    it('saves several changes together or not at all', async () => {
+      const changes = [
+        { op: 'update', ...T, key: { id: 1 }, set: { email: "o'hara", big: '9007199254740995', active: false, note: null } },
+        { op: 'insert', ...T, values: { email: 'new@x.io', at: '2025-05-06 07:08:09.654321', pic: '\\x00ff' } },
+        { op: 'delete', schema, table: odd, key: { 'a b': 2, [cd]: 'x' } },
+      ]
+      const dry = await call('save', { changes, dry: true })
+      assert.equal(dry.sql.length, 3)
+      assert.match(dry.sql[0], /'o''hara'/)
+      assert.doesNotMatch(dry.sql[0], /\$|\?/)
+      assert.equal((await made.ask('select count(*) as n from users'))[0].n.toString(), '302')
+      assert.equal((await call('save', { changes })).rowCount, 3)
+      const r = await call('rows', { ...T, limit: 1 })
+      assert.equal(col(r, 'email'), "o'hara")
+      assert.equal(col(r, 'big'), '9007199254740995')
+      assert.ok([false, 0].includes(col(r, 'active')))
+      const added = await call('rows', { ...T, limit: 1, filters: [{ column: 'email', op: 'eq', value: 'new@x.io' }] })
+      assert.match(col(added, 'at'), /07:08:09\.654321/)
+      assert.equal(col(added, 'pic'), '\\x00ff')
+
+      await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { note: 'half' } }, { op: 'update', ...T, key: { id: 2 }, set: { email: 'new@x.io' } }] }))
+      await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { note: 'half' } }, { op: 'delete', ...T, key: { id: 99999 } }] }), /gone/)
+      assert.equal(col(await call('rows', { ...T, limit: 1, offset: 1 }), 'note'), null)
+      if (kind !== 'sqlite') await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { email: 'far too long to fit in here' } }] }), /too long/i)
+      await assert.rejects(call('save', { changes: [{ op: 'delete', ...T, key: {} }] }), /primary key/)
+      await assert.rejects(call('save', { changes: [{ op: 'delete', schema, table: 'nokey', key: { v: 1 } }] }), /no primary key/)
+      await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { up: 'x' } }] }), /computed/)
+      await assert.rejects(call('save', { changes: [{ op: 'delete', schema, table: 'v_users', key: { id: 1 } }] }), /view/)
+    })
+
+    it('runs SQL and stops at the row limit', async () => {
+      const r = await call('query', { sql: 'select id, email from users order by id;', max: 5 })
+      assert.equal(r.rows.length, 5)
+      assert.equal(r.more, true)
+      assert.deepEqual(r.columns, ['id', 'email'])
+      assert.equal((await call('query', { sql: "insert into nokey values (7)" })).rowCount, 1)
+      assert.equal((await call('query', { sql: 'delete from nokey where v = 7; select count(*) as n from nokey' })).rows[0][0], 2)
+      assert.equal((await call('query', { sql: 'with a as (select 1 as x) select x from a -- end' })).rows[0][0], 1)
+      if (kind !== 'mysql' && name !== 'libsql') await call('query', { sql: 'vacuum' })
+      const bad: any = await call('query', { sql: '\n\nselect nope from users' }).catch((e) => e)
+      assert.match(bad.message, /nope/)
+      if (kind === 'postgres' && name !== 'pglite') assert.equal(bad.data.position, 10)
+    })
+
+    it('makes a read-only studio read-only', async () => {
+      const q = (sql: string) => ro.call('query', { sql })
+      assert.equal((await q('select count(*) from users')).rows.length, 1)
+      const tries = ['delete from orders', 'select 1; delete from orders', 'with x as (select 1) delete from orders', "/* select */ update users set note = 'x'", 'drop table orders', 'explain analyze delete from orders']
+      if (kind === 'postgres') tries.push('with x as (delete from orders returning *) select * from x', "copy orders to program 'true'", "do $$ begin delete from orders; end $$", 'select * into copy_of from users', "select setval('users_id_seq', 1)")
+      if (kind === 'mysql') tries.push("select 1 /*! into outfile '/tmp/x' */", "select * from users into outfile '/tmp/x'", 'select 1 for update; commit')
+      if (kind === 'sqlite') tries.push('pragma query_only = 0', 'pragma user_version(5)', "attach 'x.db' as x", 'pragma writable_schema = 1')
+      for (const sql of tries) await assert.rejects(q(sql), `ran: ${sql}`)
+      await assert.rejects(ro.call('save', { changes: [{ op: 'delete', ...T, key: { id: 1 } }] }), /read-only/)
+      assert.equal(Number(Object.values((await made.ask('select count(*) as n from orders'))[0])[0]), 2)
+      // The app's own writes still work on the client it lent.
+      await made.seed(['insert into nokey values (9)', 'delete from nokey where v = 9'])
+    })
+
+    if (kind !== 'sqlite' && name !== 'pglite') {
+      it('stops a slow statement and keeps the pool clean', async () => {
+        const slow = kind === 'mysql' ? 'select count(*) from information_schema.columns a, information_schema.columns b, information_schema.columns c' : 'select pg_sleep(5)'
+        const t = Date.now()
+        await assert.rejects(call('query', { sql: slow }))
+        assert.ok(Date.now() - t < 4000)
+        if (kind === 'postgres') {
+          await call('query', { sql: 'set search_path = other' })
+          await call('query', { sql: 'begin; delete from orders' })
+          for (let i = 0; i < 4; i++) assert.match((await made.ask('show search_path'))[0].search_path, /public/)
+        } else {
+          await call('query', { sql: "set session sql_mode = 'ANSI'; set autocommit = 0; delete from orders" })
+        }
+        assert.equal(Number(Object.values((await made.ask('select count(*) as n from orders'))[0])[0]), 2)
+      })
+    }
+  })
+}

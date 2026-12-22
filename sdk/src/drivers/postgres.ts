@@ -1,0 +1,181 @@
+import type { Cell } from '../protocol.ts'
+import { checkStep, exact, type Driver, type Raw, type RunOptions, type Step } from './types.ts'
+
+/** The built-in types worth a name in a result's header. */
+const NAMES: Record<number, string> = {
+  16: 'bool', 17: 'bytea', 20: 'int8', 21: 'int2', 23: 'int4', 25: 'text', 26: 'oid', 114: 'json', 700: 'float4', 701: 'float8',
+  1042: 'char', 1043: 'varchar', 1082: 'date', 1083: 'time', 1114: 'timestamp', 1184: 'timestamptz', 1186: 'interval', 1700: 'numeric', 2950: 'uuid', 3802: 'jsonb',
+}
+
+/** Postgres sends text; only what JSON can hold without loss becomes a number or a boolean. */
+function fromText(oid: number, v: string | null): Cell {
+  if (v === null) return null
+  if (oid === 16) return v === 't'
+  if (oid === 21 || oid === 23 || oid === 26) return Number(v)
+  if (oid === 20) return exact(v)
+  if (oid === 700 || oid === 701) return Number.isFinite(Number(v)) ? Number(v) : v
+  return v
+}
+
+interface Answer {
+  fields: { name: string; oid: number }[]
+  rows: (string | null)[][]
+  count: number | null
+  command?: string
+}
+
+interface Conn {
+  /** Without `params` it may hold several statements of my own. */
+  simple(sql: string): Promise<unknown>
+  /** Exactly one statement: the extended protocol refuses `select 1; drop table x`. */
+  one(sql: string, params?: unknown[]): Promise<Answer>
+}
+
+const raw = (a: Answer): Raw => ({
+  columns: a.fields.map((f) => f.name),
+  types: a.fields.map((f) => NAMES[f.oid] ?? ''),
+  rows: a.rows.map((r) => r.map((v, i) => fromText(a.fields[i]!.oid, v))),
+  changed: a.fields.length ? null : a.count,
+  command: a.command,
+})
+
+async function step(c: Conn, s: Step): Promise<Raw> {
+  if (s.max === undefined) {
+    const a = await c.one(s.sql, s.params)
+    // An UPDATE with RETURNING gives rows and still changed some.
+    const out = raw(a)
+    checkStep(s, a.count)
+    return out
+  }
+  await c.one(`DECLARE stroke_studio NO SCROLL CURSOR FOR ${s.sql}`, s.params)
+  const out = raw(await c.one(`FETCH ${s.max} FROM stroke_studio`))
+  await c.one('CLOSE stroke_studio')
+  return { ...out, command: 'SELECT' }
+}
+
+const all = async (c: Conn, steps: Step[]) => {
+  const out: Raw[] = []
+  for (const s of steps) out.push(await step(c, s))
+  return out
+}
+
+async function onConn(c: Conn, steps: Step[], { mode, timeout }: RunOptions): Promise<Raw[]> {
+  if (mode === 'raw') {
+    const out: Raw[] = []
+    for (const s of steps) out.push(raw(await c.one(s.sql, s.params)))
+    return out
+  }
+  await c.simple(`BEGIN${mode === 'read' ? ' READ ONLY' : ''}; SET LOCAL statement_timeout = ${Math.round(timeout)}`)
+  let done = false
+  try {
+    const out = await all(c, steps)
+    done = mode === 'write'
+    if (done) await c.simple('COMMIT')
+    return out
+  } finally {
+    if (!done) await c.simple('ROLLBACK').catch(() => {})
+  }
+}
+
+const text = { getTypeParser: () => (v: unknown) => v }
+
+/** `pg` and `@neondatabase/serverless` pools. */
+export function pgPool(pool: any): Driver {
+  const o = pool.options ?? {}
+  let host = o.host
+  let database = o.database
+  try {
+    const u = new URL(o.connectionString)
+    host = u.hostname
+    database = decodeURIComponent(u.pathname.slice(1))
+  } catch { /* made from separate fields */ }
+  return {
+    dialect: 'postgres',
+    host,
+    database,
+    async run(steps, options) {
+      const client = await pool.connect()
+      let bad: unknown = options.sticky
+      const conn: Conn = {
+        simple: (sql) => client.query(sql),
+        one: async (sql, params) => {
+          const r = await client.query({ text: sql, values: params, rowMode: 'array', types: text, queryMode: 'extended' })
+          return { fields: r.fields.map((f: any) => ({ name: f.name, oid: f.dataTypeID })), rows: r.rows, count: r.rowCount, command: r.command }
+        },
+      }
+      try {
+        return await onConn(conn, steps, options)
+      } catch (e) {
+        // No SQLSTATE: the connection itself failed, so the pool must not keep it.
+        if (!(e as any)?.code || String((e as any).code).length !== 5) bad ||= e instanceof Error && /connection|socket|ECONN|terminat/i.test(e.message)
+        throw e
+      } finally {
+        client.release(!!bad)
+      }
+    },
+    close: () => pool.end(),
+  }
+}
+
+/** The `postgres` package (postgres.js). */
+export function postgresJs(sql: any): Driver {
+  const o = sql.options ?? {}
+  return {
+    dialect: 'postgres',
+    host: Array.isArray(o.host) ? o.host[0] : o.host,
+    database: o.database,
+    async run(steps, options) {
+      const c = await sql.reserve()
+      const conn: Conn = {
+        simple: (q) => c.unsafe(q).simple(),
+        one: async (q, params = []) => {
+          const r = await c.unsafe(q, params).raw()
+          return {
+            fields: (r.columns ?? []).map((f: any) => ({ name: f.name, oid: f.type })),
+            rows: [...r].map((row: (Uint8Array | null)[]) => row.map((v) => (v === null ? null : new TextDecoder().decode(v)))),
+            count: r.count ?? null,
+            command: r.command,
+          }
+        },
+      }
+      try {
+        return await onConn(conn, steps, options)
+      } finally {
+        // postgres.js can't drop one connection, so what a SET left is reset.
+        if (options.sticky) await c.unsafe('ROLLBACK; RESET ALL').simple().catch(() => {})
+        c.release()
+      }
+    },
+    close: () => sql.end(),
+  }
+}
+
+/** PGlite: one connection, and its own queue in front of it. */
+export function pglite(db: any): Driver {
+  const parsers = new Proxy({}, { get: () => (v: string) => v, has: () => true })
+  const conn = (q: any): Conn => ({
+    simple: (sql) => q.exec(sql),
+    one: async (sql, params) => {
+      const r = await q.query(sql, params, { rowMode: 'array', parsers })
+      return { fields: r.fields.map((f: any) => ({ name: f.name, oid: f.dataTypeID })), rows: r.rows, count: r.affectedRows ?? null }
+    },
+  })
+  return {
+    dialect: 'postgres',
+    host: 'PGlite',
+    async run(steps, { mode }) {
+      if (mode === 'raw') {
+        const out: Raw[] = []
+        for (const s of steps) out.push(raw(await conn(db).one(s.sql, s.params)))
+        return out
+      }
+      return db.transaction(async (tx: any) => {
+        if (mode === 'read') await tx.exec('SET TRANSACTION READ ONLY')
+        const out = await all(conn(tx), steps)
+        if (mode === 'read') await tx.rollback()
+        return out
+      })
+    },
+    close: () => db.close(),
+  }
+}
