@@ -50,7 +50,8 @@ export interface StudioOptions<Context = any> {
    * Who gets in. Runs before every call. The second argument is what the
    * framework has: Hono's context, or the Node request with your session on it.
    * `false` turns the check off, for development or behind a proxy that signs
-   * people in. One of `auth` and `password` is required.
+   * people in. Then whoever reaches the server gets in: a request made by hand
+   * can claim any host. One of `auth` and `password` is required.
    */
   auth?: false | ((request: Request, context: Context) => AuthResult | Promise<AuthResult>)
   /** Or one password for the studio, at least 8 characters. The page asks for it and keeps a signed cookie for a week. */
@@ -63,7 +64,7 @@ export interface StudioOptions<Context = any> {
   exclude?: string[]
   /** The name in the page's title and sidebar. The database's own by default. */
   name?: string
-  /** Host names besides localhost and bare addresses that may be used with `auth: false`. */
+  /** Hosts that may be used with `auth: false`. Without it: localhost and private addresses, and none when `NODE_ENV` is `production`. */
   hosts?: string[]
   /** Milliseconds a statement may run. 15,000 by default. */
   timeout?: number
@@ -209,8 +210,9 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
   const fetch: Handler = async (request, context) => {
     const url = new URL(request.url)
     const host = request.headers.get('host') ?? url.host
-    if (auth === false && !gate && !isLocalHost(host) && !options.hosts?.some((h) => h === host || h === host.replace(/:\d+$/, '')))
-      return new Response(`This studio has no sign-in (auth: false), so it only answers on localhost. To use it on ${host}, set \`password\` or \`auth\`, or add the name to \`hosts\`.\n`, { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+    const live = (globalThis as any).process?.env?.NODE_ENV === 'production'
+    if (auth === false && !gate && (live || !isLocalHost(host)) && !options.hosts?.some((h) => h === host || h === host.replace(/:\d+$/, '')))
+      return new Response(`This studio has no sign-in (auth: false), so it only answers on this machine and its network${live ? ', and not in production' : ''}. To use it on ${host}, set \`password\` or \`auth\`, or add the name to \`hosts\`.\n`, { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } })
 
     const secure = url.protocol === 'https:' || request.headers.get('x-forwarded-proto') === 'https'
     const api = /\/api\/(\w+)$/.exec(url.pathname)

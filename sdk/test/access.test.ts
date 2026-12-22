@@ -25,9 +25,19 @@ describe('who gets in', () => {
     const s = make({ auth: false })
     assert.equal((await s.fetch(post('info'))).status, 200)
     assert.equal((await s.fetch(post('info', {}, {}, 'http://127.0.0.1:3000/x'))).status, 200)
-    for (const h of ['http://shop.example.com/studio', 'http://localhost.evil.com/studio', 'http://127.0.0.1.nip.io/studio']) assert.equal((await s.fetch(post('info', {}, {}, h))).status, 403, h)
+    for (const h of ['http://192.168.1.4:3000/x', 'http://[::1]:3000/x', 'http://172.20.0.2/x']) assert.equal((await s.fetch(post('info', {}, {}, h))).status, 200, h)
+    for (const h of ['http://shop.example.com/studio', 'http://localhost.evil.com/studio', 'http://127.0.0.1.nip.io/studio', 'http://203.0.113.9/studio', 'http://[2001:db8::1]/studio', 'http://172.32.0.1/studio']) assert.equal((await s.fetch(post('info', {}, {}, h))).status, 403, h)
     const named = make({ auth: false, hosts: ['shop.example.com'] })
     assert.equal((await named.fetch(post('info', {}, {}, 'http://shop.example.com/studio'))).status, 200)
+    const was = process.env.NODE_ENV
+    process.env.NODE_ENV = 'production'
+    try {
+      assert.equal((await s.fetch(post('info'))).status, 403)
+      assert.equal((await named.fetch(post('info', {}, {}, 'http://shop.example.com/studio'))).status, 200)
+    } finally {
+      if (was === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = was
+    }
   })
 
   it('keeps other sites and forms out', async () => {

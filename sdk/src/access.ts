@@ -63,11 +63,16 @@ export function sameSite(req: Request, host: string): boolean {
 }
 
 /**
- * A host only this machine answers to, or a bare address. With no sign-in at
+ * A name or address for this machine or its own network. With no sign-in at
  * all this is what stops a web page whose name was pointed at 127.0.0.1 (DNS
- * rebinding) from being taken for the studio.
+ * rebinding) from being taken for the studio, and a server with a public
+ * address from showing it to everyone.
  */
 export function isLocalHost(host: string): boolean {
   const name = host.replace(/:\d+$/, '').toLowerCase()
-  return name === 'localhost' || name.endsWith('.localhost') || /^\d+\.\d+\.\d+\.\d+$/.test(name) || name.startsWith('[')
+  if (name === 'localhost' || name.endsWith('.localhost') || /^\[(::1|f[cd][0-9a-f:]*|fe80:[^\]]*)\]$/.test(name)) return true
+  const ip = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(name)
+  if (!ip) return false
+  const [a, b] = [Number(ip[1]), Number(ip[2])]
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b < 32) || (a === 169 && b === 254) || name === '0.0.0.0'
 }

@@ -93,7 +93,8 @@ createStudio({
   },
 })
 
-// Nobody checks. It answers on localhost only, unless you list other hosts.
+// Nobody checks: for development. It answers on localhost and private addresses, and not when NODE_ENV is
+// production, unless you list the host in `hosts`. Whoever can reach the server then gets in.
 createStudio({ db, auth: false })
 ```
 
@@ -116,7 +117,7 @@ What else holds:
 | `sql` | `true` | The SQL console. It is off when `exclude` is set, because SQL could read those tables |
 | `exclude` | `[]` | Tables nobody sees: `'sessions'`, `'auth.*'` |
 | `name` | the database's | The name in the title and sidebar |
-| `hosts` | `[]` | Hosts besides localhost that may be used with `auth: false` |
+| `hosts` | localhost and private addresses | Hosts that may be used with `auth: false` |
 | `timeout` | `15000` | Milliseconds a statement may run |
 | `maxRows` | `1000` | Rows the console returns |
 | `onQuery` | | Called with every edit and console statement, its parameters, who ran it and how long it took |

@@ -254,7 +254,8 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
   })
 
   it('draws a result as a chart', async () => {
-    const { p, done } = await open('?sql')
+    const { p, ready, done } = await open('?table=users')
+    await ready()
     await p.keyboard.press('Alt+KeyN')
     const run = async (sql: string) => {
       await p.locator('.view:not([hidden]) textarea').click()
@@ -382,6 +383,30 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     await p.fill('dialog input', 'correct horse')
     await p.keyboard.press('Enter')
     await p.waitForSelector('dialog', { state: 'detached' })
+    await done()
+  })
+
+  it('shows hostile names and values as text', async () => {
+    const { db, p, ready, done } = await open('?table=pairs')
+    await ready()
+    const evil = '<img src=x onerror="window.hacked=1"><script>window.hacked=1</script>'
+    const q = `"${evil.replaceAll('"', '""')}"`
+    db.exec(`create table ${q} (id integer primary key, ${q} text, up int references users(id)); insert into ${q} values (1, '${evil}', 1)`)
+    await p.reload()
+    await p.click('.side button:has-text("<img")')
+    await ready()
+    assert.match(await p.textContent('.view:not([hidden]) .gw:not([hidden])'), /<img src=x onerror/)
+    await p.click('.view:not([hidden]) [role=tab]:has-text("Structure")')
+    await p.click('.side button:has-text("Diagram")')
+    await p.keyboard.press('Alt+KeyN')
+    await p.locator('.view:not([hidden]) textarea').click()
+    await p.keyboard.insertText(`select '${evil}' as ${q} -- ${evil}`)
+    await p.keyboard.press('Control+Enter')
+    await ready()
+    await p.keyboard.press('Control+KeyK')
+    await p.keyboard.type('<img')
+    await p.waitForTimeout(150)
+    assert.equal(await p.evaluate(() => (globalThis as any).hacked ?? document.querySelectorAll('.sk img').length), 0)
     await done()
   })
 
