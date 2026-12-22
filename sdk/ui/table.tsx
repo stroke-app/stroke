@@ -560,7 +560,7 @@ function FilterPop({ at, draft, columns, close, apply }: { at: { x: number; y: n
   const ops = OPS.filter((o) => text || !/contains|With/i.test(o.op) || o.op === 'contains')
   return (
     <div class="veil" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <form class="menu filter" style={{ left: `${Math.min(at.x, innerWidth - 320)}px`, top: `${at.y}px` }} onSubmit={(e) => { e.preventDefault(); apply(none ? { column: f.column, op: f.op } : f) }} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }}>
+      <form class="menu filter" style={{ left: `${Math.max(8, Math.min(at.x, innerWidth - 320))}px`, top: `${at.y}px` }} onSubmit={(e) => { e.preventDefault(); apply(none ? { column: f.column, op: f.op } : f) }} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); close() } }}>
         <div class="row"><b class="mono">{f.column}</b>
           <select aria-label="How to compare" value={f.op} onChange={(e) => { draft.value = { ...f, op: e.currentTarget.value as FilterOp }; input.current?.focus() }}>{ops.map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}</select></div>
         {!none && <input ref={input} class="box mono" aria-label="Value" list={options ? 'sk-options' : undefined} value={String(f.value ?? '')} placeholder={f.op === 'in' ? 'one, two, three' : col?.type ? tidy(col.type) : 'value'} onInput={(e) => (draft.value = { ...f, value: e.currentTarget.value })} />}

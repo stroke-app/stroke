@@ -155,7 +155,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
     const lines = e.value.slice(0, options[0]!.from).split('\n')
     const o = e.getBoundingClientRect()
     const y = o.top + 12 + lines.length * 20
-    pop.value = { options, i: 0, x: Math.min(innerWidth - 330, o.left + 12 + lines.at(-1)!.length * width() - 8), y: y + 236 > innerHeight ? y - 20 - Math.min(228, options.length * 26 + 8) : y + 2 }
+    pop.value = { options, i: 0, x: Math.max(6, Math.min(innerWidth - 330, o.left + 12 + lines.at(-1)!.length * width() - 8)), y: y + 236 > innerHeight ? y - 20 - Math.min(228, options.length * 26 + 8) : y + 2 }
   }
   const insert = (from: number, to: number, s: string) => {
     const e = ta.current!

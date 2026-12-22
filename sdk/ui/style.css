@@ -266,9 +266,11 @@
   @media (max-width: 720px) {
     & .app { grid-template-columns: minmax(0, 1fr); & .side { position: fixed; inset: 0 48px 0 0; z-index: 40; box-shadow: 0 0 60px var(--shade); } }
     & .inspect { position: absolute; inset: 0; z-index: 7; width: auto; }
-    & .find-rows .field { width: 130px; }
+    & .tools:has(.find-rows) { flex-wrap: wrap; height: auto; padding-block: 8px; row-gap: 8px; }
+    & .find-rows { order: 1; flex: 1 0 100%; & .field { flex: 1; } }
     & kbd { display: none; }
   }
+  @media (max-width: 360px) { & .tools { gap: 0; & .seg button { padding-inline: 7px; } &:has(.find-rows) > .b { font-size: 0; } } }
   @media (pointer: coarse) { & :is(input, textarea, select) { font-size: 16px; } }
 }
 html.sizing, html.sizing * { cursor: col-resize !important; }
