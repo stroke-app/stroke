@@ -383,7 +383,7 @@
           <span class="flex min-w-0 flex-col gap-0.5">
             <span class="flex min-w-0 items-center gap-2">
               <span class="truncate text-ui">{e.label}</span>
-              {#if e.signedIn}<span class="size-1.5 shrink-0 rounded-full bg-success" title="Signed in"></span><span class="sr-only">Signed in</span>{/if}
+              {#if e.signedIn}<svg viewBox="0 0 6 6" class="size-1.5 shrink-0 text-success" aria-hidden="true"><circle cx="3" cy="3" r="3" fill="currentColor" /></svg><span class="sr-only">Signed in</span>{/if}
             </span>
             <span class={cn(META, 'truncate')}>{e.runs}</span>
           </span>

@@ -12,12 +12,14 @@
    *
    * The light is the theme's accent, and white in the light themes, where a blue
    * one over cream or grey turns to mud. It is not the engine's colour: a red or
-   * orange page behind Redis or D1 reads as an error. With a GPU it answers typing
-   * and follows the pointer along the card's edge. Linux draws in software, so
-   * there it stays still.
+   * orange page behind Redis or D1 reads as an error. It is drawn once
+   * (connect-backdrop.js). The dots and the card's edge light up near the pointer,
+   * the same on every OS. Typing lifts the light except on Linux, which may be
+   * drawing in software.
    */
   import { detectOs } from '$lib/platform.js'
   import { motionReduced } from '$lib/panel-motion.js'
+  import { REACH, bitmapOf, drawBackdrop, drawNear } from '$lib/connect-backdrop.js'
 
   /** @type {{ children: import('svelte').Snippet }} */
   let { children } = $props()
@@ -25,39 +27,137 @@
   const gpu = detectOs() !== 'linux'
 
   /** @type {HTMLElement | null} */
-  let columnEl = $state(null)
+  let backdropEl = $state(null)
   /** @type {HTMLElement | null} */
-  let lightEl = $state(null)
+  let columnEl = $state(null)
+  /** @type {HTMLCanvasElement | null} */
+  let canvasEl = $state(null)
+  /** @type {HTMLCanvasElement | null} */
+  let nearEl = $state(null)
+  /** @type {HTMLElement | null} */
+  let flareEl = $state(null)
+
+  /** @type {import('$lib/connect-backdrop.js').CardBox} */
+  let card = { x: 0, top: 0, w: 0, h: 0 }
+  /** @type {import('$lib/connect-backdrop.js').Tones | null} */
+  let tones = null
+  let drawn = ''
+
+  /** The theme's colours as the numbers a canvas needs. @param {HTMLElement} el @returns {import('$lib/connect-backdrop.js').Tones} */
+  function readTones(el) {
+    const css = getComputedStyle(el)
+    const one = document.createElement('canvas')
+    one.width = one.height = 1
+    const ctx = one.getContext('2d', { willReadFrequently: true })
+    /** @param {string} name @returns {[number, number, number]} */
+    const rgb = (name) => {
+      if (!ctx) return [0, 0, 0]
+      ctx.fillStyle = css.getPropertyValue(name).trim()
+      ctx.fillRect(0, 0, 1, 1)
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+      return [r, g, b]
+    }
+    return { page: css.backgroundColor, glow: rgb('--glow'), ink: rgb('--foreground'), dark: document.documentElement.classList.contains('dark') }
+  }
+
+  /** Where the card is on the page. @param {DOMRect} page */
+  function cardBox(page) {
+    const r = columnEl?.querySelector('[data-connect-card]')?.getBoundingClientRect()
+    return r && { x: r.left + r.width / 2 - page.left, top: r.top - page.top, w: r.width, h: r.height }
+  }
+
+  function draw() {
+    if (!backdropEl || !canvasEl) return
+    const page = backdropEl.getBoundingClientRect()
+    const at = cardBox(page)
+    if (!page.width || !page.height || !at) return
+    tones = readTones(backdropEl)
+    card = at
+    const dpr = window.devicePixelRatio || 1
+    // Most changes to <html> are not a new theme.
+    const key = JSON.stringify([page.width, page.height, dpr, card, tones])
+    if (key === drawn) return
+    drawn = key
+    drawBackdrop(canvasEl, page.width, page.height, dpr, card, tones)
+    leave() // lit in the old colours, or at the old place
+    canvasEl.hidden = false
+    if (gpu) return
+    clearTimeout(settle)
+    settle = setTimeout(() => void toImage(key), 250)
+  }
+
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let settle
+  let url = ''
+  /** The same picture as the page's background image, once the size has settled. The canvas stays over it until it is painted. @param {string} key */
+  async function toImage(key) {
+    const file = canvasEl && bitmapOf(canvasEl)
+    if (!file) return
+    const next = URL.createObjectURL(file)
+    try {
+      const img = new Image()
+      img.src = next
+      await img.decode()
+      if (key !== drawn || !backdropEl) throw 0
+      backdropEl.style.backgroundImage = `url(${next})`
+      settle = setTimeout(() => { if (canvasEl) canvasEl.hidden = true }, 200)
+      URL.revokeObjectURL(url)
+      url = next
+    } catch { URL.revokeObjectURL(next) /* the canvas stays */ }
+  }
+
+  // Before the first paint, and in the same frame as a resize or a theme change.
+  $effect(() => {
+    if (!backdropEl) return
+    draw()
+    const size = new ResizeObserver(draw)
+    size.observe(backdropEl)
+    const theme = new MutationObserver(draw)
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
+    return () => { size.disconnect(); theme.disconnect(); cancelAnimationFrame(frame); clearTimeout(settle); URL.revokeObjectURL(url) }
+  })
 
   let frame = 0
-  /** Kept here and not on the card, so the next step's card starts lit where this one was. @param {PointerEvent} e */
+  /** @param {PointerEvent} e */
   function follow(e) {
     if (frame || motionReduced()) return
     const { clientX, clientY } = e
     frame = requestAnimationFrame(() => {
       frame = 0
-      const card = columnEl?.querySelector('[data-connect-card]')
-      if (!columnEl || !card) return
-      const r = card.getBoundingClientRect()
-      columnEl.style.setProperty('--mx', `${clientX - r.left}px`)
-      columnEl.style.setProperty('--my', `${clientY - r.top}px`)
+      if (!columnEl || !backdropEl || !nearEl || !tones) return
+      const page = backdropEl.getBoundingClientRect()
+      const x = clientX - page.left, y = clientY - page.top
+      const now = cardBox(page)
+      if (!now) return
+      const left = now.x - now.w / 2
+      const inX = Math.min(x - left, left + now.w - x), inY = Math.min(y - now.top, now.top + now.h - y)
+      // Deep inside the card neither the edge nor a dot can be lit.
+      const lit = Math.min(inX, inY) < REACH
+      nearEl.hidden = !lit
+      if (!lit) return
+      const solid = [...columnEl.querySelectorAll('.mark, .shelf, [data-connect-sources]')].map((el) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left - page.left, top: r.top - page.top, right: r.right - page.left, bottom: r.bottom - page.top }
+      })
+      drawNear(nearEl, x, y, window.devicePixelRatio || 1, now, solid, card.top, tones)
     })
   }
-  $effect(() => () => cancelAnimationFrame(frame))
+  function leave() {
+    if (nearEl) nearEl.hidden = true
+  }
 
   /** Each keystroke lifts the light and lets it settle. */
   function pulse() {
-    if (gpu && !motionReduced()) lightEl?.animate([{ opacity: 1 }, { opacity: 0.7 }], { duration: 700, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' })
+    if (gpu && !motionReduced()) flareEl?.animate([{ opacity: 0.4 }, { opacity: 0 }], { duration: 700, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' })
   }
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="backdrop relative min-h-0 flex-1 overflow-hidden" onpointermove={gpu ? follow : undefined} oninput={pulse}>
-  <div class="page h-full overflow-x-hidden overflow-y-auto overscroll-contain px-6">
+<div bind:this={backdropEl} class="backdrop relative min-h-0 flex-1 overflow-hidden" onpointermove={follow} onpointerleave={leave} oninput={pulse}>
+  <canvas bind:this={canvasEl} class="absolute inset-0 size-full" aria-hidden="true"></canvas>
+  <div class="page relative h-full overflow-x-hidden overflow-y-auto overscroll-contain px-6">
     <div bind:this={columnEl} class="relative mx-auto flex min-h-0 w-full max-w-[42rem] flex-col">
-      <div bind:this={lightEl} class={['light', gpu && 'grain']} aria-hidden="true">
-        <span class="glow"></span>
-      </div>
+      {#if gpu}<div bind:this={flareEl} class="flare" aria-hidden="true"></div>{/if}
 
       <!-- The logo, as shades of the page, its lower edge lit by the card's light. -->
       <svg viewBox="50 28 300 344" class="mark relative mx-auto mb-8 h-18 w-auto shrink-0" aria-hidden="true">
@@ -70,16 +170,16 @@
       {@render children()}
     </div>
   </div>
+  <canvas bind:this={nearEl} class="near" aria-hidden="true" hidden></canvas>
 </div>
 
 <style>
   .backdrop {
     container: connect / size;
-    /* Flat: a second page-wide gradient here cost 16ms a keystroke on Linux. */
     --page: var(--background);
     --glow: oklch(1 0 0);
     --glint: var(--foreground);
-    background: var(--page);
+    background: var(--page) 0 0 / 100% 100% no-repeat;
   }
   :global(.dark) .backdrop { --glow: var(--primary); --glint: var(--primary); }
   /* The heights are fixed, so the top is the same sum on every step. */
@@ -95,22 +195,16 @@
     .page { --mark-h: 0rem; }
     .mark { display: none; }
   }
-  .light { position: absolute; inset-inline: -14rem; top: calc(var(--mark-h) - 13rem); height: 30rem; opacity: 0.7; pointer-events: none; }
-  /* No blur filter: a gradient is already soft, and costs one paint. */
-  .glow {
+  .near { position: absolute; top: 0; left: 0; width: 300px; height: 300px; pointer-events: none; }
+  canvas[hidden] { display: none; }
+  .flare {
     position: absolute;
-    inset: 0;
-    background: radial-gradient(closest-side, var(--glow), color-mix(in oklab, var(--glow) 55%, transparent) 45%, transparent);
-  }
-  :global(.dark) .glow { background: radial-gradient(closest-side, color-mix(in oklab, var(--glow) 34%, transparent), color-mix(in oklab, var(--glow) 13%, transparent) 45%, transparent); }
-  /* Dither: a gradient this dark shows its steps as rings on a good screen. */
-  :global(.dark) .grain::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    opacity: 0.05;
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-    mask-image: radial-gradient(closest-side, #000, transparent);
+    inset-inline: -14rem;
+    top: calc(var(--mark-h) - 13rem);
+    height: 30rem;
+    opacity: 0;
+    pointer-events: none;
+    background: radial-gradient(closest-side, color-mix(in oklab, var(--glow) 34%, transparent), transparent);
   }
 
   .hull { fill: color-mix(in oklab, var(--foreground) 13%, var(--background)); }

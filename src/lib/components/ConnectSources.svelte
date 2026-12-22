@@ -26,13 +26,13 @@
   ]
 </script>
 
-<div role="tablist" aria-label="Where to look" class="mx-auto grid w-full max-w-lg grid-cols-4">
+<div role="tablist" aria-label="Where to look" class="grid w-full grid-cols-4">
   {#each SOURCES as s, i (s.id)}
     {@const on = value === s.id}
     {@const n = counts[s.id] ?? 0}
     <button
       type="button" role="tab" aria-selected={on} aria-controls="connect-results" aria-keyshortcuts="Control+{i + 1} Meta+{i + 1}"
-      class={cn('group flex flex-col items-center gap-2.5 rounded-lg py-2 text-ui-sm outline-none focus-visible:outline-2 focus-visible:outline-ring', on ? 'text-foreground' : 'text-muted-foreground hover:text-foreground')}
+      class={cn('group flex min-w-0 flex-col items-center gap-2.5 rounded-lg py-2 text-ui-sm outline-none focus-visible:outline-2 focus-visible:outline-ring', on ? 'text-foreground' : 'text-muted-foreground hover:text-foreground')}
       onclick={() => onpick(s.id)}
     >
       <span class={cn('tile relative grid size-13 place-items-center rounded-2xl border transition-[scale] duration-[120ms] ease-[var(--ease-out)] group-active:scale-[0.97]', on ? 'on border-foreground/25' : 'border-border/70')}>
@@ -44,7 +44,7 @@
           <span class="absolute -end-1.5 -top-1.5 grid h-5 min-w-5 place-items-center rounded-full count px-1.5 text-ui-2xs font-medium tabular-nums text-foreground">{n > 99 ? '99+' : n}</span>
         {/if}
       </span>
-      <span class="flex items-baseline gap-1.5 whitespace-nowrap">{s.label}<span class="text-ui-2xs text-muted-foreground" aria-hidden="true">{comboTitle(`Mod+${i + 1}`)}</span></span>
+      <span class="flex max-w-full items-baseline gap-1.5 whitespace-nowrap px-1"><span class="min-w-0 truncate">{s.label}</span><span class="shrink-0 text-ui-2xs text-muted-foreground" aria-hidden="true">{comboTitle(`Mod+${i + 1}`)}</span></span>
     </button>
   {/each}
 </div>

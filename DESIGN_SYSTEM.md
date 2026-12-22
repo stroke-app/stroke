@@ -447,9 +447,15 @@ that are the list's tabs.
 - The light behind the card is `--primary` in the dark themes and white in the
   light ones, where blue over cream or grey turns to mud. The light themes have no
   accent on the edge or the logo either. It never takes the engine's colour:
-  red behind Redis reads as an error. On macOS and Windows it answers typing and
-  follows the pointer along the edge, unless Stroke's Motion setting (or the OS's,
-  on System) says reduced. It stays still on Linux.
+  red behind Redis reads as an error. A cooler and a deeper turn of the accent sit
+  either side of the card, never turned into red, pink or orange.
+- The light and the dots are drawn once into a canvas (`connect-backdrop.js`), and
+  again only for another size or theme. On Linux that canvas becomes the page's
+  background image, because a window-sized layer costs 7ms a keystroke without a
+  GPU. What the pointer lights (dots, the card's edge) is one 300px canvas that
+  moves with it. The card itself is never repainted for it. This is the same on
+  every OS, and off when Motion is reduced. Only the lift on typing is left out on
+  Linux.
 - The dark themes get no shadow. Without a GPU a large blur is redrawn on every
   keystroke and doubled the frame time.
 - Rows are `h-10 rounded-lg`: engine mark in its own tint, name, `Engine · where`,

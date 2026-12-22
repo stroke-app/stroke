@@ -28,7 +28,7 @@
   <div class="flex min-h-13 shrink-0 items-center gap-3 py-2.5 ps-5 pe-3">{@render strip()}</div>
 </div>
 
-{#if sources}<div class="relative pt-8 pb-4">{@render sources()}</div>{/if}
+{#if sources}<div data-connect-sources class="relative pt-8 pb-4">{@render sources()}</div>{/if}
 
 <style>
   .shelf { min-height: var(--card-h); }
@@ -42,8 +42,9 @@
      --elevate-3 here took a frame from 23ms to 49ms. */
   .shelf { background: color-mix(in oklab, var(--foreground) 6%, var(--background)); box-shadow: 0 0 0 1px color-mix(in oklab, var(--foreground) 9%, transparent), 0 16px 32px -16px color-mix(in oklab, var(--foreground) 26%, transparent); }
   /* The edge catches light along the top and bottom and loses it round the
-     corners, with the accent on top, brightest by the pointer. It is a background under a clear border: as a
-     masked overlay it made every keystroke redraw the card, 15ms on Linux. */
+     corners, with the accent on top. It is a background under a clear border: as a
+     masked overlay it made every keystroke redraw the card, 15ms on Linux. The
+     part near the pointer is ConnectPage's. */
   .card {
     --face: var(--popover);
     --edge: 10%;
@@ -52,7 +53,7 @@
     border: 1px solid transparent;
     background:
       linear-gradient(var(--face), var(--face)) padding-box,
-      radial-gradient(20rem 14rem at var(--mx, 50%) var(--my, 0%), color-mix(in oklab, var(--glint) var(--lit), transparent), transparent) border-box,
+      radial-gradient(20rem 14rem at 50% 0%, color-mix(in oklab, var(--glint) var(--lit), transparent), transparent) border-box,
       linear-gradient(
         to right,
         color-mix(in oklab, var(--foreground) 8%, transparent),
