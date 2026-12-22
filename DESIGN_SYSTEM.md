@@ -488,6 +488,10 @@ The form and the provider pages are the same card without the tiles.
 
 ## 10b. Deleting: undo, not confirm
 
+A toast (`ui/sonner`) puts its icon, title and close button on one line's centre.
+Its button goes beside a short message and under a long one. The stack keeps 8px
+from the title bar or the status bar at every zoom.
+
 A delete that can be put back goes at once and offers **Undo** in the toast:
 `offerUndo('<Thing> deleted', name, restore)` from `src/lib/undo-toast.js`
 (8 seconds; a `restore` that returns `false` says it could not).

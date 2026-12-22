@@ -20,7 +20,7 @@
 
   const initial = $derived((workspace?.name?.trim()?.[0] ?? '?').toUpperCase())
   // About 28% of the side at every size: a continuous, app-icon corner.
-  const SIZES = { xs: 'size-4 rounded-[4.5px] text-ui-3xs', sm: 'size-5 rounded-[5.5px] text-ui-3xs', md: 'size-7 rounded-[8px] text-ui-xs', lg: 'size-9 rounded-[10px] text-ui-sm', chrome: 'size-[calc(20px*var(--app-scale))] rounded-[calc(5.5px*var(--app-scale))] text-ui-3xs' }
+  const SIZES = { xs: 'size-4 rounded-[4.5px] text-ui-3xs', sm: 'size-5 rounded-[5.5px] text-ui-3xs', md: 'size-7 rounded-[8px] text-ui-xs', lg: 'size-9 rounded-[10px] text-ui-sm', chrome: 'size-[var(--chrome-mark,calc(20px*var(--app-scale)))] rounded-[calc(5.5px*var(--app-scale))] text-ui-3xs' }
 </script>
 
 <span

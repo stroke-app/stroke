@@ -20,7 +20,7 @@ const DEFAULT_DURATION = 4500
 
 /**
  * @typedef {'success' | 'error' | 'info' | 'warning' | 'message' | 'loading'} ToastType
- * @typedef {{ label: string, onClick: () => void }} ToastAction
+ * @typedef {{ label: string, onClick: () => void, icon?: 'star' }} ToastAction
  * @typedef {{ id: number, type: ToastType, title: string, description: string, action?: ToastAction, code?: boolean, progress?: number | null, key?: string }} Toast
  * @typedef {{ description?: string, duration?: number, action?: ToastAction, code?: boolean, progress?: number | null, key?: string }} ToastOptions
  */

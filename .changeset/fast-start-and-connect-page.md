@@ -13,6 +13,8 @@
 #### Interface
 - **Workspaces** - The switcher, the list of workspaces and the dialog for a new one are redrawn to match the connect page.
 - **Settings and theme buttons** - Shown once at the bottom of the window. They appeared twice while the connect page was open, or with the sidebar on the right.
+- **Notifications** - The icon, the title and the close button line up, the close button is always shown, and a button sits under a message that is too long for it. "Clear all" no longer pushes the cards when it appears.
+- **Up to date** - The message after a check for updates has a button to star Stroke on GitHub.
 - **Status bar** - Table controls are hidden while the connect page covers the table.
 - **Light themes** - Database icons are darker, so thin ones like Postgres and MySQL are easier to see.
 
@@ -34,5 +36,6 @@
 - **Escape and Back** - Go back from a connection form to the list, and ask before dropping unsaved changes.
 - **Cloudflare D1 with an API token** - The account, database and token fields have a Connect button. There was no way to use them before.
 - **Table list on connect** - The rows no longer jump just after they appear, and the search field no longer moves when the schema picker arrives.
+- **Account button on macOS** - Sits the same distance from the top and the right of the window at every zoom.
 - **Servers without SSL** - The error offers to turn SSL off. It used to say to turn it on.
 - **Error messages** - The last connection error goes away when the next attempt starts.
