@@ -17,12 +17,14 @@ export class ApiError extends Error {
   }
 }
 
-/** Calls `<base>/api/<name>` on the server that sent the page. */
-export function http(base: string, headers: Record<string, string> = {}): Transport {
+/** Calls `<base>/api/<name>` on the server that sent the page. `early`: answers already on their way, each used once. */
+export function http(base: string, headers: Record<string, string> = {}, early: Record<string, Promise<Response>> = {}): Transport {
   return async (name, body, signal) => {
     let r: Response
     try {
-      r = await fetch(`${base}api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal })
+      const sent = early[name]
+      delete early[name]
+      r = await (sent ?? fetch(`${base}api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal }))
     } catch (e) {
       if (signal?.aborted) throw e
       throw new ApiError("The server isn't answering.", 0, {}, true)

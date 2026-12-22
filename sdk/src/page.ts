@@ -8,9 +8,10 @@ let packed: Uint8Array | null = null
 /**
  * The page can't know from the server where it is mounted: a framework may cut
  * the prefix off, and so may a proxy. The browser knows, so this sets the base
- * and then loads the script next to it.
+ * and then loads the script next to it. It asks for the tables at the same
+ * time, so they are here when the script is.
  */
-const BOOT = `const l=location,b=document.createElement('base');b.href=l.pathname.replace(/\\/*$/,'/');document.head.append(b);const s=document.createElement('script');s.type='module';s.src='${jsName}';document.head.append(s);try{const t=JSON.parse(localStorage.getItem('stroke-studio')||'{}').theme;if(t)document.documentElement.dataset.theme=t}catch{}`
+const BOOT = `const l=location,b=document.createElement('base');b.href=l.pathname.replace(/\\/*$/,'/');document.head.append(b);const s=document.createElement('script');s.type='module';s.src='${jsName}';document.head.append(s);window.early={};for(const n of['info','schema'])early[n]=fetch(b.href+'api/'+n,{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),early[n].catch(()=>{});try{const t=JSON.parse(localStorage.getItem('stroke-studio')||'{}').theme;if(t)document.documentElement.dataset.theme=t}catch{}`
 
 let policy: Promise<string> | null = null
 async function csp() {

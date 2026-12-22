@@ -10,8 +10,9 @@ import { isBool, isText, tidy } from './text.ts'
 
 interface Loaded { schema: string; table: string; file: string; names: string[] | null; rows: Cell[][] }
 const loaded: Signal<Loaded | null> = signal(null)
-/** Rows sent at once. Each part is one transaction. */
+/** Rows sent at once, or fewer when they are wide: a shared studio takes 1.5 MB a call, sealed. Each part is one transaction. */
 const PART = 1000
+const WIDE = 800_000
 
 export function pickFile(schema: string, table: string): void {
   const i = document.createElement('input')
@@ -96,16 +97,22 @@ function Form({ l }: { l: Loaded }) {
     stop.current = false
     done.value = 0
     let n = 0
+    let end = 0
     try {
       while (n < rows.length && !stop.current) {
-        const changes: Change[] = rows.slice(n, n + PART).map((r) => {
+        const changes: Change[] = []
+        for (let size = 0; changes.length < PART && n + changes.length < rows.length; ) {
+          const r = rows[n + changes.length]!
           const values: Values = {}
           for (const [c, i] of pairs) {
             const v = convert(r[i] ?? null, c)
             if (v !== undefined) values[c.name] = v
           }
-          return { op: 'insert', ...at, values }
-        })
+          size += JSON.stringify(values).length + 60
+          if (size > WIDE && changes.length) break
+          changes.push({ op: 'insert', ...at, values })
+        }
+        end = n + changes.length
         await api.save(changes)
         done.value = n += changes.length
       }
@@ -113,7 +120,7 @@ function Form({ l }: { l: Loaded }) {
       loaded.value = null
       openTable(l.schema, l.table)
     } catch (e) {
-      complain(n ? `Rows ${(n + 1).toLocaleString()} to ${Math.min(n + PART, rows.length).toLocaleString()} did not go in, the ${n.toLocaleString()} before them did` : 'Nothing was imported', e)
+      complain(n ? `Rows ${(n + 1).toLocaleString()} to ${end.toLocaleString()} did not go in, the ${n.toLocaleString()} before them did` : 'Nothing was imported', e)
       done.value = -1
     }
     if (n) {
@@ -147,7 +154,7 @@ function Form({ l }: { l: Loaded }) {
       </div>
       <div class="row">
         {done.value >= 0 ? <span class="num" role="status">{done.value.toLocaleString()} of {rows.length.toLocaleString()}</span>
-          : rows.length > PART && <small>Goes in {PART.toLocaleString()} at a time. If a part fails, the ones before it stay.</small>}
+          : rows.length > PART && <small>Goes in up to {PART.toLocaleString()} at a time. If a part fails, the ones before it stay.</small>}
         <span class="gap" />
         <Btn onClick={close}>{done.value >= 0 ? 'Stop' : 'Cancel'}</Btn>
         <Btn class="main" disabled={!used || done.value >= 0} onClick={() => void go()}>Import {plural(rows.length, 'row')}</Btn>

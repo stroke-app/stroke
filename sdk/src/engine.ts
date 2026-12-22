@@ -142,7 +142,8 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
       return { value: r.rows[0]![0]! }
     },
     async save(b: { changes: Change[]; dry?: boolean }, ran: (s: Ran[]) => void): Promise<{ rowCount: number; sql?: string[] }> {
-      if (!Array.isArray(b.changes) || !b.changes.length || b.changes.length > 1000) throw new StudioError('Expected 1 to 1,000 changes.')
+      if (!Array.isArray(b.changes) || !b.changes.length) throw new StudioError('Expected changes.')
+      if (b.changes.length > 5000) throw new StudioError('Save at most 5,000 changes at once.')
       const steps: Step[] = []
       // Rows with the same columns go in together: a file of 1,000 is a few round trips, not 1,000.
       const most = driver.textOnly ? 100 : d === 'sqlite' ? 900 : 5000

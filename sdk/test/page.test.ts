@@ -326,6 +326,14 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     await p.waitForSelector('text=Imported 2,500 rows')
     assert.deepEqual({ ...get("select count(*) n, sum(vip) v, sum(bio is null) b from users where name like 'new, %'") }, { n: 2500, v: 1250, b: 2499 })
     await eventually(async () => assert.match(await p.textContent('.view:not([hidden]) footer'), /5,500/))
+    // Wide rows go in smaller parts, in order.
+    await give('wide.csv', `name,bio\n${Array.from({ length: 300 }, (_, i) => `wide ${i},${'w'.repeat(9000)}`).join('\n')}\n`)
+    const sent: number[] = []
+    p.on('request', (r: any) => /api\/save$/.test(r.url()) && sent.push(r.postData().length))
+    await p.click('dialog.import .main')
+    await p.waitForSelector('text=Imported 300 rows')
+    assert.ok(sent.length === 4 && sent.every((n) => n < 1_000_000), String(sent))
+    assert.equal(get("select sum(length(bio)) n from users where name like 'wide %'").n, 2_700_000)
     await give('more.json', JSON.stringify([{ name: 'json one', meta: { a: [1] }, extra: 1 }, { name: 'json two', age: 4 }]))
     await p.click('dialog.import .main')
     await p.waitForSelector('text=Imported 2 rows')
