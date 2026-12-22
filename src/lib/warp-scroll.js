@@ -254,6 +254,9 @@ function interpolateIsoDate(a, b, t) {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
 }
 
+/** Kept: `toLocaleString` builds a formatter per call, and this runs every scroll frame. */
+const GROUPED = new Intl.NumberFormat('en-US')
+
 /**
  * O(log K) landmark lookup for `targetRow` inside `[0, totalRows - 1]`.
  * Prefers the exact resident row value if that row is already loaded in memory;
@@ -303,7 +306,7 @@ export function lookupLandmark({ targetRow, totalRows, landmarks, rows, colIdx =
     }
   }
 
-  const rowDisplay = `Row ${(row + 1).toLocaleString('en-US')} / ${safeTotal.toLocaleString('en-US')}`
+  const rowDisplay = `Row ${GROUPED.format(row + 1)} / ${GROUPED.format(safeTotal)}`
   const primary = label ? (colName ? `${colName}: ${label}` : label) : rowDisplay
   const secondary = label ? `${rowDisplay} · ${pct}%` : `${pct}%`
   return { row, pct, primary, secondary }

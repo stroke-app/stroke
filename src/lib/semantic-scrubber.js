@@ -3,9 +3,9 @@
  *
  * Aggregates table-wide telemetry (staged edits, selected rows, search hits,
  * sort/date group boundaries, and loaded-window coverage) into a fixed 256-byte
- * `Uint8Array` off the scroll path. On each 120 Hz frame, painting the scrubber
- * rail and floating Key-Preview HUD onto the transparent overlay canvas takes
- * < 0.1 ms with zero DOM layout/reflow and zero blit smear.
+ * `Uint8Array` off the scroll path. Each frame then only paints the marks and
+ * the key-preview box onto a transparent overlay canvas, so the grid's own
+ * copy-and-shift scrolling never smears them.
  */
 
 export const SCRUBBER_BUCKETS = 256
@@ -157,6 +157,7 @@ export function scrubberYToRow(y, trackTop, trackH, totalRows) {
  *   hudY: number,
  *   hudAlpha: number,
  *   zoom: number,
+ *   dpr?: number,
  *   fontCell: string,
  *   fontMeta: string,
  *   colors: {
@@ -212,7 +213,8 @@ export function drawScrubberOverlay(ctx, o) {
     const w1 = ctx.measureText(hud.primary).width
     ctx.font = o.fontMeta
     const w2 = ctx.measureText(hud.secondary).width
-    const boxW = Math.min(W - railW - 24, Math.max(Math.round(116 * zoom), Math.ceil(Math.max(w1, w2)) + padX * 2))
+    // In steps of 8px, so a growing row number does not make a new plate each time.
+    const boxW = Math.min(W - railW - 24, Math.max(Math.round(116 * zoom), Math.ceil((Math.max(w1, w2) + padX * 2) / 8) * 8))
     const line1H = Math.round(15 * zoom)
     const line2H = Math.round(12 * zoom)
     const boxH = padY * 2 + line1H + gapY + line2H
@@ -221,21 +223,8 @@ export function drawScrubberOverlay(ctx, o) {
     const boxY = Math.max(trackTop + 4, Math.min(H - boxH - 6, rawY))
     const radius = Math.round(7 * zoom)
 
-    // Soft elevation shadow + crisp themed pill.
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.28)'
-    ctx.shadowBlur = 12 * zoom
-    ctx.shadowOffsetY = 3 * zoom
-    ctx.fillStyle = colors.panel
-    drawRoundRect(ctx, boxX, boxY, boxW, boxH, radius)
-    ctx.fill()
-    ctx.shadowColor = 'transparent'
-    ctx.shadowBlur = 0
-    ctx.shadowOffsetY = 0
-
-    ctx.strokeStyle = warping || scrubbing ? colors.primary : colors.border
-    ctx.lineWidth = 1
-    drawRoundRect(ctx, boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1, radius)
-    ctx.stroke()
+    const plate = hudPlate(boxW, boxH, radius, zoom, o.dpr ?? 1, colors.panel, warping || scrubbing ? colors.primary : colors.border)
+    ctx.drawImage(plate.canvas, boxX - plate.pad, boxY - plate.pad, boxW + plate.pad * 2, boxH + plate.pad * 2)
 
     ctx.textBaseline = 'middle'
     ctx.font = o.fontCell
@@ -247,6 +236,37 @@ export function drawScrubberOverlay(ctx, o) {
     ctx.fillText(hud.secondary, boxX + padX, boxY + padY + line1H + gapY + line2H / 2, boxW - padX * 2)
     ctx.restore()
   }
+}
+
+/** @type {{ key: string, canvas: HTMLCanvasElement, pad: number } | null} */
+let _plate = null
+
+/**
+ * The HUD's box with its shadow and border, drawn once and copied after that.
+ * Blurring the shadow again on every frame was the most expensive single call
+ * of a fast scroll in WebKitGTK, which blurs in software.
+ */
+function hudPlate(w, h, radius, zoom, dpr, fill, stroke) {
+  const key = [w, h, radius, zoom, dpr, fill, stroke].join('|')
+  if (_plate?.key === key) return _plate
+  const pad = Math.ceil(16 * zoom)
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.ceil((w + pad * 2) * dpr)
+  canvas.height = Math.ceil((h + pad * 2) * dpr)
+  const c = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'))
+  c.scale(dpr, dpr)
+  c.shadowColor = 'rgba(0, 0, 0, 0.28)'
+  c.shadowBlur = 12 * zoom * dpr
+  c.shadowOffsetY = 3 * zoom * dpr
+  c.fillStyle = fill
+  drawRoundRect(c, pad, pad, w, h, radius)
+  c.fill()
+  c.shadowColor = 'transparent'
+  c.strokeStyle = stroke
+  c.lineWidth = 1
+  drawRoundRect(c, pad + 0.5, pad + 0.5, w - 1, h - 1, radius)
+  c.stroke()
+  return (_plate = { key, canvas, pad })
 }
 
 /** @param {CanvasRenderingContext2D} ctx */
