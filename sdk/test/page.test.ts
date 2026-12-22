@@ -264,7 +264,7 @@ describe('page', { skip: !lib || !executablePath, concurrency: 4 }, () => {
     }
     await run("select '2026-01-0' || age as day, count(*) as people, id from users where age between 1 and 9 group by age order by 1 desc")
     await p.click('[role=tab]:has-text("Chart")')
-    await p.waitForSelector('.chart svg .ln')
+    await p.waitForSelector('.chart svg .ln', { state: 'attached' })
     const box = await p.locator('.chart .line').boundingBox()
     await p.mouse.move(box.x + 53, box.y + 50)
     assert.match(await p.textContent('.chart .tip'), /2026-01-0134/)
