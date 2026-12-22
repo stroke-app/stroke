@@ -446,9 +446,8 @@ that are the list's tabs.
   small dialogs that open from here.
 - The light behind the card is `--primary` in the dark themes and white in the
   light ones, where blue over cream or grey turns to mud. The light themes have no
-  accent on the edge or the logo either. It never takes the engine's colour:
-  red behind Redis reads as an error. A cooler and a deeper turn of the accent sit
-  either side of the card, never turned into red, pink or orange.
+  accent on the edge or the logo either. It is one light in one colour, and never
+  the engine's: red behind Redis reads as an error.
 - The light and the dots are drawn once into a canvas (`connect-backdrop.js`), and
   again only for another size or theme. On Linux that canvas becomes the page's
   background image, because a window-sized layer costs 7ms a keystroke without a
@@ -467,11 +466,18 @@ that are the list's tabs.
   back, and typing anywhere on the page goes to it.
 - One filled button, which says what Enter does to the highlighted row (Connect,
   Set up, Sign in, Go back). "New connection" lists every engine.
-- Arrow keys walk the rows; left and right go on to the next tab. Escape clears
-  the field, then closes.
+- Arrow keys and Tab walk the rows; left and right go on to the next tab. Past the
+  last row Tab goes round the page's buttons (`tab-stops.js`), which WebKit on macOS
+  leaves out by itself. Escape clears the field, then closes.
 
-- Provider tiles are `h-14` with a second line that says what the provider runs. A
-  green dot after the name means signed in.
+- Engines and providers are cards (`EngineCard.svelte`): `h-21` with a second line
+  that says what a provider runs, `h-11` for a plain engine. A green dot means
+  signed in. The highlighted card has its border in the engine's own colour and a
+  thin smoke (`smoke.js`) just outside it. The card's face does not change, and the
+  smoke stays within about 15px, because the cards around it have text. It moves for
+  12 seconds and stops. With Motion reduced it is one still picture.
+- The first-run tour (`Onboarding.svelte`) is this page: the same backdrop and card
+  at the same place, so its last step becomes the connect page without a move.
 
 The form and the provider pages are the same card without the tiles.
 

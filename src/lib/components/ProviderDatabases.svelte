@@ -21,6 +21,7 @@
   import { PILL } from './connect-pills.js'
   import { cn } from '$lib/utils.js'
   import { engineTint } from '$lib/engine-tint.js'
+  import { halfShown } from '$lib/half-shown.js'
 
   /** @typedef {{ value: string, label: string, meta?: string | null }} Row */
 
@@ -233,7 +234,7 @@
               (busy ? on : r.value === active) && 'bg-foreground/[0.06] dark:bg-foreground/[0.09]',
               busy && !on && 'opacity-50',
             )}
-            onpointermove={(e) => { if ((e.movementX || e.movementY) && active !== r.value) { pointed = r.value; onhover(r.value) } }}
+            onpointermove={(e) => { if ((e.movementX || e.movementY) && active !== r.value && halfShown(e.currentTarget)) { pointed = r.value; onhover(r.value) } }}
             onfocus={() => { pointed = r.value; onhover(r.value) }}
             onclick={() => onpick(r.value)}
           >
