@@ -101,5 +101,12 @@ describe('frameworks', () => {
     assert.equal((await GET(new Request('http://localhost:3000/studio'), ctx)).status, 200)
     const r = await POST(new Request('http://localhost:3000/studio/api/info', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }), ctx)
     assert.equal(((await r.json()) as any).engine, 'sqlite')
+    // It drops content-encoding from a route's answer, so its script has to come as plain text.
+    const name = /studio-\w+\.js/.exec(await (await GET(new Request('http://localhost:3000/studio'), ctx)).text())![0]
+    const ask = () => new Request(`http://localhost:3000/studio/${name}`, { headers: { 'accept-encoding': 'gzip, br' } })
+    assert.equal((await GET(ask(), ctx)).headers.get('content-encoding'), 'gzip')
+    const plain = await GET(Object.assign(ask(), { nextUrl: new URL('http://localhost:3000') }), ctx)
+    assert.equal(plain.headers.get('content-encoding'), null)
+    assert.match(await plain.text(), /^[\x20-\x7e]{100}/)
   })
 })

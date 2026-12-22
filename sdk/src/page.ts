@@ -49,7 +49,8 @@ export function script(request: Request, path: string): Response | null {
   if (name !== jsName) return /^studio-\w+\.js$/.test(name) ? new Response('This page is from an older version. Reload it.\n', { status: 404 }) : null
   packed ??= bytes(js)
   const headers: Record<string, string> = { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', vary: 'accept-encoding' }
-  if (/\bgzip\b/.test(request.headers.get('accept-encoding') ?? '')) {
+  // Next.js (its requests have `nextUrl`) drops content-encoding and compresses by itself, so it gets plain bytes.
+  if (!('nextUrl' in request) && /\bgzip\b/.test(request.headers.get('accept-encoding') ?? '')) {
     headers['content-encoding'] = 'gzip'
     // Cloudflare would compress it a second time without `encodeBody`.
     return new Response(packed as BodyInit, { headers, encodeBody: 'manual' } as ResponseInit)
