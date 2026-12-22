@@ -7018,6 +7018,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         )
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
+        // Copied, not laid over: with a Glass panel both pictures are mostly
+        // clear, and every scrolled frame showed through the next one.
+        if (isSeeThrough(cPanel)) ctx.clearRect(0, dstTop, ctx.canvas.width, keepDev)
         ctx.drawImage(
           scratch.canvas,
           0, 0, ctx.canvas.width, keepDev,
@@ -7053,6 +7056,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         scratch.ctx.drawImage(ctx.canvas, srcX, 0, keepDev, devH, 0, 0, keepDev, devH)
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
+        if (isSeeThrough(cPanel)) ctx.clearRect(dstX, 0, keepDev, devH)
         ctx.drawImage(scratch.canvas, 0, 0, keepDev, devH, dstX, 0, keepDev, devH)
         ctx.restore()
       }
@@ -8149,6 +8153,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   /** Panel colours seen so far, and whether each lets what is beneath show. */
   const _seeThrough = new Map()
+  /** @param {string} color */
+  function isSeeThrough(color) {
+    let clear = _seeThrough.get(color)
+    if (clear === undefined) {
+      const m = color.match(/\/\s*([\d.]+)(%?)\s*\)$/) ?? color.match(/^rgba\([^)]*,\s*([\d.]+)\s*\)$/)
+      clear = !!m && (m[2] === '%' ? Number(m[1]) / 100 : Number(m[1])) < 1
+      _seeThrough.set(color, clear)
+    }
+    return clear
+  }
   /**
    * Paint the panel colour over a rect, as the grid's way of erasing it.
    *
@@ -8161,13 +8175,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @param {number} x @param {number} y @param {number} w @param {number} h
    */
   function fillPanel(ctx, color, x, y, w, h) {
-    let clear = _seeThrough.get(color)
-    if (clear === undefined) {
-      const m = color.match(/\/\s*([\d.]+)(%?)\s*\)$/) ?? color.match(/^rgba\([^)]*,\s*([\d.]+)\s*\)$/)
-      clear = !!m && (m[2] === '%' ? Number(m[1]) / 100 : Number(m[1])) < 1
-      _seeThrough.set(color, clear)
-    }
-    if (clear) ctx.clearRect(x, y, w, h)
+    if (isSeeThrough(color)) ctx.clearRect(x, y, w, h)
     ctx.fillStyle = color
     ctx.fillRect(x, y, w, h)
   }
