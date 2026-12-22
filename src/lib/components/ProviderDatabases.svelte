@@ -134,6 +134,7 @@
     if (placed || !rows.length) return
     placed = true
     void tick().then(() => {
+      if (!root) return // closed meanwhile, by a connect that worked
       const a = document.activeElement
       if (a && a !== document.body && !a.matches('[data-connection-modal]')) return
       const to = /** @type {HTMLElement | null} */ ((selected ? null : root?.querySelector('input')) ?? rowEls()[shown.findIndex((r) => r.value === active)])
