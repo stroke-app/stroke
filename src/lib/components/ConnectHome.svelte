@@ -7,11 +7,13 @@
    * Typing searches all of it at once and a pasted connection string becomes the
    * row that opens it. Enter or the round button opens the highlighted row, a
    * click opens any row. Arrow keys walk the rows, and left and right go on to
-   * the next tab. Editing is the pencil, Mod+E or the right-click menu.
+   * the next tab, and Mod+1 to Mod+4 open one. The tab stays the one that was
+   * open last. Editing is the pencil, Mod+E or the right-click menu.
    *
    * ConnectionModal owns the connections and the connecting; this shows them
    * and calls back.
    */
+  import { onMount } from 'svelte'
   import CornerDownLeft from '@lucide/svelte/icons/corner-down-left'
   import Icon from './Icon.svelte'
   import DbIcon from './DbIcon.svelte'
@@ -41,6 +43,9 @@
     /** The open tab; '' picks one: saved connections, or every engine when there are none.
      *  @type {'' | 'saved' | 'docker' | 'machine' | 'providers' | 'new'} */
     tab = $bindable(''),
+    /** Id of the highlighted row, kept by the caller so coming back from a form
+     *  finds the row it was opened from. */
+    activeId = $bindable(''),
     /** Every saved connection, for the workspace switcher's counts. @type {any[]} */
     allSaved = [],
     /** The active workspace's connections, most recent first. @type {SavedRow[]} */
@@ -79,6 +84,11 @@
     onuri = (/** @type {{ review: boolean }} */ opts) => {},
     onbrowse = () => {},
     onrescan = () => {},
+    /** Create an empty SQLite file and open it. */
+    onnewfile = () => {},
+    appVersion = '',
+    checkingUpdate = false,
+    oncheckupdates = () => {},
     /** A click into the empty field may paste a connection string. */
     onfieldclick = () => {},
     onfieldinput = () => {},
@@ -171,15 +181,18 @@
 
   // The highlight is an id, not a position: a scan that finishes and adds rows
   // above it must not move what Enter opens.
-  let activeId = $state('')
   const active = $derived(options.find((o) => o.id === activeId) ?? options[0] ?? null)
   const domId = (/** @type {string} */ id) => `connect-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 
   /** @type {HTMLElement | null} */
   let listEl = $state(null)
+  // Back from a form: the row it was opened from is in view again.
+  onMount(() => {
+    if (activeId) document.getElementById(domId(activeId))?.scrollIntoView({ block: 'nearest' })
+  })
 
   /** @param {'' | 'saved' | 'docker' | 'machine' | 'providers' | 'new'} next */
-  function show(next) {
+  export function show(next) {
     tab = next
     activeId = ''
     if (query) { query = ''; onfieldinput() }
@@ -234,11 +247,30 @@
     }
   }
 
+  /**
+   * The cursor stays in the field: a click on a row, a pill or a tile does not
+   * take it, a click on nothing gives it back.
+   * @param {MouseEvent} e
+   */
+  function keepFocus(e) {
+    const el = /** @type {HTMLElement} */ (e.target)
+    if (el.closest('input, [aria-haspopup]')) return
+    if (el.closest('button, [role="option"]')) e.preventDefault()
+  }
+  /** Typing with the focus elsewhere goes to the field. @param {KeyboardEvent} e */
+  function typeAnywhere(e) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.key.length !== 1 || e.key === ' ') return
+    const at = /** @type {HTMLElement | null} */ (document.activeElement)
+    if (!inputEl || at === inputEl || at?.closest('input, textarea, select, [contenteditable="true"], [role="menu"], [role="dialog"]:not([data-connection-modal]), [role="alertdialog"]')) return
+    if (document.querySelector('[role="menu"][data-state="open"], [role="dialog"][data-state="open"]:not([data-connection-modal]), [role="alertdialog"]')) return
+    inputEl.focus()
+  }
+
   /** What the right-click menu acts on. @type {{ saved?: SavedRow, local?: LocalTarget } | null} */
   let menuFor = $state(null)
 
   const ROW = 'group relative flex h-10 w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg px-3 text-left outline-none'
-  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'on bg-primary/12 dark:bg-primary/30' : 'hover:bg-foreground/[0.05]')
+  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'on bg-foreground/[0.09]' : 'hover:bg-foreground/[0.04]')
   const MARK = 'size-4.5 shrink-0'
   const HEAD = 'flex h-7 items-center px-3 text-ui-xs font-medium text-muted-foreground'
   const META = 'text-ui-xs text-muted-foreground group-[.on]:text-foreground/80'
@@ -345,9 +377,13 @@
   </div>
 {/snippet}
 
-<ConnectCard typing={!view}>
+<svelte:window onkeydown={typeAnywhere} />
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="contents" onmousedown={keepFocus}>
+<ConnectCard>
   {#snippet field()}
-    <div class="flex h-15 items-center gap-3 ps-5 pe-3">
+    <div class="flex h-15 shrink-0 items-center gap-3 ps-5 pe-3">
       <Icon name={detected ? 'link-2' : 'search'} class={cn(MARK, 'text-muted-foreground')} aria-hidden="true" />
       <input
         bind:this={inputEl}
@@ -367,18 +403,16 @@
         oninput={() => { activeId = ''; onfieldinput() }}
         {onkeydown}
       />
-      {#if query}
+      <!-- Always there, so the text and the switcher keep their places. -->
         <button
           type="button"
           aria-label="Clear"
           title="Clear (Esc)"
-          class={cn(ROUND, 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground')}
+          class={cn(ROUND, '-mx-1.5 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground', !query && 'invisible')}
           onclick={() => { query = ''; activeId = ''; onfieldinput(); inputEl?.focus() }}
         ><Icon name="x" class="size-4 shrink-0" /></button>
-      {:else if $workspaces.length > 1}
-        <!-- The title bar already carries the workspace; here it only earns its
-             place when there is another one to switch to. -->
-        <WorkspaceSwitcher connections={allSaved} class="max-w-44 shrink-0" />
+      {#if $workspaces.length > 1}
+        <WorkspaceSwitcher connections={allSaved} look="pill" class="max-w-48 shrink-0" onclosed={() => inputEl?.focus()} />
       {/if}
     </div>
     {#if hint || choices}
@@ -399,7 +433,7 @@
           role="listbox"
           aria-label="Databases"
           tabindex="-1"
-          class={cn('results overflow-y-auto overscroll-contain px-2 pb-2 outline-none', !view && 'hug')}
+          class="results min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 outline-none"
           oncontextmenu={(e) => {
             const key = /** @type {HTMLElement} */ (e.target).closest?.('[data-row]')?.getAttribute('data-row') ?? ''
             const s = saved.find((r) => `saved-${r.conn.id}` === key)
@@ -504,6 +538,12 @@
       class={PILL}
       onclick={onbrowse}
     ><Icon name="folder-open" class="size-3.5 shrink-0" />Open a file</button>
+    <button
+      type="button"
+      title="Create an empty SQLite database file and open it"
+      class={PILL}
+      onclick={onnewfile}
+    ><Icon name="plus" class="size-3.5 shrink-0" />New SQLite file</button>
     <span class="flex-1"></span>
     {#if view === 'docker' || view === 'machine'}
       <button
@@ -531,7 +571,15 @@
         onclick={() => ondisconnect()}
       >Disconnect</button>
     {:else}
-      <span class="min-w-0 truncate text-ui-xs text-muted-foreground">Set up PostgreSQL, MySQL, SQLite or one of {allEngines.length - 3} others</span>
+      <!-- With no connection open there is no sidebar, and so no update button. -->
+      <p class="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
+        {#if appVersion}<span class="tabular-nums">v{appVersion}</span><span aria-hidden="true">·</span>{/if}
+        <button
+          type="button" disabled={checkingUpdate}
+          class="rounded-sm outline-none hover:text-foreground disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          onclick={oncheckupdates}
+        >{checkingUpdate ? 'Checking' : 'Check for updates'}</button>
+      </p>
     {/if}
     <button
       type="button" aria-pressed={view === 'new'}
@@ -544,12 +592,9 @@
     <ConnectSources value={view} counts={{ saved: saved.length, docker: docker.length, machine: machine.length }} onpick={show} />
   {/snippet}
 </ConnectCard>
+</div>
 
 <style>
   /* The last few pixels fade, so a row cut by the edge reads as more to scroll. */
-  .results {
-    height: var(--list-h);
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 0.75rem), transparent);
-  }
-  .results.hug { height: auto; max-height: var(--list-h); }
+  .results { mask-image: linear-gradient(to bottom, #000 calc(100% - 0.75rem), transparent); }
 </style>

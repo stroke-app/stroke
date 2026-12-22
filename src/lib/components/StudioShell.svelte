@@ -76,7 +76,6 @@
   // the AI panel is opened - see the {#await import()} blocks below.
   import { terminalDockOpen as terminalDockStore } from '$lib/stores/redis-nav.js'
   import NewTabPage from './NewTabPage.svelte'
-  import LauncherScreen from './LauncherScreen.svelte'
   import TableLoadError from './TableLoadError.svelte'
   import { requestShare, sharesPageRequest, chartTitle, shareRequest, rowsToJson as rowsToJsonValue } from '$lib/share-flow.js'
   import MySharesDialog from './MySharesDialog.svelte'
@@ -533,6 +532,10 @@
   // overlay's fade half way. It now stays opaque until the studio has painted
   // (two frames after the connection lands), then fades over a ready screen.
   const overlayWanted = $derived(autoConnecting && !connection)
+  /** Startup has decided what to open, so the connect page is not built under a reconnect. */
+  let booted = $state(false)
+  /** No database open and none on its way: the window is the connect page. */
+  const connectHome = $derived(booted && !connection && !autoConnecting)
   let overlayHeld = $state(false)
   $effect(() => {
     if (overlayWanted) {
@@ -696,8 +699,6 @@
   let showConnectionModal = $state(false)
   /** Engine chosen on the welcome screen - the modal opens straight into its form. */
   let connectionModalEngine = $state('')
-  /** Which tab the connect page opens on ('new' lists every engine); '' lets it choose. */
-  let connectionModalTab = $state('')
   /** A saved connection the dialog opens into its form (sidebar Edit…). */
   let connectionModalEditId = $state('')
   /** A connection handed over by a stroke:// link or the command line (launch.rs). */
@@ -890,6 +891,7 @@
   let dialogMounted = $state({ settings: false, aiSettings: false, palette: false, createTable: false, importData: false, share: false, docker: false, connection: false, onboarding: false, createDb: false, generateSql: false, mcp: false, phone: false, insider: false, about: false, report: false })
   // Mount on first open; never unmount (closing keeps its animation).
   $effect(() => {
+    if (connectHome) dialogMounted.connection = true
     if (showSettingsModal) dialogMounted.settings = true
     if (showAiModelSettings) dialogMounted.aiSettings = true
     if (commandOpen) dialogMounted.palette = true
@@ -9641,26 +9643,36 @@ let rowSearch = $state('')
         // Loaded before the reveal, so the first screen is the finished one.
         await lazyDialogs.onboarding().catch(() => {})
         showOnboarding = true
+        booted = true
         revealApp()
         return
       }
     } catch {}
 
     const last = getLastConnection()
-    if (!last) { await lazyDialogs.connection().catch(() => {}); showConnectionModal = true; revealApp(); return }
+    /** The window is the connect page, loaded before it is shown. */
+    const startOnConnectPage = async () => {
+      await lazyDialogs.connection().catch(() => {})
+      booted = true
+      await tick()
+      revealApp()
+    }
+    if (!last) return startOnConnectPage()
 
     // Disconnect is a decision, and it survives a restart. Coming back connected
     // to the database someone deliberately stepped away from - on a reload, or
     // the next morning - is the one outcome that command exists to prevent, so
     // this launch stays on the welcome screen. The connection is still saved and
     // still the highlighted one; reconnecting is a click.
-    if (wasDisconnected()) { revealApp(); return }
+    if (wasDisconnected()) return startOnConnectPage()
 
     // Respect the "auto reconnect on startup" setting - if disabled, go straight
     // to the connection modal instead of re-connecting silently.
-    if (!loadSettings().autoReconnectOnStartup) { await lazyDialogs.connection().catch(() => {}); showConnectionModal = true; revealApp(); return }
+    if (!loadSettings().autoReconnectOnStartup) return startOnConnectPage()
 
-    await reconnectLast(last)
+    const reconnecting = reconnectLast(last)
+    booted = true
+    await reconnecting
   })
 
   async function handleSchemaChange(schema) {
@@ -11524,8 +11536,12 @@ let rowSearch = $state('')
   {#await lazyDialogs.connection() then { default: ConnectionModal }}
 <ConnectionModal
   bind:open={showConnectionModal}
+  home={connectHome}
+  {appVersion}
+  {checkingUpdate}
+  oncheckupdates={() => void updateDialog?.checkNow?.()}
+  onnewfile={() => void handleFileDatabase('new')}
   bind:initialEngine={connectionModalEngine}
-  bind:homeTab={connectionModalTab}
   bind:initialEditId={connectionModalEditId}
   bind:initialUri={connectionModalUri}
   bind:initialName={connectionModalName}
@@ -11925,6 +11941,7 @@ let rowSearch = $state('')
   ontoggleaimode={() => { if (aiMode) exitAiMode(); else openAiTab() }}
   ontoggleaisidebar={() => { if (aiMode) exitAiMode(); toggleAiSidebar() }}
   {menuActions}
+  flush={connectHome && !accountPageOpen}
   sidebarOpen={sidebarOpen && !aiMode}
   savedConnection={savedConnections.find((c) => c.id === activeConnectionId) ?? null}
   {activeTab}
@@ -12156,20 +12173,8 @@ let rowSearch = $state('')
       </div>
     {/snippet}
 
-    {#if !connection}
-      <LauncherScreen
-        {savedConnections}
-        dialogOpen={showConnectionModal}
-        {appVersion}
-        {checkingUpdate}
-        onnew={(engine) => { if (engine) connectionModalEngine = engine; showConnectionModal = true }}
-        ontab={(tab) => { connectionModalTab = tab; showConnectionModal = true }}
-        onopen={(conn) => void handleSwitchDatabase(conn)}
-        oncheckupdates={() => void updateDialog?.checkNow?.()}
-        onopenlink={(url) => void openExternalUrl(url)}
-        onfiledb={(how) => void handleFileDatabase(how)}
-      />
-    {:else}
+    <!-- With no connection the connect page covers this (ConnectionModal, `home`). -->
+    {#if connection}
       <!-- Full-window AI chat, kept mounted after first open so state is preserved -->
       {#if aiEverOpened}
         <div

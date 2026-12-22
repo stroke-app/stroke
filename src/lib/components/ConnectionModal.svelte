@@ -115,12 +115,16 @@
   let {
     open = $bindable(false),
     /**
+     * No database is open, so this is the page itself and not a dialog over one:
+     * always there, drawn in place, with nothing to close. `open` is then a
+     * request to go to it, for the engine or connection named beside it.
+     */
+    home = false,
+    /**
      * Engine to open straight into, e.g. from the welcome screen's chips. Cleared
      * once consumed so the next plain open starts on the picker again.
      */
     initialEngine = $bindable(""),
-    /** The list's open tab; '' lets it choose. Cleared when the dialog closes. */
-    homeTab = $bindable(""),
     /** A saved connection to open straight into its form (sidebar Edit…). */
     initialEditId = $bindable(""),
     /**
@@ -141,7 +145,37 @@
     ondisconnect = () => {},
     /** A saved connection was deleted here; the shell ends its session if open. */
     onremoved = (/** @type {string} */ id) => {},
+    /** Create an empty SQLite file and open it. */
+    onnewfile = () => {},
+    appVersion = "",
+    checkingUpdate = false,
+    oncheckupdates = () => {},
   } = $props();
+
+  const shown = $derived(open || home);
+
+  const TAB_KEY = "stroke:connect-tab";
+  /** The tiles, in the order Mod+1 to Mod+4 open them. */
+  const TABS = /** @type {const} */ (["saved", "docker", "machine", "providers"]);
+  /** The list's open tab: the one that was open last. "" lets the list choose.
+   *  @type {"" | "saved" | "docker" | "machine" | "providers" | "new"} */
+  let homeTab = $state(readTab());
+  function readTab() {
+    try {
+      return TABS.find((t) => t === localStorage.getItem(TAB_KEY)) ?? "";
+    } catch {
+      return "";
+    }
+  }
+  $effect(() => {
+    // "New connection" is something to do, not a place to come back to.
+    if (!homeTab || homeTab === "new") return;
+    try { localStorage.setItem(TAB_KEY, homeTab); } catch { /* storage blocked: it lasts until quit */ }
+  });
+  /** The highlighted row, kept while a form is open. */
+  let homeActive = $state("");
+  /** @type {{ show: (tab: "saved" | "docker" | "machine" | "providers") => void } | undefined} */
+  let homeList = $state();
 
   const CATEGORIES = [
     {
@@ -432,6 +466,11 @@
   // Workspace and colour label of the connection being edited or created.
   let connColor = $state(/** @type {string | null} */ (null));
   let connWorkspace = $state(DEFAULT_WORKSPACE_ID);
+  // A new connection goes to the workspace that is open, also after a switch on this page.
+  $effect(() => {
+    const id = $activeWorkspaceId;
+    untrack(() => { if (!editingId) connWorkspace = id; });
+  });
   // MongoDB: a connection string, and the database `db.` means in queries.
   let mongoUri = $state("mongodb://localhost:27017");
   let mongoDb = $state("");
@@ -832,7 +871,7 @@
 
   async function prefillFromClipboard() {
     // Typing beats the clipboard, always - and then there is no reason to read it.
-    if (!open || step !== "pick") return;
+    if (!shown || step !== "pick") return;
     if (quickUri.trim() && quickUri !== clipboardFilled) return;
     try {
       const raw = (await readClipboardText()).trim();
@@ -844,7 +883,7 @@
       const candidate = detectConnectionUri(raw) ? raw : detectConnectionUri(unwrapped) ? unwrapped : "";
       if (!candidate) return;
       // Anything the user did while the read was in flight wins.
-      if (!open || step !== "pick") return;
+      if (!shown || step !== "pick") return;
       if (candidate === quickUri) return;                 // already there
       if (candidate === clipboardDismissed) return;       // they cleared this one away
       // Only ever replaces an empty bar or the text this put there itself.
@@ -993,14 +1032,14 @@
   // when there is nowhere to go - left alone the webview walks its own document
   // history, which in a Tauri window navigates away from the app.
   $effect(() => {
-    if (!open) return;
+    if (!shown) return;
     /** @param {MouseEvent} e */
     function onMouseNav(e) {
       if (e.button !== 3 && e.button !== 4) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.button !== 3) return; // nothing to go forward to
-      if (step === "form") backToPick();
+      if (step === "form") goBack();
       else requestClose();
     }
     /** Swallow the paired auxclick/mouseup so the webview cannot act on them. */
@@ -1019,6 +1058,15 @@
       document.removeEventListener("mouseup", swallowAux, { capture: true });
     };
   });
+
+  /** Back out of the form. Edits are asked about here, while they are on screen. */
+  function goBack() {
+    if (isBusy) return;
+    if (isDirty) {
+      discardTo = "list";
+      confirmDiscardOpen = true;
+    } else backToPick();
+  }
 
   function backToPick() {
     openedOnForm = false;
@@ -1043,10 +1091,11 @@
   // Going from the list to a form removes the field that had focus, and the
   // dialog then handed focus to its first button, the close button.
   $effect(() => {
-    if (!open || step !== "form") return;
+    if (!shown || step !== "form") return;
     void tick().then(() => {
-      if (enginePickerOpen || dialogContentEl?.querySelector("form :focus, input:focus, textarea:focus")) return;
-      if (!focusFirstFormField()) dialogContentEl?.focus();
+      const box = pageEl ?? dialogContentEl;
+      if (enginePickerOpen || box?.querySelector("form :focus, input:focus, textarea:focus")) return;
+      if (!focusFirstFormField()) box?.focus();
     });
   });
 
@@ -2118,7 +2167,8 @@
   /** @param {string} id */
   /** Focus the open form's first visible field. @returns {boolean} whether one took focus */
   function focusFirstFormField() {
-    const el = [...document.querySelectorAll('[data-connection-modal] input[id^="cn-"], [data-connection-modal] textarea[id^="cn-"]')]
+    // Provider pages name their fields their own way: any text field will do.
+    const el = [...document.querySelectorAll('[data-connection-modal] input[id^="cn-"]:not([type="checkbox"]), [data-connection-modal] textarea[id^="cn-"]'), ...document.querySelectorAll('[data-connection-modal] input:not([type="checkbox"])')]
       .find((x) => x instanceof HTMLElement && x.getClientRects().length > 0 && !(/** @type {HTMLInputElement} */ (x).disabled));
     if (!(el instanceof HTMLElement)) return false;
     el.focus();
@@ -2313,42 +2363,67 @@
   }
 
   $effect(() => {
-    if (!open) { homeTab = ""; return; }
+    if (!shown) {
+      // The next visit starts on the tab that was open last, on its first row.
+      homeTab = readTab();
+      homeActive = "";
+      return;
+    }
+    untrack(start);
+  });
+  // The page is already there: go to what was asked for, or to the field.
+  $effect(() => {
+    if (!home || !open) return;
     untrack(() => {
-      // The first provider call pays DNS + TCP + TLS; start those now, while
-      // the dialog is still being read, so a listing or connect doesn't.
-      void providerWarm();
-      saved = loadSavedConnections().sort(byLastConnected);
-      lastId = getLastConnectionId();
-      resetForm(null);
-      duplicatePrompt = null;
-      duplicateAck = false;
-      clipboardFilled = "";
-      clipboardDismissed = "";
-      // Arriving from an engine chip skips the picker - that choice is already made.
-      if (initialEngine) { pickEngine(initialEngine); initialEngine = ""; }
-      if (initialEditId) {
-        const conn = saved.find((c) => c.id === initialEditId);
-        initialEditId = "";
-        if (conn) resetForm(conn);
+      if (initialEngine || initialEditId || initialUri) start();
+      else if (step === "pick") {
+        saved = loadSavedConnections().sort(byLastConnected);
+        quickUriEl?.focus();
       }
-      quickUri = "";
-      quickHint = "";
-      if (initialUri) {
-        quickUri = initialUri;
-        useQuickUri();
-        if (initialName && step !== "pick") name = initialName;
-        initialUri = "";
-        initialName = "";
-      }
-      openedOnForm = step === "form";
-      void refreshLocal();
-      // The paste bar takes focus: the modal opens, you paste, you press Enter.
-      // Focus alone does not read the clipboard - only a click into the bar does.
-      // Only on the front page - a saved connection opens straight into its form.
-      void tick().then(() => { if (step === "pick") quickUriEl?.focus(); });
+      open = false;
     });
   });
+
+  function start() {
+    // The first provider call pays DNS + TCP + TLS; start those now, while
+    // the dialog is still being read, so a listing or connect doesn't.
+    void providerWarm();
+    saved = loadSavedConnections().sort(byLastConnected);
+    lastId = getLastConnectionId();
+    resetForm(null);
+    duplicatePrompt = null;
+    duplicateAck = false;
+    clipboardFilled = "";
+    clipboardDismissed = "";
+    // Arriving from an engine chip skips the picker - that choice is already made.
+    if (initialEngine) { pickEngine(initialEngine); initialEngine = ""; }
+    if (initialEditId) {
+      const conn = saved.find((c) => c.id === initialEditId);
+      initialEditId = "";
+      if (conn) resetForm(conn);
+    }
+    quickUri = "";
+    quickHint = "";
+    if (initialUri) {
+      quickUri = initialUri;
+      useQuickUri();
+      if (initialName && step !== "pick") name = initialName;
+      initialUri = "";
+      initialName = "";
+    }
+    openedOnForm = step === "form";
+    void refreshLocal();
+    // The paste bar takes focus: the modal opens, you paste, you press Enter.
+    // Focus alone does not read the clipboard - only a click into the bar does.
+    // Only on the front page - a saved connection opens straight into its form.
+    // Not under another dialog (the first run's welcome): that one has the cursor.
+    void tick().then(() => { if (step === "pick" && !(home && otherDialog())) quickUriEl?.focus(); });
+  }
+
+  /** A dialog that is not this one is on screen. */
+  function otherDialog() {
+    return !!document.querySelector('[role="dialog"][data-state="open"]:not([data-connection-modal]), [role="alertdialog"][data-state="open"]');
+  }
 
   // Deleting asks nothing: the row goes now and the toast offers Undo. The
   // purge of its history, saved queries, charts and chats waits out the undo
@@ -2492,7 +2567,7 @@
     } finally {
       // A connect that worked keeps its "Connecting" panel up while the dialog
       // fades out (see handOver); it is cleared when the dialog opens again.
-      if (myOp === opId && open) {
+      if (myOp === opId && shown) {
         connecting = null;
         dialing = null;
       }
@@ -2506,7 +2581,7 @@
    * @param {any} conn
    */
   function showFailedForm(conn) {
-    if (step !== "pick" || !open) return;
+    if (step !== "pick" || !shown) return;
     const row = saved.find((c) => c.id === conn.id);
     if (row) resetForm(row);
   }
@@ -2533,7 +2608,7 @@
     const op = opId;
     setTimeout(() => {
       afterClose();
-      if (!open && op === opId) {
+      if (!shown && op === opId) {
         connecting = null;
         dialing = null;
       }
@@ -2565,7 +2640,7 @@
    * @param {KeyboardEvent} e
    */
   function onRefreshKey(e) {
-    if (!open) return;
+    if (!shown || (home && otherDialog())) return;
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     const key = e.key.toLowerCase();
     /** @param {() => void} run */
@@ -2581,7 +2656,10 @@
     // The dialog's own chords, caught in the capture phase for the same reason
     // as ⌘R (see <svelte:window> below): the fields inside stop propagation, and
     // Mod+N / Mod+F / Mod+L would otherwise reach the app or the webview.
-    if (key === "r") {
+    const at = step === "pick" ? TABS[Number(key) - 1] : undefined;
+    if (at) {
+      take(() => homeList?.show(at));
+    } else if (key === "r") {
       take(() => {
         saved = loadSavedConnections().sort(byLastConnected);
         void refreshLocal();
@@ -3104,6 +3182,8 @@
   // loads (resetForm), so isDirty flips true the moment the user changes anything.
   let baseline = $state("");
   let confirmDiscardOpen = $state(false);
+  /** Where the form goes once its edits are discarded. @type {"list" | "close"} */
+  let discardTo = "close";
   function snapshot() {
     return JSON.stringify([
       dbType,
@@ -3199,15 +3279,43 @@
   function requestClose() {
     if (isBusy) return;
     if (isDirty) {
+      discardTo = "close";
       confirmDiscardOpen = true;
       return;
     }
-    open = false;
+    leave();
   }
-  function discardAndClose() {
+  function discard() {
     confirmDiscardOpen = false;
-    baseline = snapshot(); // stop isDirty re-firing during the close animation
-    open = false;
+    if (home || discardTo === "list") {
+      resetForm(null);
+      backToPick();
+    } else {
+      baseline = snapshot(); // stop isDirty re-firing during the close animation
+      leave();
+    }
+  }
+  /** Close the dialog. The page has nothing to close to, so it goes to its list. */
+  function leave() {
+    if (!home) open = false;
+    else if (step === "form") backToPick();
+  }
+
+  /** What Escape does before it closes the dialog. @param {KeyboardEvent} e */
+  function onEscape(e) {
+    // A question on top of the form is what Escape answers first.
+    if (duplicatePrompt || confirmDiscardOpen) {
+      e.preventDefault();
+      duplicatePrompt = null;
+      confirmDiscardOpen = false;
+    } else if (isDirty && !isBusy) {
+      e.preventDefault();
+      discardTo = openedOnForm ? "close" : "list";
+      confirmDiscardOpen = true;
+    } else if (step === "form" && (home || !openedOnForm) && !isBusy) {
+      e.preventDefault();
+      backToPick();
+    }
   }
 
   // Field labels are sentence case, not uppercase micro-labels: a form with
@@ -3351,6 +3459,7 @@
   // Same open-dialog marker as ui/dialog's DialogContent: set while the
   // dialog element is drawn, so app.css can hide the scrollbars behind it.
   let dialogContentEl = $state(/** @type {HTMLElement | null} */ (null));
+  let pageEl = $state(/** @type {HTMLElement | null} */ (null));
   $effect(() => {
     if (!dialogContentEl) return;
     beginDialogOpen();
@@ -3892,58 +4001,7 @@
   </div>
 {/snippet}
 
-<DialogPrimitive.Root bind:open>
-  <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay
-      style={modalInset}
-      class="fixed inset-x-0 z-50 bg-black/65 data-open:animate-in data-closed:animate-out data-open:fade-in-0 data-closed:fade-out-0 ease-out duration-150"
-    />
-    <DialogPrimitive.Content
-      bind:ref={dialogContentEl}
-      data-connection-modal
-      style={modalInset}
-      class="fixed inset-x-0 z-50 flex bg-background text-foreground outline-none data-open:animate-in data-closed:animate-out data-open:fade-in-0 data-closed:fade-out-0 data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] ease-out duration-200"
-      onOpenAutoFocus={(e) => {
-        // Start in the one field of the list. Left to the dialog, focus went
-        // to its first button and drew a box around an icon in the header.
-        e.preventDefault();
-        // Opened onto one connection's form (Edit, from a failed connect):
-        // its first field, which is what is being fixed.
-        if (editingId && focusFirstFormField()) return;
-        quickUriEl?.focus();
-      }}
-      onEscapeKeydown={(e) => {
-        // A question on top of the form is what Escape answers first.
-        if (duplicatePrompt || confirmDiscardOpen) {
-          e.preventDefault();
-          duplicatePrompt = null;
-          confirmDiscardOpen = false;
-        } else if (isDirty && !isBusy) {
-          e.preventDefault();
-          confirmDiscardOpen = true;
-        } else if (step === "form" && !openedOnForm && !isBusy) {
-          e.preventDefault();
-          backToPick();
-        }
-      }}
-      onFocusOutside={(e) => {
-        // Never let focus leaving the content dismiss the modal. Starting a native
-        // window drag/resize from the titlebar makes the webview lose focus, which
-        // bits-ui treats as focus-outside and closes the dialog. The modal is only
-        // meant to close via ×, Escape, or a genuine outside pointer interaction
-        // (handled below) - not because the OS took focus for a window drag.
-        e.preventDefault();
-      }}
-      onInteractOutside={(e) => {
-        // Nothing outside the content dismisses this dialog. It is inset to leave
-        // the titlebar and status bar usable, so "outside" is window chrome:
-        // dragging the window to move or resize it, or a stray click on the tab
-        // bar, would otherwise throw away a half-filled connection form. Closing
-        // is deliberate only - the × button, Escape, or a successful connect.
-        e.preventDefault();
-      }}
-    >
-      <DialogPrimitive.Title class="sr-only">Connections</DialogPrimitive.Title>
+{#snippet panel()}
         <!-- ── Form panel ──────────────────────────────────────────── -->
         <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <!-- Title row: the panel's own chrome, the same height as the rail's
@@ -3956,6 +4014,7 @@
             data-tauri-drag-region="deep"
           >
             <span class="flex-1" data-tauri-drag-region></span>
+            {#if !home}
             <!-- Close routes through the unsaved-changes guard. -->
             <button
               type="button"
@@ -3966,6 +4025,7 @@
             >
               <Icon name="x" class="size-3.5 shrink-0" />
             </button>
+            {/if}
           </div>
           <!-- Connecting: the panel gives way to what is being dialled, the same
                look as the launch reconnect. The saved list on the left stays
@@ -3990,10 +4050,10 @@
           {/if}
           <!-- ── The form: the list's card, with the engine for a title ── -->
           {#if step === "form"}
-          <ConnectCard form bar={isProviderTab ? undefined : formBar}>
+          <ConnectCard bar={isProviderTab ? undefined : formBar}>
             {#snippet field()}
               <div class="flex h-15 shrink-0 items-center gap-1.5 px-3">
-                <button type="button" onclick={backToPick} title="Back (Esc)" aria-label="Back" class={roundBtn}>
+                <button type="button" onclick={goBack} title="Back (Esc)" aria-label="Back" class={roundBtn}>
                   <Icon name="chevron-left" class="size-4 shrink-0" />
                 </button>
 
@@ -5519,6 +5579,12 @@
               bind:query={quickUri}
               bind:inputEl={quickUriEl}
               bind:tab={homeTab}
+              bind:activeId={homeActive}
+              bind:this={homeList}
+              {appVersion}
+              {checkingUpdate}
+              {oncheckupdates}
+              onnewfile={() => { open = false; onnewfile(); }}
               allSaved={saved}
               saved={savedRows}
               grouped={$appBoringConnectionBar}
@@ -5587,29 +5653,15 @@
           tabindex="-1"
           use:focusTrap
         >
-          <div class="w-full max-w-[26rem] rounded-[10px] border border-border/40 bg-background p-5 elevate-3-rim">
-            <div class="flex items-start gap-3">
-              <div class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning">
-                <Icon name="alert-circle" class="size-4 shrink-0" />
-              </div>
-              <div class="min-w-0 flex-1">
-                <!-- The name is data, not a heading. It used to be spliced into
-                     the title, and a saved connection named after its RDS
-                     endpoint turned one line into four before the question was
-                     even reached. Title states the fact; the name sits under it
-                     on its own line, clipped to two. -->
-                <h3 id="cn-duplicate-title" class="text-ui-sm font-semibold text-foreground">
-                  This database is already saved
-                </h3>
-                <p class="mt-1.5 line-clamp-2 break-all font-mono text-ui-2xs leading-snug text-foreground/70">
-                  {duplicatePrompt.existing.name || 'Unnamed'}
-                </p>
-                <p class="mt-2 text-ui-xs leading-relaxed text-muted-foreground">
-                  Same server, same database, same user. Save this one as well?
-                </p>
-              </div>
+          <div class="lit-sheet w-full max-w-[26rem] overflow-hidden">
+            <!-- The name is data and goes under the title: an RDS endpoint in
+                 the title made it four lines. -->
+            <div class="lit-sheet-body px-5 pt-5 pb-5">
+              <h3 id="cn-duplicate-title" class="text-ui-lg font-medium text-foreground">This database is already saved</h3>
+              <p class="mt-1 line-clamp-2 break-all text-ui-sm text-foreground">{duplicatePrompt.existing.name || 'Unnamed'}</p>
+              <p class="mt-1 text-ui-sm text-muted-foreground text-pretty">Same server, same database, same user. Save this one as well?</p>
             </div>
-            <div class="mt-5 flex justify-end gap-2">
+            <div class="flex h-13 items-center justify-end gap-1.5 px-3">
               <button
                 type="button"
                 data-autofocus
@@ -5627,21 +5679,18 @@
                     void tick().then(focusFirstFormField);
                   }
                 }}
-                class="field-surface inline-flex h-8 shrink-0 items-center px-3 text-ui-xs text-muted-foreground transition-[color,background-color,border-color,transform] duration-150 ease-out hover:bg-muted/40 hover:text-foreground active:scale-[0.97]"
-              >
-                Open it
-              </button>
-              <Button
+                class={cn(PILL, "px-3.5")}
+              >Open it</button>
+              <button
+                type="button"
                 onclick={() => {
                   const proceed = duplicatePrompt?.proceed;
                   duplicatePrompt = null;
                   duplicateAck = true;
                   proceed?.();
                 }}
-                class="shrink-0"
->
-                Save anyway
-              </Button>
+                class={cn(SUBMIT_PILL, "pe-4")}
+              >Save anyway</button>
             </div>
           </div>
         </div>
@@ -5657,50 +5706,80 @@
           tabindex="-1"
           use:focusTrap
         >
-          <div
-            class="w-full max-w-sm rounded-[10px] border border-border/40 bg-background p-5 elevate-3-rim"
-          >
-            <div class="flex items-start gap-3">
-              <div
-                class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning"
-              >
-                <Icon name="alert-circle" class="size-4 shrink-0" />
-              </div>
-              <div class="min-w-0">
-                <h3 id="cn-discard-title" class="text-ui-sm font-semibold text-foreground">
-                  Discard unsaved changes?
-                </h3>
-                <p
-                  class="mt-1 text-ui-xs leading-relaxed text-muted-foreground"
-                >
-                  You have unsaved edits in this connection. Closing now will
-                  lose them.
-                </p>
-              </div>
+          <div class="lit-sheet w-full max-w-sm overflow-hidden">
+            <div class="lit-sheet-body px-5 pt-5 pb-5">
+              <h3 id="cn-discard-title" class="text-ui-lg font-medium text-foreground">Discard unsaved changes?</h3>
+              <p class="mt-1 text-ui-sm text-muted-foreground text-pretty">What you changed in this connection hasn't been saved.</p>
             </div>
-            <div class="mt-4 flex justify-end gap-2">
+            <div class="flex h-13 items-center justify-end gap-1.5 px-3">
+              <button type="button" data-autofocus onclick={() => (confirmDiscardOpen = false)} class={cn(PILL, "px-3.5")}>Keep editing</button>
               <button
                 type="button"
-                data-autofocus
-                onclick={() => (confirmDiscardOpen = false)}
-                class="field-surface inline-flex h-8 items-center px-3.5 text-ui-xs text-muted-foreground transition-[color,background-color,border-color,transform] duration-150 ease-out hover:bg-muted/40 hover:text-foreground active:scale-[0.97]"
-              >
-                Keep editing
-              </button>
-              <button
-                type="button"
-                onclick={discardAndClose}
-                class="inline-flex h-8 items-center rounded-md bg-destructive px-3.5 text-ui-xs font-semibold text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.97]"
-              >
-                Discard
-              </button>
+                onclick={discard}
+                class={cn(SUBMIT_PILL, "bg-destructive pe-4 text-white hover:bg-destructive/90")}
+              >Discard</button>
             </div>
           </div>
         </div>
       {/if}
+{/snippet}
+
+{#if home}
+  <!-- Under the title bar, which is see-through here, so the page is one piece. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    bind:this={pageEl}
+    data-connection-modal
+    style="top: 0; bottom: var(--app-statusbar-h, 0px);"
+    class="fixed inset-x-0 z-10 flex bg-background text-foreground outline-none"
+    tabindex="-1"
+    onkeydown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) onEscape(e); }}
+  >{@render panel()}</div>
+{:else}
+<DialogPrimitive.Root bind:open>
+  <DialogPrimitive.Portal>
+    <DialogPrimitive.Overlay
+      style={modalInset}
+      class="fixed inset-x-0 z-50 bg-black/65 data-open:animate-in data-closed:animate-out data-open:fade-in-0 data-closed:fade-out-0 ease-out duration-150"
+    />
+    <DialogPrimitive.Content
+      bind:ref={dialogContentEl}
+      data-connection-modal
+      style={modalInset}
+      class="fixed inset-x-0 z-50 flex bg-background text-foreground outline-none data-open:animate-in data-closed:animate-out data-open:fade-in-0 data-closed:fade-out-0 data-open:zoom-in-[0.98] data-closed:zoom-out-[0.98] ease-out duration-200"
+      onOpenAutoFocus={(e) => {
+        // Start in the one field of the list. Left to the dialog, focus went
+        // to its first button and drew a box around an icon in the header.
+        e.preventDefault();
+        // Opened onto one connection's form (Edit, from a failed connect):
+        // its first field, which is what is being fixed.
+        if (editingId && focusFirstFormField()) return;
+        quickUriEl?.focus();
+      }}
+      onEscapeKeydown={onEscape}
+      onFocusOutside={(e) => {
+        // Never let focus leaving the content dismiss the modal. Starting a native
+        // window drag/resize from the titlebar makes the webview lose focus, which
+        // bits-ui treats as focus-outside and closes the dialog. The modal is only
+        // meant to close via ×, Escape, or a genuine outside pointer interaction
+        // (handled below) - not because the OS took focus for a window drag.
+        e.preventDefault();
+      }}
+      onInteractOutside={(e) => {
+        // Nothing outside the content dismisses this dialog. It is inset to leave
+        // the titlebar and status bar usable, so "outside" is window chrome:
+        // dragging the window to move or resize it, or a stray click on the tab
+        // bar, would otherwise throw away a half-filled connection form. Closing
+        // is deliberate only - the × button, Escape, or a successful connect.
+        e.preventDefault();
+      }}
+    >
+      <DialogPrimitive.Title class="sr-only">Connections</DialogPrimitive.Title>
+      {@render panel()}
     </DialogPrimitive.Content>
   </DialogPrimitive.Portal>
 </DialogPrimitive.Root>
+{/if}
 
 
 <style>

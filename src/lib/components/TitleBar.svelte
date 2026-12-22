@@ -6,6 +6,7 @@
   import { detectOs } from '$lib/platform.js'
   import Logo from './Logo.svelte'
   import AppMenuBar from './AppMenuBar.svelte'
+  import { workspaces } from '$lib/stores/workspaces.js'
   import { appMenuBar } from '$lib/stores/settings.js'
   import WindowControls from './WindowControls.svelte'
   import TitleBarMenu from './TitleBarMenu.svelte'
@@ -47,6 +48,8 @@
     activeTab = null,
     /** Every saved connection, for the workspace switcher's counts. @type {{ workspaceId?: string | null }[]} */
     connections = [],
+    /** The connect page runs up under the bar: no fill, no line. */
+    flush = false,
     /** The sidebar's drawn width in screen px (0 when hidden), for the full-height sidebar look. */
     sidebarWidth = 0,
     /** The open tabs, rendered in this row (single pane). @type {import('svelte').Snippet | undefined} */
@@ -106,7 +109,7 @@
   style) floating over this bar, so it only reserves space for them here.
 -->
 <div
-  class="studio-chrome relative flex shrink-0 items-center border-b border-border/50 bg-panel h-(--app-titlebar-h) {isMac ? 'pr-[calc(12px*var(--app-scale))]' : 'pl-[calc(12px*var(--app-scale))] pr-0'} select-none"
+  class="studio-chrome relative flex shrink-0 items-center border-b h-(--app-titlebar-h) {flush ? 'z-20 border-transparent bg-transparent' : 'border-border/50 bg-panel'} {isMac ? 'pr-[calc(12px*var(--app-scale))]' : 'pl-[calc(12px*var(--app-scale))] pr-0'} select-none"
   data-studio-chrome
   style:--spacing="calc(4px * var(--app-scale, 1))"
   data-studio-region="titlebar"
@@ -176,7 +179,8 @@
   <div class="flex shrink-0 items-center gap-[calc(6px*var(--app-scale))] self-stretch" bind:clientWidth={rightW}>
 
     <!-- Workspace, then the app menu (account, settings, theme, help). -->
-    <WorkspaceSwitcher {connections} compact />
+    <!-- The connect page has its own switcher, next to the list it filters. -->
+    {#if !flush || $workspaces.length < 2}<WorkspaceSwitcher {connections} look="mark" />{/if}
     <TitleBarMenu actions={menuActions} class="size-[calc(26px*var(--app-scale))]" />
 
     {#if isTauri && !isMac}

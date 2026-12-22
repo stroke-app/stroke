@@ -424,29 +424,40 @@ below it.
 
 ### The connect page (`ConnectCard.svelte`, `ConnectHome.svelte`, `ConnectionModal.svelte`)
 
-One centred card, `max-w-[42rem]`, shared with the launcher so closing the page
-changes nothing but the cursor. Top to bottom: the logo in shades of the page, the card
+This page is what the window shows when nothing is connected, and the same page
+opens as a dialog over an open connection. One centred card, `max-w-[42rem]`.
+Top to bottom: the logo in shades of the page, the card
 (field `h-15 text-ui-lg` with no frame of its own, list, bar), a strip tucked
 under it, and four source tiles (Connections, Docker, This machine, Providers)
 that are the list's tabs.
 
 - Corners are 28px: the bar's pills are `h-8 rounded-full` and sit 12px in.
+- Nothing on the page moves. The window sets the card's height and its contents
+  never do. The logo and the card's top edge are at the same place on the list,
+  the form and the provider pages, and longer content scrolls inside the card.
 - The card's edge is a gradient, bright along the top and bottom and fading round
-  the corners. It is the one place that uses it.
+  the corners. It is a background under a clear border, not a mask, which redraws
+  the card on every keystroke. `lit-sheet` in `app.css` gives the same look to the
+  small dialogs that open from here.
+- The light behind the card is `--primary`. It never takes the engine's colour:
+  red behind Redis reads as an error. On macOS and Windows it answers typing and
+  follows the pointer along the edge. It stays still on Linux and with reduced
+  motion.
 - The dark themes get no shadow. Without a GPU a large blur is redrawn on every
   keystroke and doubled the frame time.
 - Rows are `h-10 rounded-lg`: engine mark in its own tint, name, `Engine · where`,
-  time. The highlighted row is `bg-primary/12 dark:bg-primary/30`. Row actions
+  time. The highlighted row is `bg-foreground/[0.09]`. Row actions
   replace the time on hover so nothing shifts.
-- The list keeps one height between tabs. While typing it is as tall as its
-  matches, the card's top edge stays put, and the tiles hide.
+- Mod+1 to Mod+4 switch between the four tiles, and the last one used is open the
+  next time.
+- The field keeps the cursor. A click on a tile, a row or a workspace gives it
+  back, and typing anywhere on the page goes to it.
 - One filled button, which says what Enter does to the highlighted row (Connect,
   Set up, Sign in, Go back). "New connection" lists every engine.
 - Arrow keys walk the rows; left and right go on to the next tab. Escape clears
   the field, then closes.
 
-The form and the provider pages are the same card (`<ConnectCard form>`), without
-the logo and the tiles. Its top edge is fixed and the fields scroll inside it.
+The form and the provider pages are the same card without the tiles.
 
 - The header is the engine, which is also the picker for another one.
 - The fields that say where the database is come first, then the name. SSL,
@@ -457,6 +468,7 @@ the logo and the tiles. Its top edge is fixed and the fields scroll inside it.
   works, or what failed and the fix. A failure on the form is not also a toast.
   The cursor goes to the field that has to change, and the driver's own words are
   under "Details".
+- Back and Escape both ask before dropping edits.
 - The buttons come from `connect-pills.js`.
 
 ## 10b. Deleting: undo, not confirm

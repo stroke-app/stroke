@@ -1,10 +1,10 @@
 <script>
-  import Kbd from './Kbd.svelte'
   // Manage workspaces: search, create, and per row switch / edit / delete.
   // Rows show the workspace's mark, name and how many connections it holds.
   import * as Dialog from '$lib/components/ui/dialog/index.js'
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js'
   import { Button } from '$lib/components/ui/button/index.js'
+  import { STRIP_PILL } from './connect-pills.js'
   import WorkspaceMark from './WorkspaceMark.svelte'
   import WorkspaceDialog from './WorkspaceDialog.svelte'
   import { workspaces, activeWorkspaceId, setActiveWorkspace, inWorkspace, deleteWorkspace, DEFAULT_WORKSPACE_ID } from '$lib/stores/workspaces.js'
@@ -49,69 +49,79 @@
     onchanged()
   }
 
+  const activeName = $derived($workspaces.find((w) => w.id === $activeWorkspaceId)?.name ?? 'Personal')
+
+  /** @param {string} id */
+  function pick(id) {
+    setActiveWorkspace(id)
+    onchanged()
+  }
+
   /** @param {number} n */
   const countLabel = (n) => (n === 0 ? 'No connections' : n === 1 ? '1 connection' : `${n} connections`)
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content showCloseButton={false} class="w-[min(34rem,calc(100vw-2rem))] gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-none">
-    <div class="flex flex-col gap-3 p-4 pb-2">
-      <div class="flex items-center justify-between">
-        <Dialog.Title class="text-ui-sm font-semibold text-foreground">Workspaces</Dialog.Title>
-        <Dialog.Description class="sr-only">Create, rename, recolour or delete workspaces</Dialog.Description>
+  <Dialog.Content showCloseButton={false} class="lit-sheet w-[min(30rem,calc(100vw-2rem))] gap-0 overflow-hidden p-0 sm:max-w-none">
+    <Dialog.Title class="sr-only">Workspaces</Dialog.Title>
+    <Dialog.Description class="sr-only">Switch, create, rename, recolour or delete workspaces</Dialog.Description>
+    <div class="lit-sheet-body">
+      <div class="flex h-15 items-center gap-3 ps-5 pe-3">
+        <Search class="size-4.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <input
+          bind:value={query}
+          data-slash-focus="25"
+          placeholder="Find a workspace"
+          aria-label="Find a workspace"
+          spellcheck="false"
+          autocomplete="off"
+          class="no-focus-ring no-field-frame h-full min-w-0 flex-1 border-0 bg-transparent text-ui-lg text-foreground shadow-none outline-none placeholder:text-muted-foreground"
+          onkeydown={(e) => {
+            if (e.key !== 'Enter' || !query.trim() || !shown.length) return
+            e.preventDefault()
+            pick(shown[0].id)
+          }}
+        />
       </div>
-      <div class="flex items-center gap-2">
-        <div class="relative flex h-8 min-w-0 flex-1 items-center">
-          <Search class="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
-          <input
-            bind:value={query}
-            data-slash-focus="25"
-            aria-keyshortcuts="/"
-            placeholder="Search…"
-            aria-label="Search workspaces"
-            spellcheck="false"
-            autocomplete="off"
-            class="peer search-box no-field-frame w-full pl-8 pr-8 text-ui-sm"
-          />
-          <Kbd combo="/" class="pointer-events-none hidden peer-placeholder-shown:inline-flex peer-focus:hidden absolute top-1/2 right-2 -translate-y-1/2" aria-hidden="true" />
-        </div>
-        <Button size="sm" class="h-8 rounded-lg" onclick={() => edit(null)}><Plus /> Create</Button>
-      </div>
+      <!-- One height, so the dialog does not shrink under the cursor while it filters. -->
+      <ul class="app-scroll flex h-[min(20rem,50vh)] flex-col overflow-y-auto px-2 pb-2" role="list">
+        {#each shown as w (w.id)}
+          {@const n = inWorkspace(connections, w.id, $workspaces).length}
+          {@const active = w.id === $activeWorkspaceId}
+          <li class={cn('group relative flex h-14 shrink-0 items-center gap-2 rounded-lg pe-2', active ? 'bg-foreground/[0.09]' : 'hover:bg-foreground/[0.04]')}>
+            <button type="button" class="flex h-full min-w-0 flex-1 items-center gap-3 rounded-lg ps-3 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" onclick={() => pick(w.id)} title={`Switch to ${w.name}`}>
+              <WorkspaceMark workspace={w} size="lg" />
+              <span class="flex min-w-0 flex-col">
+                <span class="truncate text-ui font-medium text-foreground">{w.name}</span>
+                <span class="truncate text-ui-xs text-muted-foreground">{countLabel(n)}{w.id === DEFAULT_WORKSPACE_ID ? ' · Default' : ''}</span>
+              </span>
+            </button>
+            {#if confirmDeleteId === w.id}
+              <Button size="sm" variant="destructive" class="rounded-full" onclick={() => remove(w.id)} onblur={() => (confirmDeleteId = null)}>Delete; connections move to Personal</Button>
+            {:else}
+              {#if active}<Check class="size-4 shrink-0 text-foreground" aria-label="Active" />{/if}
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger class="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground opacity-0 outline-none hover:bg-foreground/10 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring data-[state=open]:bg-foreground/10 data-[state=open]:opacity-100" aria-label={`Actions for ${w.name}`}>
+                  <EllipsisVertical class="size-4 shrink-0" />
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content align="end" class="min-w-40">
+                  <DropdownMenu.Item onSelect={() => edit(w)}><Pencil /> Edit</DropdownMenu.Item>
+                  {#if w.id !== DEFAULT_WORKSPACE_ID}
+                    <DropdownMenu.Item onSelect={() => remove(w.id)} class="text-destructive data-highlighted:text-destructive"><Trash2 /> Delete</DropdownMenu.Item>
+                  {/if}
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            {/if}
+          </li>
+        {:else}
+          <li class="flex flex-1 items-center justify-center text-ui-sm text-muted-foreground">No workspace is called "{query}"</li>
+        {/each}
+      </ul>
     </div>
-
-    <ul class="app-scroll flex max-h-[min(24rem,60vh)] flex-col gap-0.5 overflow-y-auto px-2 pb-3" role="list">
-      {#each shown as w (w.id)}
-        {@const n = inWorkspace(connections, w.id, $workspaces).length}
-        {@const active = w.id === $activeWorkspaceId}
-        <li class={cn('group flex items-center gap-3 rounded-lg px-2 py-2 transition-colors', active ? 'bg-accent/70' : 'hover:bg-accent/40')}>
-          <button type="button" class="flex min-w-0 flex-1 items-center gap-3 text-left" onclick={() => { setActiveWorkspace(w.id); onchanged() }} title={`Switch to ${w.name}`}>
-            <WorkspaceMark workspace={w} size="lg" />
-            <span class="flex min-w-0 flex-col">
-              <span class="truncate text-ui-sm font-medium text-foreground">{w.name}</span>
-              <span class="truncate text-ui-xs text-muted-foreground">{countLabel(n)}{w.id === DEFAULT_WORKSPACE_ID ? ' · Default' : ''}</span>
-            </span>
-          </button>
-          {#if active}<Check class="size-4 shrink-0 text-foreground" aria-label="Active" />{/if}
-          {#if confirmDeleteId === w.id}
-            <Button size="sm" variant="destructive" class="rounded-lg" onclick={() => remove(w.id)} onblur={() => (confirmDeleteId = null)}>Delete; connections move to Personal</Button>
-          {:else}
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger class="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:bg-accent data-[state=open]:opacity-100" aria-label={`Actions for ${w.name}`}>
-                <EllipsisVertical class="size-4 shrink-0" />
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Content align="end" class="min-w-40">
-                <DropdownMenu.Item onSelect={() => edit(w)}><Pencil /> Edit</DropdownMenu.Item>
-                {#if w.id !== DEFAULT_WORKSPACE_ID}
-                  <DropdownMenu.Item onSelect={() => remove(w.id)} class="text-destructive data-highlighted:text-destructive"><Trash2 /> Delete</DropdownMenu.Item>
-                {/if}
-              </DropdownMenu.Content>
-            </DropdownMenu.Root>
-          {/if}
-        </li>
-      {:else}
-        <li class="px-2 py-6 text-center text-ui-xs text-muted-foreground">No workspace matches “{query}”.</li>
-      {/each}
-    </ul>
+    <div class="flex h-13 items-center gap-3 ps-5 pe-3">
+      <p class="min-w-0 truncate text-ui-xs text-muted-foreground">New connections are saved in {activeName}</p>
+      <button type="button" class={STRIP_PILL} onclick={() => edit(null)}><Plus class="size-3.5 shrink-0" />New workspace</button>
+    </div>
   </Dialog.Content>
 </Dialog.Root>
 

@@ -29,7 +29,7 @@
     SIZES[size],
     tone === 'soft'
       ? 'text-foreground'
-      : cn('mark-grain', c?.dot ?? 'bg-zinc-600', 'text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.35)] shadow-[inset_0_1px_0_rgb(255_255_255/0.3),inset_0_0_0_1px_rgb(255_255_255/0.12),inset_0_-1px_0_rgb(0_0_0/0.25),0_1px_2px_rgb(0_0_0/0.3),0_3px_8px_-3px_rgb(0_0_0/0.35)]'),
+      : cn(c?.dot ?? 'bg-zinc-600', 'bg-linear-to-b from-white/18 to-transparent text-white shadow-[inset_0_0_0_1px_rgb(255_255_255/0.14)]'),
     className,
   )}
   style={[c?.style, tone === 'soft' ? softStyle : ''].filter(Boolean).join(';')}
