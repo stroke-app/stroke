@@ -1,8 +1,10 @@
 <script>
   import { tx } from '$lib/i18n.js'
   import DbIcon from './DbIcon.svelte'
-  import { engineId, engineLabel } from '$lib/connection-provider.js'
-  import { colorOf } from '$lib/stores/workspaces.js'
+  import { engineId, engineLabel, providerOf } from '$lib/connection-provider.js'
+  import { activeWorkspaceId, colorOf, inWorkspace, setActiveWorkspace, workspaces } from '$lib/stores/workspaces.js'
+  import { engineTint } from '$lib/engine-tint.js'
+  import WorkspaceMark from './WorkspaceMark.svelte'
   import { comboTitle } from '$lib/shortcuts.js'
   import { withShortcut } from '$lib/stores/keybindings.js'
   import { matchesCommand } from '$lib/command-hotkey.js'
@@ -355,9 +357,11 @@
   const connLabel = $derived(connection?.name ?? connection?.host ?? '')
   let connOpen = $state(false)
 
-  /** Searchable list for the connection switcher - keyword-matched on name/host/db/type. */
+  /** The connection switcher's list: the open workspace's, most recent first, as in the sidebar. */
   const connItems = $derived(
-    savedConnections.map((c) => ({
+    inWorkspace(savedConnections, $activeWorkspaceId, $workspaces)
+      .sort((a, b) => (Number(!!b.pinned) - Number(!!a.pinned)) || ((b.lastConnectedAt ?? 0) - (a.lastConnectedAt ?? 0)))
+      .map((c) => ({
       value: c.id,
       label: c.name ?? c.host ?? c.filePath ?? 'Connection',
       keywords: [c.host, c.database, c.name, c.type].filter(Boolean),
@@ -376,13 +380,8 @@
     return raw && raw !== title && !title.includes(raw) ? raw : ''
   }
 
-  /** @param {import('$lib/stores/connections.js').SavedConnection} c */
-  function connIcon(c) {
-    if (c.type === 'sqlite') return 'hard-drive'
-    if (c.type === 'd1') return 'cloud'
-    if (c.type === 'libsql') return 'wifi'
-    return 'database'
-  }
+  /** Rows the largest workspace needs, so switching workspace keeps the menu's size. */
+  const connRows = $derived(Math.min(8, Math.max(1, ...$workspaces.map((w) => inWorkspace(savedConnections, w.id, $workspaces).length))))
 
   /** Shared icon-only button classes */
   // ── Easter egg ────────────────────────────────────────────────────────────
@@ -526,6 +525,8 @@
           contentClass="w-72"
           placeholder={$tx('sb.searchConnections', 'Search connections…')}
           items={connItems}
+          empty={$tx('sb.noConnectionsHere', 'No connections in this workspace')}
+          minRows={connRows}
           current={activeConnectionId}
           onselect={(it) => { const c = savedConnections.find((x) => x.id === it.value); if (c && c.id !== activeConnectionId) onswitchconnection(c) }}
         >
@@ -540,25 +541,33 @@
               {@render connTriggerInner(true)}
             </button>
           {/snippet}
+          {#snippet header()}
+            {#if $workspaces.length > 1}
+              <div role="group" aria-label={$tx('sb.workspace', 'Workspace')} class="flex max-h-24 flex-wrap gap-1 overflow-y-auto border-b border-border/50 px-1.5 pb-1.5">
+                {#each $workspaces as w (w.id)}
+                  {@const on = w.id === $activeWorkspaceId}
+                  <button
+                    type="button" aria-pressed={on} title={w.name}
+                    class={cn('flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-menu-item ps-1 pe-2 text-ui-xs outline-none focus-visible:outline-2 focus-visible:outline-ring', on ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground')}
+                    onmousedown={(e) => e.preventDefault()}
+                    onclick={() => setActiveWorkspace(w.id)}
+                  ><WorkspaceMark workspace={w} size="xs" /><span class="max-w-28 truncate">{w.name}</span></button>
+                {/each}
+              </div>
+            {/if}
+          {/snippet}
           {#snippet item(it)}
             {@const conn = savedConnections.find((c) => c.id === it.value)}
             {@const isCurrent = conn?.id === activeConnectionId}
             {@const title = conn?.name ?? conn?.host ?? conn?.filePath ?? 'Connection'}
             {@const subtitle = conn ? connSubtitle(conn) : ''}
-            <span class={cn(
-              'flex size-5 shrink-0 items-center justify-center rounded-md',
-              isCurrent ? 'bg-success/12 text-success' : 'bg-muted/50 text-muted-foreground',
-            )}>
-              {#if conn?.provider && hasBrand(conn.provider)}
-                <BrandIcon name={conn.provider} class="size-3.5" />
-              {:else if conn}
-                <Icon name={connIcon(conn)} class="size-3.5 shrink-0" />
-              {/if}
-            </span>
+            {@const mark = conn ? providerOf(conn) ?? engineId(conn) : ''}
+            <DbIcon id={mark} class={cn('size-4 shrink-0', engineTint(mark))} />
             <span
               class={cn('min-w-0 flex-1 truncate', isCurrent ? 'font-semibold text-foreground' : 'font-medium text-foreground/90')}
               title={subtitle ? `${title} · ${subtitle}` : title}
             >{title}</span>
+            {#if subtitle}<span class="max-w-[45%] shrink-0 truncate text-ui-2xs text-muted-foreground">{subtitle}</span>{/if}
             {#if conn?.environment}
               <span class="size-1.5 shrink-0 rounded-full bg-muted-foreground/30" title={conn.environment}></span>
             {/if}
