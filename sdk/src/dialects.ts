@@ -288,6 +288,16 @@ const PG_SCHEMAS = `n.nspname not in ('pg_catalog', 'information_schema') and n.
 /** Tables an extension brought (PostGIS's spatial_ref_sys) aren't the project's. */
 const PG_OWN = `not exists (select from pg_depend x where x.classid = 'pg_class'::regclass and x.objid = c.oid and x.deptype = 'e')`
 
+/**
+ * What tells the rows of a table apart: its primary key or, as MySQL has it
+ * too, a unique index that can't hold NULL. Columns an index only carries
+ * (`include`) are not part of it.
+ */
+const PG_KEY = `lateral (select (x.indkey::int2[])[0:x.indnkeyatts - 1] k from pg_index x
+              where x.indrelid = c.oid and x.indisunique and x.indisvalid and x.indimmediate and x.indpred is null and x.indexprs is null
+                and (x.indisprimary or not exists (select from pg_attribute y where y.attrelid = c.oid and y.attnum = any((x.indkey::int2[])[0:x.indnkeyatts - 1]) and not y.attnotnull))
+              order by x.indisprimary desc, x.indnkeyatts, x.indexrelid limit 1)`
+
 const postgres: Catalog = {
   steps: [
     {
@@ -297,11 +307,11 @@ const postgres: Catalog = {
             where c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition and ${PG_SCHEMAS} and ${PG_OWN} order by 1, 2`,
     },
     {
-      sql: `select n.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod), not a.attnotnull, coalesce(a.attnum = any(i.indkey), false),
+      sql: `select n.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod), not a.attnotnull, coalesce(a.attnum = any(i.k), false),
               pg_get_expr(d.adbin, d.adrelid), a.attgenerated <> '' or a.attidentity = 'a',
               case when t.typtype = 'e' then (select json_agg(e.enumlabel order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid) end
             from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace join pg_type t on t.oid = a.atttypid
-            left join pg_index i on i.indrelid = c.oid and i.indisprimary left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
+            left join ${PG_KEY} i on true left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
             where c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition and a.attnum > 0 and not a.attisdropped and ${PG_SCHEMAS} and ${PG_OWN} order by 1, 2, a.attnum`,
     },
     {

@@ -109,3 +109,15 @@ it('finds and saves rows by a padded key', async () => {
   assert.deepEqual(await db.run('select v from codes'), [['two']])
   await db.close()
 })
+
+// One at a time: they use the same database.
+it('takes a unique index as the key when there is no primary one', async () => {
+  const db = await openPg()
+  await db.run('create table uq (a int, b text not null, c text not null, v text); create unique index on uq (a); create unique index on uq (b, c) include (v); create unique index on uq (c) where v is null')
+  await db.run('create table inc (id int, v text, primary key (id) include (v))')
+  await db.run('create table none (a int unique)')
+  const { tables } = (await db.studio.call('schema')) as any
+  const key = (n: string) => tables.find((t: any) => t.name === n).columns.filter((c: any) => c.primaryKey).map((c: any) => c.name)
+  assert.deepEqual([key('uq'), key('inc'), key('none')], [['b', 'c'], ['id'], []])
+  await db.close()
+})
