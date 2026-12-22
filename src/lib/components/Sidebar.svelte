@@ -1725,6 +1725,24 @@
       refreshing = false;
     }
   }
+  /** "Check again" found the database still empty: said for a moment, or the click looks lost. */
+  let checkedEmpty = $state(false)
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let checkedTimer
+  async function checkAgain() {
+    checkedEmpty = false
+    await runRefresh(onrefresh)
+    checkedEmpty = true
+    clearTimeout(checkedTimer)
+    checkedTimer = setTimeout(() => { checkedEmpty = false }, 4000)
+  }
+  /** The table list is taking longer than a slow server needs: offer a way on. */
+  let tablesSlow = $state(false)
+  $effect(() => {
+    if (!loadingTables) return
+    const timer = setTimeout(() => { tablesSlow = true }, 12_000)
+    return () => { clearTimeout(timer); tablesSlow = false }
+  })
   /** Rows in the Objects tree before and after the filter, for the tab strip. */
   let objectsTotal = $state(0)
   let objectsShown = $state(0)
@@ -2740,6 +2758,12 @@
         >
           {#if loadingTables}
             {@render listLoading('Loading tables')}
+            {#if tablesSlow}
+              <div class="flex flex-col items-center gap-3 px-6 py-6 text-center" role="status">
+                <p class="max-w-[16rem] text-ui-xs text-muted-foreground">The database has not sent its tables yet.</p>
+                <Button variant="outline" size="sm" onclick={() => void onrefresh()}>Try again</Button>
+              </div>
+            {/if}
           {:else}
             <!-- ── Databases ──────────────────────────────────────
                  Other databases on the same server. Collapsed by default and
@@ -3425,12 +3449,17 @@
                   <p class="text-ui-sm text-foreground">
                     {isTabEmptyFromFilter(lt) ? 'No matches' : empty.title}
                   </p>
-                  <p class="mt-1 text-ui-2xs leading-relaxed text-muted-foreground">
+                  <!-- Two lines high: "Checked just now" is one, and would pull the buttons up. -->
+                  <p class={cn('mt-1 text-ui-2xs leading-relaxed text-muted-foreground', lt === 'tables' && sqlTables && 'min-h-[2lh]')}>
                     {#if isTabEmptyFromFilter(lt)}
                       Nothing here matches “{debouncedFilter}”.
                     {:else if lt === 'tables' && hiddenByDisplay > 0}
                       {hiddenByDisplay} {hiddenByDisplay === 1 ? 'table is' : 'tables are'} hidden by your
                       display options ({[hideEmpty && 'empty', hideSystem && 'system'].filter(Boolean).join(' and ')} tables).
+                    {:else if lt === 'tables' && checkedEmpty}
+                      Checked just now. Still empty.
+                    {:else if lt === 'tables' && sqlTables && schemas.length < 2}
+                      This database is empty. Create its first table, or run SQL that does.
                     {:else if lt === 'tables' && activeSchema}
                       Nothing in “{activeSchema}” yet.
                     {:else}
@@ -3470,10 +3499,17 @@
                     {/if}
                   </div>
                 {:else if lt === 'tables'}
-                  <Button variant="outline" size="sm" onclick={onrefresh}>
-                    <Icon name="refresh-cw" class="size-3.5 shrink-0" />
-                    Refresh
-                  </Button>
+                  <!-- The list was read and has nothing in it. A lone button with the
+                       refresh icon here looked like loading that never ended. -->
+                  <div class="flex items-center gap-2">
+                    {#if sqlTables}
+                      <Button size="sm" onclick={onnewtable} disabled={$readOnlyMode} title={$readOnlyMode ? READ_ONLY_HINT : undefined}>
+                        <Icon name="plus" class="size-3.5 shrink-0" />
+                        New table
+                      </Button>
+                    {/if}
+                    <Button variant="outline" size="sm" disabled={refreshing} onclick={() => void checkAgain()}>Check again</Button>
+                  </div>
                 {/if}
               </div>
             {/if}
