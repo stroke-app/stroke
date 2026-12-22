@@ -108,6 +108,8 @@ export interface RowsRequest extends Scope {
   sort?: Sort[] | null
   /** The last row's key. With no sort of its own, the next page starts there instead of counting past `offset` rows. */
   after?: Values
+  /** Long values whole, for an export. */
+  full?: boolean
 }
 
 export interface Result {

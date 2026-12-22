@@ -1,0 +1,329 @@
+/** The rows of one table as the page holds them: loaded a part at a time, with edits kept apart until they are saved. */
+import { signal, type Signal } from '@preact/signals'
+import type { Cell, Change, Column, Filter, RowsRequest, SchemaTable, Sort, Values } from '../src/protocol.ts'
+import { api, complain, find, keyOf, reloadTables, tables, toast, unsaved, type TableView } from './state.ts'
+
+const FIRST = 100
+const NEXT = 400
+
+export class Rows {
+  id: string
+  schema: string
+  name: string
+  columns: Column[] = []
+  rows: Cell[][] = []
+  /** `row,column` of values that are only here in part. */
+  cut: Set<string> = new Set()
+  done = false
+  /** The last load kept its place in the list. */
+  kept = false
+  private busy: AbortController | null = null
+
+  sort: Signal<Sort[]>
+  filters: Signal<Filter[]>
+  search: Signal<string> = signal('')
+  where: Signal<string> = signal('')
+  loading: Signal<boolean> = signal(true)
+  error: Signal<string> = signal('')
+  /** Goes up when the grid has to draw again. */
+  tick: Signal<number> = signal(0)
+  /** Goes up when the rows are other rows. */
+  fresh: Signal<number> = signal(0)
+  total: Signal<{ n: number; about: boolean } | null> = signal(null)
+
+  /** Edits by row: a loaded row's number, and new rows from -1 down. */
+  edits: Map<number, Values> = new Map()
+  gone: Set<number> = new Set()
+  added: number[] = []
+  private undo: (() => void)[] = []
+  private last = 0
+  changes: Signal<number> = signal(0)
+  saving: Signal<boolean> = signal(false)
+
+  constructor(id: string, schema: string, name: string, view: TableView = {}) {
+    this.id = id
+    this.schema = schema
+    this.name = name
+    this.sort = signal(view.sort ?? [])
+    this.filters = signal(view.filters ?? [])
+    this.columns = this.table?.columns ?? []
+  }
+
+  get table(): SchemaTable | undefined {
+    return find(this.schema, this.name)
+  }
+  get key(): string[] {
+    return keyOf(this.columns)
+  }
+  get editable(): boolean {
+    return api.canEdit && this.table?.kind === 'table' && this.key.length > 0
+  }
+  /** Why it can't be edited, for the person to read. */
+  get why(): string {
+    if (this.editable) return ''
+    if (!api.canEdit) return 'Read-only'
+    if (this.table?.kind === 'view') return 'A view, so read-only'
+    return 'No primary key, so rows can only be changed with SQL'
+  }
+
+  private scope() {
+    return {
+      schema: this.schema,
+      table: this.name,
+      ...(this.filters.value.length ? { filters: this.filters.value } : {}),
+      ...(this.search.value.trim() ? { search: this.search.value } : {}),
+      ...(this.where.value.trim() ? { where: this.where.value } : {}),
+    }
+  }
+
+  /** From the start. With `keep`, as many rows as there were, so the place in the list is still there. */
+  async reload(keep = false): Promise<void> {
+    this.busy?.abort()
+    const busy = (this.busy = new AbortController())
+    const limit = keep ? Math.min(1000, Math.max(FIRST, this.rows.length)) : FIRST
+    this.loading.value = true
+    if (!this.columns.length) {
+      try {
+        this.columns = (await api.structure(this.schema, this.name)).columns
+      } catch { /* the rows say what is wrong */ }
+    }
+    try {
+      const r = await api.rows({ ...this.scope(), limit, sort: this.sort.value }, busy.signal)
+      if (busy.signal.aborted) return
+      this.names = r.columns
+      this.kept = keep
+      this.rows = r.rows
+      this.cut = new Set((r.cut ?? []).map((x) => x.join()))
+      this.done = r.rows.length < limit
+      this.error.value = ''
+      this.loading.value = false
+      this.fresh.value++
+      if (this.done) this.total.value = { n: r.rows.length, about: false }
+      else if (r.total != null) this.total.value = { n: r.total, about: !!r.estimated }
+      else void this.count(busy.signal)
+    } catch (e) {
+      if (busy.signal.aborted) return
+      this.loading.value = false
+      this.error.value = e instanceof Error ? e.message : String(e)
+      if ((e as any)?.status === 401) complain('Signed out', e)
+    } finally {
+      if (this.busy === busy) this.busy = null
+    }
+  }
+  /** Columns as the rows have them, which for an older bridge may be all there is. */
+  names: string[] = []
+
+  private async count(signal: AbortSignal) {
+    if (!api.has('count')) return
+    this.total.value = null
+    try {
+      const c = await api.count(this.scope(), signal)
+      if (!signal.aborted) this.total.value = { n: c.total, about: c.estimated }
+    } catch { /* the rows are what matters */ }
+  }
+  async countAll(): Promise<void> {
+    try {
+      const c = await api.count({ ...this.scope(), exact: true })
+      this.total.value = { n: c.total, about: false }
+    } catch (e) {
+      complain('Not counted', e)
+    }
+  }
+
+  async more(): Promise<void> {
+    if (this.done || this.busy || this.error.value || this.loading.value) return
+    const busy = (this.busy = new AbortController())
+    const from = this.rows.length
+    try {
+      const r = await api.rows({ ...this.scope(), ...this.next(from), limit: NEXT }, busy.signal)
+      if (busy.signal.aborted) return
+      for (const row of r.rows) this.rows.push(row)
+      for (const [a, b] of r.cut ?? []) this.cut.add(`${a + from},${b}`)
+      this.done = r.rows.length < NEXT
+      if (this.done) this.total.value = { n: this.rows.length, about: false }
+      this.tick.value++
+    } catch (e) {
+      // Not again and again while the list is at its end; a reload starts over.
+      if (!busy.signal.aborted) {
+        this.done = true
+        complain('No more rows', e)
+      }
+    } finally {
+      if (this.busy === busy) this.busy = null
+    }
+  }
+  private next(from: number, rows = this.rows): Pick<RowsRequest, 'sort' | 'offset' | 'after'> {
+    const last = rows.at(-1)
+    const after = last && this.key.length && !this.sort.value.length ? Object.fromEntries(this.key.map((k) => [k, last[this.names.indexOf(k)]])) : undefined
+    return { sort: this.sort.value, offset: from, ...(after ? { after } : {}) }
+  }
+
+  /* What the grid shows: new rows first, then the loaded ones. */
+  count_(): number {
+    return this.added.length + this.rows.length
+  }
+  /** The number edits are kept under, for row `r` of the grid. */
+  row(r: number): number {
+    return r < this.added.length ? this.added[r]! : r - this.added.length
+  }
+  original(id: number, c: number): Cell | undefined {
+    return id < 0 ? undefined : this.rows[id]?.[c]
+  }
+  cell(r: number, c: number): Cell | undefined {
+    const id = this.row(r)
+    const e = this.edits.get(id)
+    const n = this.names[c]!
+    return e && n in e ? (e[n] as Cell) : this.original(id, c)
+  }
+  state(r: number, c: number): string {
+    const id = this.row(r)
+    return `${id < 0 ? 'n' : ''}${this.gone.has(id) ? 'x' : ''}${id >= 0 && this.edits.get(id)?.[this.names[c]!] !== undefined ? 'e' : ''}${this.cut.has(`${id},${c}`) ? 'c' : ''}`
+  }
+  label(r: number): string {
+    const id = this.row(r)
+    return id < 0 ? '+' : (id + 1).toLocaleString()
+  }
+  keyFor(id: number): Values {
+    return Object.fromEntries(this.key.map((k) => [k, this.rows[id]![this.names.indexOf(k)]]))
+  }
+
+  /** The whole value, fetched when only the start of it is here. */
+  async whole(r: number, c: number): Promise<Cell | undefined> {
+    const id = this.row(r)
+    if (this.cut.has(`${id},${c}`) && this.edits.get(id)?.[this.names[c]!] === undefined) {
+      if (!this.key.length) throw new Error('Only the start of this value is loaded, and without a primary key the rest can only be read with SQL.')
+      this.rows[id]![c] = await api.cell(this.schema, this.name, this.keyFor(id), this.names[c]!)
+      this.cut.delete(`${id},${c}`)
+    }
+    return this.cell(r, c)
+  }
+
+  /* Edits */
+  private changed() {
+    let n = this.gone.size
+    for (const [id, e] of this.edits) if (id >= 0 && !this.gone.has(id)) n += Object.keys(e).length ? 1 : 0
+    n += this.added.length
+    this.changes.value = n
+    this.tick.value++
+    unsaved.value = { ...unsaved.value, [this.id]: n }
+  }
+  /** Several cells at once are one step to undo. */
+  put(cells: [r: number, c: number, v: Cell | undefined][]): void {
+    const before: [number, string, boolean, unknown][] = []
+    for (const [r, c, v] of cells) {
+      const id = this.row(r)
+      const n = this.names[c]
+      const col = this.columns.find((x) => x.name === n)
+      if (!n || !col || col.generated) continue
+      const e = this.edits.get(id) ?? {}
+      before.push([id, n, n in e, e[n]])
+      const was = this.original(id, c)
+      // Back to what it was is not an edit.
+      if (v === undefined || (id >= 0 && !this.cut.has(`${id},${c}`) && (v === was || (v !== null && was !== null && String(v) === String(was))))) delete e[n]
+      else e[n] = v
+      if (Object.keys(e).length) this.edits.set(id, e)
+      else this.edits.delete(id)
+    }
+    if (!before.length) return
+    this.undo.push(() => {
+      for (const [id, n, had, v] of before) {
+        const e = this.edits.get(id) ?? {}
+        if (had) e[n] = v
+        else delete e[n]
+        if (Object.keys(e).length) this.edits.set(id, e)
+        else this.edits.delete(id)
+      }
+    })
+    this.changed()
+  }
+  add(values: Values = {}): void {
+    const id = --this.last
+    this.added = [id, ...this.added]
+    if (Object.keys(values).length) this.edits.set(id, values)
+    this.undo.push(() => {
+      this.added = this.added.filter((x) => x !== id)
+      this.edits.delete(id)
+    })
+    this.changed()
+  }
+  /** Marks rows to be deleted, or takes the mark off when all of them have it. */
+  remove(rs: number[]): void {
+    const ids = rs.map((r) => this.row(r))
+    const real = ids.filter((id) => id >= 0)
+    const off = real.length > 0 && real.every((id) => this.gone.has(id))
+    const gone = new Set(this.gone)
+    const added = this.added
+    this.undo.push(() => {
+      this.gone = gone
+      this.added = added
+    })
+    this.gone = new Set(gone)
+    for (const id of real) off ? this.gone.delete(id) : this.gone.add(id)
+    this.added = added.filter((id) => !ids.includes(id))
+    this.changed()
+  }
+  undoLast(): void {
+    this.undo.pop()?.()
+    this.changed()
+  }
+  discard(): void {
+    this.edits.clear()
+    this.gone.clear()
+    this.added = []
+    this.undo = []
+    this.changed()
+  }
+
+  pending(): Change[] {
+    const at = { schema: this.schema, table: this.name }
+    const out: Change[] = []
+    for (const id of this.gone) out.push({ op: 'delete', ...at, key: this.keyFor(id) })
+    for (const [id, set] of this.edits) if (id >= 0 && !this.gone.has(id)) out.push({ op: 'update', ...at, key: this.keyFor(id), set })
+    for (const id of this.added.toReversed()) out.push({ op: 'insert', ...at, values: this.edits.get(id) ?? {} })
+    return out
+  }
+  async save(): Promise<boolean> {
+    const changes = this.pending()
+    if (!changes.length || this.saving.value) return false
+    this.saving.value = true
+    try {
+      await api.save(changes)
+      const counted = changes.some((c) => c.op !== 'update')
+      this.discard()
+      await this.reload(true)
+      toast(`Saved ${changes.length} change${changes.length === 1 ? '' : 's'}`)
+      if (counted) void reloadTables()
+      return true
+    } catch (e) {
+      complain('Not saved', e)
+      return false
+    } finally {
+      this.saving.value = false
+    }
+  }
+
+  /** Every row that matches, read in parts straight from the database. */
+  async *all(): AsyncGenerator<Cell[][]> {
+    let last: Cell[][] = []
+    for (let from = 0; ; from += last.length) {
+      const o: RowsRequest = { ...this.scope(), ...(from ? this.next(from, last) : { sort: this.sort.value }), limit: 1000, full: true }
+      last = (await api.rows(o)).rows
+      yield last
+      if (last.length < 1000) return
+    }
+  }
+
+  /** Tables that point at this one, and the filter that finds the rows for row `id`. */
+  pointers(id: number): { schema: string; name: string; columns: string[]; filters: Filter[] }[] {
+    if (id < 0 || !this.rows[id]) return []
+    const out = []
+    for (const t of tables.value) {
+      for (const f of t.foreignKeys) {
+        if (f.refTable !== this.name || (f.refSchema || t.schema) !== this.schema) continue
+        const filters: Filter[] = f.columns.map((column, i) => ({ column, op: 'eq', value: this.rows[id]![this.names.indexOf(f.refColumns[i] ?? '')] }))
+        if (filters.every((x) => x.value != null)) out.push({ schema: t.schema, name: t.name, columns: f.columns, filters })
+      }
+    }
+    return out
+  }
+}

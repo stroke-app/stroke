@@ -29,7 +29,7 @@ async function csp() {
 
 export async function page(request: Request): Promise<Response> {
   policy ??= csp()
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light"><title>Studio</title><link rel="icon" href="data:,"><style>${css}</style><script>${BOOT}</script></head><body><div id="app"></div></body></html>`
+  const html = `<!doctype html><html lang="en" class="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light"><title>Studio</title><link rel="icon" href="data:,"><style>${css}</style><script>${BOOT}</script></head><body><div id="app"></div></body></html>`
   return new Response(request.method === 'HEAD' ? null : html, {
     headers: {
       'content-type': 'text/html; charset=utf-8',

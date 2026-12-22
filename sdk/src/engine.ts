@@ -1,6 +1,6 @@
 /** Answers the page's calls from one database, whatever kind it is. */
 import type { Driver, Raw, RunOptions, Step } from './drivers/types.ts'
-import { catalogs, cell, count, highestRowid, indexes, insert, markCut, page, preview, readIndexes, remove, sqliteCounts, update, version, type Table } from './dialects.ts'
+import { catalogs, cell, count, highestRowid, indexes, insert, markCut, page, readIndexes, remove, sqliteCounts, update, version, type Table } from './dialects.ts'
 import type { Cell, Change, CountResult, Dialect, Info, QueryResult, RowsRequest, RowsResult, SchemaTable, Scope, Structure, Values } from './protocol.ts'
 import { isCondition, kindOf, splitSql } from './sql.ts'
 
@@ -37,7 +37,7 @@ export interface Engine {
   rows(b: RowsRequest): Promise<RowsResult & { total: null; estimated: boolean }>
   count(b: Scope & { exact?: boolean }): Promise<CountResult>
   cell(b: { schema: string; table: string; key: Values; column: string }): Promise<{ value: Cell }>
-  save(b: { changes: Change[]; dry?: boolean }, ran: (s: Ran[]) => void): Promise<{ sql: string[]; rowCount: number }>
+  save(b: { changes: Change[]; dry?: boolean }, ran: (s: Ran[]) => void): Promise<{ rowCount: number; sql?: string[] }>
   query(b: { sql: string; max?: number }, write: boolean, ran: (s: Ran[]) => void): Promise<QueryResult>
   close(): Promise<void> | void
 }
@@ -85,12 +85,12 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
     await Promise.all(big.map((t) => one(highestRowid(t)).then((r) => (t.rows = Number(r.rows[0]?.[0] ?? 201)), () => (t.rows = null))))
   }
 
-  const changeStep = async (c: Change): Promise<Step> => {
+  const changeStep = async (c: Change, plain?: boolean): Promise<Step> => {
     const t = await table(c.schema, c.table)
     if (t.kind === 'view') throw new StudioError(`${t.name} is a view.`)
-    if (c.op === 'insert') return insert(d, t, obj(c.values))
-    if (c.op === 'update') return update(d, t, obj(c.key), obj(c.set))
-    if (c.op === 'delete') return remove(d, t, obj(c.key))
+    if (c.op === 'insert') return insert(d, t, obj(c.values), plain)
+    if (c.op === 'update') return update(d, t, obj(c.key), obj(c.set), plain)
+    if (c.op === 'delete') return remove(d, t, obj(c.key), plain)
     throw new StudioError('Unknown change.')
   }
 
@@ -120,7 +120,7 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
       check(b)
       const t = await table(b.schema, b.table)
       const r = await one(page(d, t, b))
-      const cut = markCut(r.rows)
+      const cut = b.full ? [] : markCut(r.rows)
       return { columns: r.columns, types: t.columns.length ? t.columns.map((c) => c.type) : r.types, rows: r.rows, total: null, estimated: false, ...(cut.length ? { cut } : {}) }
     },
     async count(b: Scope & { exact?: boolean }): Promise<CountResult> {
@@ -138,15 +138,14 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
       if (!r.rows.length) throw new StudioError('That row is gone.', 404)
       return { value: r.rows[0]![0]! }
     },
-    async save(b: { changes: Change[]; dry?: boolean }, ran: (s: Ran[]) => void) {
+    async save(b: { changes: Change[]; dry?: boolean }, ran: (s: Ran[]) => void): Promise<{ rowCount: number; sql?: string[] }> {
       if (!Array.isArray(b.changes) || !b.changes.length || b.changes.length > 1000) throw new StudioError('Expected 1 to 1,000 changes.')
       const steps: Step[] = []
-      for (const c of b.changes) steps.push(await changeStep(obj(c) as unknown as Change))
-      const sql = steps.map(preview)
-      if (b.dry) return { sql, rowCount: 0 }
+      for (const c of b.changes) steps.push(await changeStep(obj(c) as unknown as Change, b.dry))
+      if (b.dry) return { sql: steps.map((s) => s.sql), rowCount: 0 }
       ran(steps)
       const done = await run(steps, 'write')
-      return { sql, rowCount: done.reduce((n, r) => n + (r.changed ?? 0), 0) }
+      return { rowCount: done.reduce((n, r) => n + (r.changed ?? 0), 0) }
     },
     async query(b: { sql: string; max?: number }, write: boolean, ran: (s: Ran[]) => void): Promise<QueryResult> {
       if (typeof b.sql !== 'string') throw new StudioError('Expected sql.')

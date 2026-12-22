@@ -21,8 +21,11 @@ const from = (d: Dialect, t: { schema: string; name: string }) => (d === 'sqlite
 class Params {
   list: unknown[] = []
   d: Dialect
-  constructor(d: Dialect) {
+  /** Write the values into the SQL, for a person to read before saving. It is never run. */
+  plain: boolean
+  constructor(d: Dialect, plain = false) {
     this.d = d
+    this.plain = plain
   }
   /** As text: for LIKE. */
   text(v: string) {
@@ -35,6 +38,7 @@ class Params {
    * JavaScript driver.
    */
   value(v: unknown, c: Column) {
+    if (this.plain) return literal(this.d, v, c)
     if (this.d === 'postgres') {
       this.list.push(v === null || v === undefined ? null : typeof v === 'object' ? JSON.stringify(v) : String(v))
       return `$${this.list.length}::text${castOf(c.type)}`
@@ -43,6 +47,15 @@ class Params {
     this.list.push(bin ? unhex(v) : v !== null && typeof v === 'object' ? JSON.stringify(v) : v)
     return '?'
   }
+}
+
+function literal(d: Dialect, v: unknown, c: Column) {
+  if (v === null || v === undefined) return 'NULL'
+  if (typeof v === 'number') return String(v)
+  if (typeof v === 'boolean') return d === 'sqlite' ? String(Number(v)) : String(v).toUpperCase()
+  const s = typeof v === 'object' ? JSON.stringify(v) : String(v)
+  if (d !== 'postgres' && /^\\x([0-9a-f]{2})*$/i.test(s) && /blob|binary|^$/i.test(c.type)) return `X'${s.slice(2)}'`
+  return `'${(d === 'mysql' ? s.replaceAll('\\', '\\\\') : s).replaceAll("'", "''")}'`
 }
 
 /**
@@ -168,7 +181,7 @@ export function page(d: Dialect, t: Table, o: RowsRequest): Step {
   }
   const list = t.columns.length
     ? t.columns.map((c) => {
-        const s = short(d, c)
+        const s = o.full ? null : short(d, c)
         return s ? `${s} AS ${q(c.name)}` : `t.${q(c.name)}`
       }).join(', ')
     : '*'
@@ -210,8 +223,8 @@ const writable = (t: Table, v: Values) => {
   return names
 }
 
-export function insert(d: Dialect, t: Table, values: Values): Step {
-  const p = new Params(d)
+export function insert(d: Dialect, t: Table, values: Values, plain?: boolean): Step {
+  const p = new Params(d, plain)
   const names = writable(t, values)
   const into = `INSERT INTO ${from(d, t)}`
   if (!names.length) return { sql: `${into} ${d === 'mysql' ? '() VALUES ()' : 'DEFAULT VALUES'}`, params: [], expect: 1 }
@@ -219,24 +232,17 @@ export function insert(d: Dialect, t: Table, values: Values): Step {
   return { sql: `${into} (${names.map((n) => quote(d, n)).join(', ')}) VALUES (${vals.join(', ')})`, params: p.list, expect: 1 }
 }
 
-export function update(d: Dialect, t: Table, key: Values, set: Values): Step {
-  const p = new Params(d)
+export function update(d: Dialect, t: Table, key: Values, set: Values, plain?: boolean): Step {
+  const p = new Params(d, plain)
   const names = writable(t, set)
   if (!names.length) throw new Error('Nothing to change.')
   const vals = names.map((n) => `${quote(d, n)} = ${p.value(set[n], col(t, n))}`)
   return { sql: `UPDATE ${from(d, t)} SET ${vals.join(', ')} WHERE ${byKey(d, t, key, p)}`, params: p.list, expect: 1 }
 }
 
-export function remove(d: Dialect, t: Table, key: Values): Step {
-  const p = new Params(d)
+export function remove(d: Dialect, t: Table, key: Values, plain?: boolean): Step {
+  const p = new Params(d, plain)
   return { sql: `DELETE FROM ${from(d, t)} WHERE ${byKey(d, t, key, p)}`, params: p.list, expect: 1 }
-}
-
-/** A step as SQL to read, with its values written in. Shown before saving; never run. */
-export function preview(s: Step): string {
-  let i = 0
-  const show = (v: unknown) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? String(v).toUpperCase() : v instanceof Uint8Array ? `<${v.length} bytes>` : `'${String(v).replaceAll("'", "''")}'`)
-  return s.sql.replace(/\$(\d+)::text(::(?:"[^"]*"|[\w .]|\([\d,]*\)|\[\])+)?|\?/g, (_m, n) => show(s.params?.[n ? Number(n) - 1 : i++]))
 }
 
 type Rows = unknown[][]

@@ -157,6 +157,17 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       for (const where of ['1=1) or (1=1', 'id = 1; drop table orders', "id = '1", 'id = 1 /*', 'id = 1)) union select 1 --']) await assert.rejects(ids({ where }), /one condition/)
     })
 
+    it('shows SQL that does what the save does', async () => {
+      const key = { id: 7 }
+      const set = { note: "it's \\ a $1 ? test", big: '9007199254740993', active: true, pic: '\\xdeadbeef' }
+      const { sql } = await call('save', { dry: true, changes: [{ op: 'update', ...T, key, set }] })
+      await call('query', { sql: sql[0] })
+      const r = await call('rows', { ...T, limit: 1, filters: [{ column: 'id', op: 'eq', value: 7 }] })
+      assert.equal(col(r, 'note'), set.note)
+      assert.equal(col(r, 'big'), set.big)
+      assert.equal(col(r, 'pic'), set.pic)
+    })
+
     it('saves several changes together or not at all', async () => {
       const changes = [
         { op: 'update', ...T, key: { id: 1 }, set: { email: "o'hara", big: '9007199254740995', active: false, note: null } },
@@ -166,7 +177,7 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       const dry = await call('save', { changes, dry: true })
       assert.equal(dry.sql.length, 3)
       assert.match(dry.sql[0], /'o''hara'/)
-      assert.doesNotMatch(dry.sql[0], /\$|\?/)
+      assert.match(dry.sql[0], /WHERE .id. = '?1'?$/)
       assert.equal((await made.ask('select count(*) as n from users'))[0].n.toString(), '302')
       assert.equal((await call('save', { changes })).rowCount, 3)
       const r = await call('rows', { ...T, limit: 1 })
