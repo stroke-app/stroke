@@ -98,7 +98,7 @@ createStudio({
 createStudio({ db, auth: false })
 ```
 
-`auth` returns `true`, `false`, `{ user, write }`, or a `Response` that is sent as it is.
+`auth` returns `true`, `false`, `{ user, write }`, or a `Response` that is sent as it is. An error it throws goes to the framework, like one from any other handler.
 
 What else holds:
 
@@ -151,10 +151,10 @@ const unmount = mountStudio(document.getElementById('studio'), {
 
 ```sh
 npm run check   # types, with ts-rust
-npm test        # node:sqlite and PGlite, no setup
+npm test        # SQLite and PGlite, no setup
 npm run size    # fails when the page or the server goes over its limit
 ```
 
-Set `TEST_PG_URL`, `TEST_MYSQL_URL`, `TEST_MARIADB_URL`, `TEST_D1` and `TEST_PLAYWRIGHT` with `TEST_CHROME` to run the rest.
+Set `TEST_PG`, `TEST_MYSQL` and `TEST_MARIA` to addresses of empty databases to test those too, and `TEST_PLAYWRIGHT` to a folder of `playwright-core` for the page itself. What isn't set is skipped.
 
 Apache-2.0. The icons are from [Lucide](https://lucide.dev), under the ISC licence.

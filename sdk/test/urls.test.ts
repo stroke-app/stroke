@@ -13,7 +13,7 @@ new DatabaseSync(file).exec('create table t (id integer primary key); insert int
 
 describe('connection strings', () => {
   for (const [name, url] of Object.entries({ postgres: PG, mysql: MYSQL, mariadb: MARIA, path: file, 'file: with a query': `file:${file}?mode=rw`, 'sqlite://': `sqlite://${file}` })) {
-    it(name, async () => {
+    it(name, { skip: !url }, async () => {
       const studio = createStudio({ db: url, auth: false })
       const info = (await studio.call('info')) as any
       assert.ok(info.version && info.database, JSON.stringify(info))

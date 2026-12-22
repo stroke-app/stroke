@@ -1,8 +1,9 @@
 import { createStudio, type StudioOptions } from '../src/index.ts'
 
-export const PG = process.env.TEST_PG ?? 'postgres://postgres:pw@127.0.0.1:55432/app'
-export const MYSQL = process.env.TEST_MYSQL ?? 'mysql://root:pw@127.0.0.1:53306/app?allowPublicKeyRetrieval=true'
-export const MARIA = process.env.TEST_MARIA ?? 'mariadb://root:pw@127.0.0.1:53307/app'
+/** Servers to test against. What isn't set is skipped, and the report says so. */
+export const PG = process.env.TEST_PG ?? ''
+export const MYSQL = process.env.TEST_MYSQL ?? ''
+export const MARIA = process.env.TEST_MARIA ?? ''
 
 /** Calls a studio the way its page does. */
 export function client(options: StudioOptions, headers: Record<string, string> = {}, context?: unknown) {

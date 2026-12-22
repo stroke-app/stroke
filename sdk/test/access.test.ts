@@ -68,6 +68,38 @@ describe('who gets in', () => {
     assert.equal((await s.fetch(post('info', {}, gzip, 'http://192.168.1.4/x'))).headers.get('content-encoding'), null)
   })
 
+  it('counts wrong passwords that come at the same moment', async () => {
+    const s = make({ password: 'correct horse' })
+    const all = await Promise.all(Array.from({ length: 60 }, (_, i) => s.fetch(post('login', { password: `guess ${i}` }))))
+    assert.equal(all.filter((r) => r.status === 401).length, 10)
+    assert.equal(all.filter((r) => r.status === 429).length, 50)
+    const t = make({ password: 'correct horse' })
+    for (let i = 0; i < 20; i++) assert.equal((await t.fetch(post('login', { password: 'correct horse' }))).status, 200, 'right ones are not counted')
+  })
+
+  it('leaves an error of the app to the app', async () => {
+    const s = make({ auth: () => { throw new Error('jwt secret is abc') } })
+    await assert.rejects(s.fetch(post('info')), /jwt secret/)
+    await assert.rejects(s.fetch(new Request('http://localhost/studio')), /jwt secret/)
+    // One from the database still goes to the page, which shows it.
+    const r = await make({ auth: () => true }).fetch(post('query', { sql: 'select nope' }))
+    assert.equal(r.status, 400)
+    assert.match(await r.text(), /nope/)
+  })
+
+  it('keeps two studios on one host apart', async () => {
+    const [a, b] = [make({ password: 'first password' }), make({ password: 'other password' })]
+    const sign = async (s: typeof a, password: string) => (await s.fetch(post('login', { password }))).headers.get('set-cookie')!.split(';')[0]!
+    const jar = new Map([await sign(a, 'first password'), await sign(b, 'other password')].map((c) => [c.split('=')[0], c]))
+    const cookie = [...jar.values()].join('; ')
+    assert.deepEqual([(await a.fetch(post('info', {}, { cookie }))).status, (await b.fetch(post('info', {}, { cookie }))).status], [200, 200])
+  })
+
+  it('refuses a body too large to be one of its own before it reads it', async () => {
+    const s = make({ password: 'correct horse' })
+    assert.equal((await s.fetch(post('login', { password: 'x' }, { 'content-length': String(5 << 20) }))).status, 413)
+  })
+
   it('takes a password, and a cookie after it', async () => {
     const s = make({ password: 'correct horse' })
     const page = await s.fetch(new Request('http://db.example.com/studio'))
@@ -84,8 +116,9 @@ describe('who gets in', () => {
     assert.match(cookie, /Secure/)
     const kept = cookie.split(';')[0]!
     assert.equal((await s.fetch(post('info', {}, { cookie: `a=1; ${kept}; b=2` }))).status, 200)
-    const [until, sig] = kept.split('=')[1]!.split('.')
-    assert.equal((await s.fetch(post('info', {}, { cookie: `stroke_studio=${Number(until) + 1}.${sig}` }))).status, 401, 'a longer one is not signed')
+    const [name, value] = kept.split('=')
+    const [until, sig] = value!.split('.')
+    assert.equal((await s.fetch(post('info', {}, { cookie: `${name}=${Number(until) + 1}.${sig}` }))).status, 401, 'a longer one is not signed')
     assert.equal((await make({ password: 'another horse' }).fetch(post('info', {}, { cookie: kept }))).status, 401, 'another password ends it')
     assert.match((await s.fetch(post('logout'))).headers.get('set-cookie')!, /Max-Age=0/)
   })

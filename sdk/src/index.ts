@@ -117,6 +117,12 @@ function answer(body: unknown, request: Request, host: string): Response {
 }
 const reply = (body: unknown, status = 200, headers?: Record<string, string>) => new Response(JSON.stringify(body), { status, headers: { ...JSON_TYPE, ...headers } })
 const MAX_BODY = 4 << 20
+class FromApp {
+  error: unknown
+  constructor(error: unknown) {
+    this.error = error
+  }
+}
 
 export function createStudio<Context = any>(options: StudioOptions<Context>): Studio {
   const { auth, password, exclude = [], write = false, timeout = 15_000, maxRows = 1000, onQuery } = options
@@ -160,7 +166,13 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
   async function access(request: Request, context: Context): Promise<Access | Response | null> {
     if (gate && (await gate.ok(request))) return { write }
     if (!auth) return auth === false && !gate ? { write } : null
-    const r = await auth(request, context)
+    let r
+    try {
+      r = await auth(request, context)
+    } catch (error) {
+      // The app's own error, for the app to answer: what it says is not for someone who isn't signed in.
+      throw new FromApp(error)
+    }
     if (r instanceof Response) return r
     if (!r) return null
     return r === true ? { write } : { write: r.write ?? write, user: r.user }
@@ -226,19 +238,20 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
     if (auth === false && !gate && (live || !isLocalHost(host)) && !options.hosts?.some((h) => h === host || h === host.replace(/:\d+$/, '')))
       return new Response(`This studio has no sign-in (auth: false), so it only answers on this machine and its network${live ? ', and not in production' : ''}. To use it on ${host}, set \`password\` or \`auth\`, or add the name to \`hosts\`.\n`, { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } })
 
-    const secure = url.protocol === 'https:' || request.headers.get('x-forwarded-proto') === 'https'
+    const secure = url.protocol === 'https:' || /^https/.test(request.headers.get('x-forwarded-proto') ?? '')
     const api = /\/api\/(\w+)$/.exec(url.pathname)
     try {
       if (request.method === 'POST' && api) {
         if (!sameSite(request, request.headers.get('x-forwarded-host') ?? host)) return reply({ error: 'That came from another site.' }, 403)
         // A form can't send this type, so a page elsewhere can't post here without asking first.
         if (!/^application\/json\b/i.test(request.headers.get('content-type') ?? '')) return reply({ error: 'Expected application/json.' }, 415)
+        if (Number(request.headers.get('content-length')) > MAX_BODY) return reply({ error: 'That is too large to send at once.' }, 413)
         if (gate && api[1] === 'login') {
           const cookie = await gate.login(((await request.json()) as any)?.password, secure)
           if (cookie === 'slow') return reply({ error: 'Too many wrong passwords. Wait a minute.' }, 429)
           return cookie ? reply({ ok: true }, 200, { 'set-cookie': cookie }) : reply({ error: 'Wrong password.' }, 401)
         }
-        if (gate && api[1] === 'logout') return reply({ ok: true }, 200, { 'set-cookie': gate.logout(secure) })
+        if (gate && api[1] === 'logout') return reply({ ok: true }, 200, { 'set-cookie': await gate.logout(secure) })
         const who = await access(request, context)
         if (who instanceof Response) return who
         if (!who) return reply({ error: gate ? 'Enter the password.' : 'Not signed in.', login: !!gate } satisfies ErrorBody, 401)
@@ -254,6 +267,7 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
       if (!gate && !who) return new Response('Not signed in.\n', { status: 401, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } })
       return page(request)
     } catch (err) {
+      if (err instanceof FromApp) throw err.error
       return failure(err)
     }
   }
@@ -271,13 +285,12 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
     POST: fetch,
     node,
     fastify(app, _options, done) {
-      const handle = (req: any, rep: any) => {
-        rep.hijack()
+      const handle = async (req: any, rep: any) => {
         // Fastify has read the body already, and `request` is where its plugins put the session.
-        void toRequest(req.raw, req.body)
-          .then((r) => fetch(r, req))
-          .then((r) => send(rep.raw, r))
-          .catch(() => (rep.raw.headersSent ? rep.raw.destroy() : rep.raw.writeHead(500).end()))
+        const r = await fetch(await toRequest(req.raw, req.body), req)
+        // Not before: until then an error is still Fastify's to answer.
+        rep.hijack()
+        await send(rep.raw, r).catch(() => rep.raw.destroy())
       }
       app.route({ method: ['GET', 'POST'], url: '/', handler: handle })
       app.route({ method: ['GET', 'POST'], url: '/*', handler: handle })

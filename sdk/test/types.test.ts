@@ -59,13 +59,13 @@ async function openSqlite(): Promise<Db> {
   }
 }
 
-for (const [name, kinds, open] of [
-  ['postgres', postgres, openPg],
-  ['mysql', { ...both, point: ['point(1, 2)'] }, () => openMysql(MYSQL)],
-  ['mariadb', both, () => openMysql(MARIA)],
-  ['sqlite', sqlite, openSqlite],
+for (const [name, kinds, open, ready] of [
+  ['postgres', postgres, openPg, PG],
+  ['mysql', { ...both, point: ['point(1, 2)'] }, () => openMysql(MYSQL), MYSQL],
+  ['mariadb', both, () => openMysql(MARIA), MARIA],
+  ['sqlite', sqlite, openSqlite, true],
 ] as const) {
-  describe(`values in ${name}`, async () => {
+  describe(`values in ${name}`, { skip: !ready }, async () => {
     const db = await open()
     after(() => db.close())
     let n = 0
@@ -100,7 +100,7 @@ for (const [name, kinds, open] of [
     }
   })
 }
-it('finds and saves rows by a padded key', async () => {
+it('finds and saves rows by a padded key', { skip: !PG }, async () => {
   const db = await openPg()
   await db.run("create table codes (code char(5) primary key, v text)")
   await db.run("insert into codes values ('ab', 'one')")
@@ -111,7 +111,7 @@ it('finds and saves rows by a padded key', async () => {
 })
 
 // One at a time: they use the same database.
-it('takes a unique index as the key when there is no primary one', async () => {
+it('takes a unique index as the key when there is no primary one', { skip: !PG }, async () => {
   const db = await openPg()
   await db.run('create table uq (a int, b text not null, c text not null, v text); create unique index on uq (a); create unique index on uq (b, c) include (v); create unique index on uq (c) where v is null')
   await db.run('create table inc (id int, v text, primary key (id) include (v))')

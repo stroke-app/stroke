@@ -43,14 +43,14 @@ const inMysql = [
 
 describe('a read-only studio', () => {
   const uri = (u: string) => u.replace(/^mariadb:/, 'mysql:').replace(/\?.*/, '')
-  for (const [name, open, schema, list] of [
-    ['pg', () => { const db = new pg.Pool({ connectionString: PG }); return { db, run: (s: string) => db.query(s).then((r) => r.rows), end: () => db.end() } }, 'public', inPostgres],
-    ['postgres.js', () => { const db = postgresJs(PG, { max: 2, onnotice() {} }); return { db, run: (s: string) => db.unsafe(s), end: () => db.end() } }, 'public', inPostgres],
-    ['pglite', () => { const db = new PGlite(); return { db, run: (s: string) => db.query(s).then((r) => r.rows), end: () => db.close() } }, 'public', inPostgres],
-    ...([['mysql', MYSQL], ['mariadb', MARIA]] as const).map(([n, u]) => [n, () => { const db = mysql.createPool({ uri: uri(u), multipleStatements: true }); return { db, run: (s: string) => db.query(s).then((r) => r[0]), end: () => db.end() } }, 'app', inMysql] as const),
-    ['sqlite', () => { const db = new DatabaseSync(':memory:'); return { db, run: async (s: string) => (/^select/.test(s) ? db.prepare(s).all() : db.exec(s)), end: () => db.close() } }, 'main', [...inPostgres, ...inMysql]],
+  for (const [name, open, schema, list, ready] of [
+    ['pg', () => { const db = new pg.Pool({ connectionString: PG }); return { db, run: (s: string) => db.query(s).then((r) => r.rows), end: () => db.end() } }, 'public', inPostgres, PG],
+    ['postgres.js', () => { const db = postgresJs(PG, { max: 2, onnotice() {} }); return { db, run: (s: string) => db.unsafe(s), end: () => db.end() } }, 'public', inPostgres, PG],
+    ['pglite', () => { const db = new PGlite(); return { db, run: (s: string) => db.query(s).then((r) => r.rows), end: () => db.close() } }, 'public', inPostgres, true],
+    ...([['mysql', MYSQL], ['mariadb', MARIA]] as const).map(([n, u]) => [n, () => { const db = mysql.createPool({ uri: uri(u), multipleStatements: true }); return { db, run: (s: string) => db.query(s).then((r) => r[0]), end: () => db.end() } }, 'app', inMysql, u] as const),
+    ['sqlite', () => { const db = new DatabaseSync(':memory:'); return { db, run: async (s: string) => (/^select/.test(s) ? db.prepare(s).all() : db.exec(s)), end: () => db.close() } }, 'main', [...inPostgres, ...inMysql], true],
   ] as const) {
-    it(name, async () => {
+    it(name, { skip: !ready }, async () => {
       const { db, run, end } = open() as { db: any; run: (s: string) => Promise<any>; end: () => unknown }
       const mine = `${table}_${name.replace('.', '')}`
       await run(`create table ${mine} (id int)`)
@@ -70,7 +70,7 @@ describe('a read-only studio', () => {
   }
 })
 
-it('sends one statement at a time even if the reader of SQL is wrong', async () => {
+it('sends one statement at a time even if the reader of SQL is wrong', { skip: !PG || !MYSQL }, async () => {
   const two = [{ sql: 'select 1; select 2' }]
   const read = { mode: 'read', timeout: 5000 } as const
   const my = mysql.createPool({ uri: MYSQL.replace(/\?.*/, ''), multipleStatements: true })

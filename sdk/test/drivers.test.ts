@@ -75,7 +75,8 @@ async function my(uri: string, callbacks = false): Promise<Made> {
 const only = process.env.ONLY
 for (const [name, [kind, make]] of Object.entries(makers)) {
   if (only && !name.includes(only)) continue
-  describe(name, () => {
+  const missing = /MySQL/.test(name) ? !MYSQL && 'TEST_MYSQL' : /MariaDB/.test(name) ? !MARIA && 'TEST_MARIA' : /^(pg|postgres|drizzle)$/.test(name) && !PG && 'TEST_PG'
+  describe(name, { skip: missing ? `${missing} is not set` : false }, () => {
     let made: Made
     let call: ReturnType<typeof client>['call']
     let ro: ReturnType<typeof client>

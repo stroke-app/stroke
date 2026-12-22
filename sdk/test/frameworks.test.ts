@@ -89,6 +89,16 @@ describe('frameworks', () => {
     assert.equal(await (await fetch(`http://127.0.0.1:${at}/`)).text(), 'mine')
   })
 
+  it('fastify answers an error of the app', async () => {
+    const app = Fastify()
+    app.setErrorHandler((e: any, _req, rep) => rep.code(418).send(e.message))
+    app.register(createStudio({ db, auth: () => { throw new Error('mine') } }).fastify, { prefix: '/studio' })
+    await app.listen({ port: 0 })
+    closers.push(() => app.close())
+    const r = await fetch(`http://127.0.0.1:${(app.server.address() as any).port}/studio`)
+    assert.deepEqual([r.status, await r.text()], [418, 'mine'])
+  })
+
   it('node:http', async () => {
     const s = createServer((req, res) => (req.url!.startsWith('/studio') ? studio.node(req, res) : res.end('mine'))).listen(0)
     closers.push(() => s.close())

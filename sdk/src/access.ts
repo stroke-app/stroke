@@ -10,7 +10,7 @@ export interface Gate {
   ok(req: Request): Promise<boolean>
   /** The cookie to set, or null when the password is wrong. Ten wrong ones a minute, for everyone together. */
   login(given: unknown, secure: boolean): Promise<string | null | 'slow'>
-  logout(secure: boolean): string
+  logout(secure: boolean): Promise<string>
 }
 
 export function passwordGate(password: string): Gate {
@@ -21,28 +21,30 @@ export function passwordGate(password: string): Gate {
   /** Compares two strings in the same time wherever they differ. */
   const same = async (a: string, b: string) => (await sign(`c:${a}`)) === (await sign(`c:${b}`))
 
+  // Its own name for each password, so two studios on one host don't sign each other out.
+  const name = sign('name').then((s) => `${COOKIE}_${s.slice(0, 6)}`)
+  const cookie = async (value: string, age: number, secure: boolean) => `${await name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure ? '; Secure' : ''}`
+
   let fails: number[] = []
   return {
     async ok(req: Request) {
-      const m = new RegExp(`(?:^|;\\s*)${COOKIE}=(\\d+)\\.([\\w-]+)`).exec(req.headers.get('cookie') ?? '')
+      const m = new RegExp(`(?:^|;\\s*)${await name}=(\\d+)\\.([\\w-]+)`).exec(req.headers.get('cookie') ?? '')
       return !!m && Number(m[1]) > Date.now() / 1000 && (await same(m[2]!, await sign(m[1]!)))
     },
     async login(given: unknown, secure: boolean): Promise<string | null | 'slow'> {
       const now = Date.now()
       fails = fails.filter((t) => now - t < 60_000)
       if (fails.length >= 10) return 'slow'
-      if (typeof given !== 'string' || !(await same(given, password))) {
-        fails.push(now)
-        return null
-      }
+      // Counted before it is checked: guesses that come together would all find the count still low.
+      fails.push(now)
+      if (typeof given !== 'string' || !(await same(given, password))) return null
+      fails.splice(fails.indexOf(now), 1)
       const until = String(Math.floor(now / 1000) + WEEK)
       return cookie(`${until}.${await sign(until)}`, WEEK, secure)
     },
     logout: (secure: boolean) => cookie('', 0, secure),
   }
 }
-
-const cookie = (value: string, age: number, secure: boolean) => `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure ? '; Secure' : ''}`
 
 /**
  * Whether a call comes from the studio's own page. Another site open in the
