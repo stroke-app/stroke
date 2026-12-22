@@ -210,7 +210,7 @@ export class Rows {
   /** Several cells at once are one step to undo. */
   put(cells: [r: number, c: number, v: Cell | undefined][]): void {
     const before: [number, string, boolean, unknown][] = []
-    for (const [r, c, v] of cells) {
+    for (let [r, c, v] of cells) {
       const id = this.row(r)
       const n = this.names[c]
       const col = this.columns.find((x) => x.name === n)
@@ -218,6 +218,8 @@ export class Rows {
       const e = this.edits.get(id) ?? {}
       before.push([id, n, n in e, e[n]])
       const was = this.original(id, c)
+      // A SQLite column without a type keeps what it is given, so a number stays one.
+      if (typeof was === 'number' && typeof v === 'string' && /^(any|blob)?$/i.test(col.type) && v === String(Number(v))) v = Number(v)
       // Back to what it was is not an edit.
       if (v === undefined || (id >= 0 && !this.cut.has(`${id},${c}`) && (v === was || (v !== null && was !== null && String(v) === String(was))))) delete e[n]
       else e[n] = v

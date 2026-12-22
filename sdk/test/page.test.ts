@@ -31,6 +31,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
       create table empty (id integer primary key, a text);
       create table pairs (a int, b text, v text, primary key (a, b));
       create table nokey (v text);
+      create table loose (id integer primary key, v);
+      insert into loose values (1, 5), (2, 'five');
       insert into nokey values ('x');
       insert into pairs values (1, 'x', 'one'), (1, 'y', 'two');
       insert into users (name, age, bio, meta) with recursive g(n) as (select 1 union all select n + 1 from g where n < 3000) select 'user ' || n, n % 90, case when n = 3 then printf('%.3000c', 'z') when n % 2 then null else 'bio, "' || n || '"' end, '{"n":' || n || '}' from g;
@@ -213,6 +215,21 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ready()
     assert.equal(await p.textContent('.t[data-on]'), 'users')
     assert.match(p.url(), /table=main\.users/)
+    await done()
+  })
+
+  it('keeps a number a number where the column has no type', async () => {
+    const { p, cell, ready, done, get } = await open('?table=loose')
+    await ready()
+    for (const row of [1, 2]) {
+      await (await cell(row, 'v')).dblclick()
+      await p.keyboard.press('Control+a')
+      await p.keyboard.type('42')
+      await p.keyboard.press('Enter')
+    }
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector('.savebar', { state: 'detached' })
+    assert.deepEqual([get('select typeof(v) t from loose where id = 1').t, get('select typeof(v) t from loose where id = 2').t], ['integer', 'text'])
     await done()
   })
 
@@ -434,7 +451,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.click('text=Structure')
     assert.match(await p.textContent('.structure'), /posts/)
     await p.click('.foot >> text=Diagram')
-    assert.equal(await p.locator(`${view}.node`).count(), 5)
+    assert.equal(await p.locator(`${view}.node`).count(), 6)
     assert.match(await p.getAttribute(`${view}.world > svg path`, 'd'), /^M[^M]+$/, 'one line, for the one foreign key')
     await p.locator(`${view}.node`, { hasText: 'posts' }).click()
     await ready()
