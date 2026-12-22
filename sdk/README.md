@@ -72,6 +72,8 @@ createStudio({ db: drizzleDb, ... })                // Drizzle: it uses the clie
 createStudio({ db: (context) => context.env.DB, ... })
 ```
 
+With Prisma, Kysely, Knex or TypeORM, pass the address or the pool you gave them.
+
 Pass a pool and not a single connection. The studio runs transactions, and on one connection they would mix with the app's own queries.
 
 On a platform that bundles your code (Vercel, Cloudflare), pass a client. A connection string makes the studio import the driver by name when it runs, and a bundler can't see that import.

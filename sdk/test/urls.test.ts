@@ -12,7 +12,7 @@ const file = join(mkdtempSync(join(tmpdir(), 'studio-')), 'a b.db')
 new DatabaseSync(file).exec('create table t (id integer primary key); insert into t values (7)')
 
 describe('connection strings', () => {
-  for (const [name, url] of Object.entries({ postgres: PG, mysql: MYSQL, mariadb: MARIA, path: file, 'file: with a query': `file:${file}?mode=rw`, 'sqlite://': `sqlite://${file}` })) {
+  for (const [name, url] of Object.entries({ postgres: PG, 'postgres, as Prisma has it': PG && `${PG}?schema=public&connection_limit=5&pgbouncer=true`, mysql: MYSQL, mariadb: MARIA, path: file, 'file: with a query': `file:${file}?mode=rw`, 'sqlite://': `sqlite://${file}` })) {
     it(name, { skip: !url }, async () => {
       const studio = createStudio({ db: url, auth: false })
       const info = (await studio.call('info')) as any
@@ -29,5 +29,11 @@ describe('connection strings', () => {
     await assert.rejects(info(''), /empty/)
     await assert.rejects(info(undefined), /empty/)
     await assert.rejects(info({ hello: 1 }), /don't know this database client/)
+    // Pools that look like the one of mysql2, one connection, and a client that is a function.
+    const f = () => {}
+    await assert.rejects(info({ getConnection: f, query: f, end: f }), /don't know this database client/)
+    await assert.rejects(info({ getConnection: f, query: f, execute: f, batch: f }), /don't know this database client/)
+    await assert.rejects(info({ query: f, execute: f }), /one connection/)
+    await assert.rejects(info(Object.assign(() => assert.fail('called'), { raw: f, client: {} })), /don't know this database client/)
   })
 })

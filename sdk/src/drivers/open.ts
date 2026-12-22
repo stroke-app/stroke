@@ -18,11 +18,12 @@ export function fromClient(db: any): Driver {
   if (is(db, 'prepare', 'pragma')) return betterSqlite3(db)
   if (is(db, 'prepare', 'query', 'run')) return bunSqlite(db)
   if (is(db, 'prepare', 'exec')) return nodeSqlite(db)
-  if (is(db, 'getConnection')) return mysql2(db)
+  // The pools of `mysql` and `mariadb` look alike and answer differently.
+  if (is(db, 'getConnection', 'execute') && !is(db, 'batch')) return mysql2(db)
   if (is(db, 'connect', 'query') && 'totalCount' in db) return pgPool(db)
-  if (is(db, 'connect', 'query') || is(db, 'query', 'execute'))
+  if (is(db, 'connect', 'query') || (is(db, 'query', 'execute') && !is(db, 'getConnection')))
     throw new Error('stroke-studio: `db` is one connection. Pass a pool: the studio runs transactions, and they would mix with your app\'s queries.')
-  throw new Error('stroke-studio: I don\'t know this database client. Pass a connection string, or a pool from pg, postgres, mysql2, better-sqlite3, node:sqlite, bun:sqlite, @libsql/client, PGlite, D1 or Drizzle.')
+  throw new Error('stroke-studio: I don\'t know this database client. Pass a connection string, or a pool from pg, postgres, mysql2, better-sqlite3, node:sqlite, bun:sqlite, @libsql/client, PGlite, D1 or Drizzle. With Prisma, Kysely or another ORM, that is the pool or the address you gave it.')
 }
 
 /** Out of a bundler's sight: only the one that is used has to be installed. */
@@ -41,6 +42,8 @@ async function first(names: string[], uri: string): Promise<[string, any]> {
 
 /** A connection string, opened with whichever library is installed. Three connections at most. */
 export async function fromUrl(uri: string): Promise<Driver> {
+  // Prisma's own settings. postgres.js sends them to the server, which refuses, and mysql2 warns.
+  uri = uri.replace(/(?<=[?&])(schema|connection_limit|pool_timeout|pgbouncer|sslaccept|socket_timeout|statement_cache_size)=[^&]*&?/g, '')
   if (/^postgres(ql)?:/i.test(uri)) {
     const [name, m] = await first(['pg', 'postgres'], uri)
     if (name === 'postgres') return postgresJs(m.default(uri, { max: 3, idle_timeout: 20, onnotice: () => {} }))

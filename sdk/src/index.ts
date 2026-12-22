@@ -144,7 +144,8 @@ export function createStudio<Context = any>(options: StudioOptions<Context>): St
   async function engine(context: Context): Promise<Engine> {
     let db = options.db
     // A postgres.js client is a function too, with methods on it.
-    if (typeof db === 'function' && !('unsafe' in db)) db = (await (db as (c: Context) => unknown)(context)) as object
+    // Some clients are functions too, with their methods on them.
+    if (typeof db === 'function' && !Object.keys(db).length) db = (await (db as (c: Context) => unknown)(context)) as object
     if (typeof db === 'string' && db) {
       const uri = db
       let e = urls.get(uri)
