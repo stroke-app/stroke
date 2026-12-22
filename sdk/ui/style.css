@@ -206,7 +206,7 @@
   & .grip { flex: none; height: 9px; margin: -4px 0; z-index: 5; cursor: row-resize; position: relative; &::after { content: ''; position: absolute; inset: 4px 0 auto; height: 1px; background: var(--line); } &:hover::after { background: var(--blue); } }
   & .results { flex: 1; min-height: 0; position: relative; &.busy { opacity: .55; } }
   & .ed { height: 100%; overflow: auto; display: flex; align-items: flex-start; font: 13px/20px var(--mono); cursor: text; }
-  & .nums { position: sticky; left: 0; z-index: 1; flex: none; min-width: 44px; min-height: 100%; padding: 12px 10px 12px 8px; text-align: end; color: var(--faint); background: var(--bg); user-select: none; & span { display: block; opacity: .6; &.on { opacity: 1; color: var(--text); } } }
+  & .nums { position: sticky; left: 0; z-index: 1; flex: none; min-width: 44px; min-height: 100%; padding: 12px 10px 12px 8px; text-align: end; color: var(--faint); background: var(--bg); user-select: none; & span { display: block; white-space: pre; opacity: .6; &.on { opacity: 1; color: var(--text); } } }
   & .code {
     position: relative; display: grid; flex: 1 0 auto; min-height: 100%;
     & > * { grid-area: 1 / 1; }
@@ -216,7 +216,7 @@
     & .caret { position: absolute; width: 2px; height: 20px; background: currentColor; pointer-events: none; & b { position: absolute; bottom: 100%; left: 0; padding: 0 4px; border-radius: 4px 4px 4px 0; color: #fff; font: 600 10px/14px ui-sans-serif, system-ui, sans-serif; white-space: nowrap; } }
     & .caret.top b { bottom: auto; top: 100%; border-radius: 0 4px 4px 4px; }
     & i { font-style: normal; &.k { color: var(--k); } &.s { color: var(--s); } &.n { color: var(--n); } &.f { color: var(--f); } &.c { color: var(--faint); } }
-    & u { text-decoration: underline wavy var(--bad); text-underline-offset: 4px; }
+    & .bad { text-decoration: underline wavy var(--bad); text-underline-offset: 4px; }
   }
 
   /* Diagram */

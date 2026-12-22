@@ -7,7 +7,7 @@ import { useSignal } from '@preact/signals'
 import type { JSX } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { Dialect } from '../src/protocol.ts'
-import { splitSql } from '../src/sql.ts'
+import { splitSql, type Statement } from '../src/sql.ts'
 import type { Cursor, SharedText } from './live.ts'
 import { isMac } from './parts.tsx'
 import { info, schema, tables } from './state.ts'
@@ -19,23 +19,37 @@ const KW = new Set(KEYWORDS)
 const TOKEN = /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|('(?:[^'\\]|''|\\[\s\S])*(?:'|$)|\$(\w*)\$[\s\S]*?(?:\$\3\$|$))|("[^"]*"?|`[^`]*`?)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*)/g
 const esc = (s: string) => s.replace(/[&<]/g, (c) => (c === '&' ? '&amp;' : '&lt;'))
 
-function paint(text: string, bad: number): string {
-  // Longer than anyone types by hand: plain text keeps it quick.
-  if (text.length > 60_000) return esc(text)
-  let out = ''
+/** The text in colour, in blocks of whole lines. A block with the same text gives the same string, so only the block being typed in is drawn again. */
+function paint(text: string, bad: number): string[] {
+  const lines = ['']
+  const put = (s: string, cls = '') => s.split('\n').forEach((l, i) => {
+    if (i) lines.push('')
+    if (l) lines[lines.length - 1] += cls ? `<i class="${cls}">${esc(l)}</i>` : esc(l)
+  })
   let at = 0
-  const put = (s: string, cls = '') => { out += cls ? `<i class="${cls}">${esc(s)}</i>` : esc(s) }
-  for (const m of text.matchAll(TOKEN)) {
+  // Longer than anyone types by hand: plain text keeps it quick.
+  if (text.length < 400_000) for (const m of text.matchAll(TOKEN)) {
     put(text.slice(at, m.index))
     const w = m[0]
-    const wrong = bad >= m.index && bad < m.index + w.length
-    if (wrong) out += '<u>'
-    put(w, m[1] ? 'c' : m[2] ? 's' : m[4] ? 'q' : m[5] ? 'n' : KW.has(w.toLowerCase()) ? 'k' : text[m.index + w.length] === '(' ? 'f' : '')
-    if (wrong) out += '</u>'
     at = m.index + w.length
+    put(w, `${m[1] ? 'c' : m[2] ? 's' : m[4] ? 'q' : m[5] ? 'n' : KW.has(w.toLowerCase()) ? 'k' : text[at] === '(' ? 'f' : ''}${bad >= m.index && bad < at ? ' bad' : ''}`)
   }
   put(text.slice(at))
+  const out: string[] = []
+  for (let from = 0, i = 0; i < lines.length; i++) {
+    if (i < lines.length - 1 && i - from < 40 && !lines[i]!.endsWith(';')) continue
+    out.push(`${lines.slice(from, i + 1).join('\n')}\n`)
+    from = i + 1
+  }
   return out
+}
+
+let last: [string, Dialect, Statement[]] | null = null
+/** The statements in the text. Asked for a few times for each key, and worked out once. */
+function split(text: string): Statement[] {
+  const d = dialect()
+  if (last?.[0] !== text || last[1] !== d) last = [text, d, splitSql(text, d)]
+  return last[2]
 }
 
 export const dialect = (): Dialect => {
@@ -47,19 +61,26 @@ interface Option { text: string; note: string; from: number }
 
 /** What could come next at `at`. */
 function complete(text: string, at: number, asked: boolean): Option[] {
-  const before = text.slice(0, at)
+  const all = split(text)
+  const now = all.find((s) => at >= s.from && at <= s.to)
   // Not inside a string or a comment.
-  for (const m of text.matchAll(TOKEN)) if (m.index < at && m.index + m[0].length >= at && (m[1] || m[2])) return []
+  const start = now?.from ?? all.findLast((s) => s.to < at)?.to ?? 0
+  for (const m of text.slice(start).matchAll(TOKEN)) {
+    if (start + m.index >= at) break
+    if (start + m.index + m[0].length >= at && (m[1] || m[2])) return []
+  }
+  // A name is shorter than this, and to look for one at the end of a long text takes long.
+  const before = text.slice(Math.max(0, at - 200), at)
   const word = /[\w$\u0080-\uffff]*$/.exec(before)![0]
-  const owner = /([\w$\u0080-\uffff]+|"[^"]+"|`[^`]+`)\.$/.exec(before.slice(0, at - word.length))?.[1]?.replace(/["`]/g, '')
+  const owner = /([\w$\u0080-\uffff]+|"[^"]+"|`[^`]+`)\.$/.exec(before.slice(0, before.length - word.length))?.[1]?.replace(/["`]/g, '')
   if (!word && !owner && !asked) return []
   if (/^\d/.test(word)) return []
-  const here = splitSql(text, dialect()).find((s) => at >= s.from && at <= s.to)?.text ?? text
-  const all = tables.value
-  const alias = new Map<string, (typeof all)[number]>()
+  const here = now?.text ?? text
+  const known = tables.value
+  const alias = new Map<string, (typeof known)[number]>()
   for (const m of here.matchAll(/\b(?:from|join|update|into|,)\s+((?:[\w$]+|"[^"]+"|`[^`]+`)(?:\.(?:[\w$]+|"[^"]+"|`[^`]+`))?)(?:\s+(?:as\s+)?(?!(?:from|join|where|on|set|left|right|inner|full|cross|natural|group|order|limit|using|values|having|union|returning|select)\b)([a-z_]\w*))?/gi)) {
     const [name, s] = m[1]!.replace(/["`]/g, '').split('.').toReversed()
-    const t = all.find((x) => x.name.toLowerCase() === name!.toLowerCase() && (!s || x.schema === s))
+    const t = known.find((x) => x.name.toLowerCase() === name!.toLowerCase() && (!s || x.schema === s))
     if (!t) continue
     alias.set(t.name.toLowerCase(), t)
     if (m[2]) alias.set(m[2].toLowerCase(), t)
@@ -75,14 +96,14 @@ function complete(text: string, at: number, asked: boolean): Option[] {
   if (owner) {
     const t = alias.get(owner.toLowerCase())
     if (t) for (const c of t.columns) add(q(c.name), tidy(c.type), 0)
-    else for (const x of all) if (x.schema === owner) add(q(x.name), x.kind, 0)
+    else for (const x of known) if (x.schema === owner) add(q(x.name), x.kind, 0)
   } else {
-    const wantsTable = /\b(from|join|update|into|table)\s+$/i.test(before.slice(0, from))
+    const wantsTable = /\b(from|join|update|into|table)\s+$/i.test(before.slice(0, before.length - word.length))
     if (!wantsTable) {
       const seen = new Set<string>()
       for (const t of new Set(alias.values())) for (const c of t.columns) if (!seen.has(c.name)) { seen.add(c.name); add(q(c.name), t.name, 300) }
     }
-    for (const t of all) add(t.schema === schema.value || t.schema === 'public' ? q(t.name) : `${q(t.schema)}.${q(t.name)}`, t.kind, wantsTable ? 400 : 150)
+    for (const t of known) add(t.schema === schema.value || t.schema === 'public' ? q(t.name) : `${q(t.schema)}.${q(t.name)}`, t.kind, wantsTable ? 400 : 150)
     if (!wantsTable && word) {
       const upper = word === word.toUpperCase() && /[A-Z]/.test(word)
       for (const k of KEYWORDS) if (k.startsWith(word.toLowerCase())) add(upper ? k.toUpperCase() : k, '', 200)
@@ -101,6 +122,8 @@ export interface EditorHandle {
   focus(): void
   show(at: number): void
 }
+
+const numbers = (from: number, to: number, cls = '') => <span class={cls}>{Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i).join('\n')}</span>
 
 export function Editor({ initial, onText, onRun, bad, handle, shared }: { initial: string; onText: (t: string) => void; onRun: (all: boolean) => void; bad: number; handle: (h: EditorHandle) => void; shared?: SharedText }): JSX.Element {
   const ta = useRef<HTMLTextAreaElement>(null)
@@ -178,7 +201,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
 
   const statement = () => {
     const pos = at.value
-    const all = splitSql(text.value, dialect())
+    const all = split(text.value)
     return all.find((s) => pos >= s.from && pos <= s.to + 1) ?? all.findLast((s) => s.to < pos) ?? all[0]
   }
   useLayoutEffect(() => handle({
@@ -200,7 +223,14 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
     },
   }), [])
 
-  const html = useMemo(() => paint(text.value, wrong.value), [text.value, wrong.value])
+  const blocks = useMemo(() => {
+    const seen = new Map<string, number>()
+    return paint(text.value, wrong.value).map((html) => {
+      const n = (seen.get(html) ?? 0) + 1
+      seen.set(html, n)
+      return <div key={`${n} ${html}`} dangerouslySetInnerHTML={{ __html: html }} />
+    })
+  }, [text.value, wrong.value])
   const lines = text.value.split('\n').length
   const s = lines > 1 ? statement() : undefined
   const l0 = s ? text.value.slice(0, s.from).split('\n').length : 1
@@ -217,9 +247,9 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
 
   return (
     <div class="ed" ref={box} onMouseDown={(e) => { if (e.target === box.current) { e.preventDefault(); ta.current!.focus() } }}>
-      <div class="nums" aria-hidden="true">{Array.from({ length: lines }, (_, i) => <span key={i} class={i + 1 >= l0 && i + 1 <= l1 ? 'on' : ''}>{i + 1}</span>)}</div>
+      <div class="nums" aria-hidden="true">{numbers(1, l0 - 1)}{numbers(l0, l1, 'on')}{numbers(l1 + 1, lines)}</div>
       <div class="code">
-        <pre aria-hidden="true" dangerouslySetInnerHTML={{ __html: `${html}\n` }} />
+        <pre aria-hidden="true">{blocks}</pre>
         <textarea ref={ta} spellcheck={false} autocapitalize="off" autocomplete="off" wrap="off" aria-label="SQL" aria-autocomplete="list" aria-controls={pop.value ? 'sk-complete' : undefined} defaultValue={text.peek()}
           onInput={(e) => { type(e.currentTarget.value); moved(); suggest() }}
           onSelect={moved} onKeyUp={moved} onMouseUp={() => { moved(); pop.value = null }}

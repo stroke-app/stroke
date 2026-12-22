@@ -90,7 +90,10 @@ async function onConn(c: Conn, steps: Step[], { mode, timeout, signal }: RunOpti
       // With no transaction a pooler may run each statement in another process, so only the one that answered at the start will do.
       if (ask && (pid = await c.simple(ask)) !== c.pid?.()) pid = 0
       listen()
-      for (const s of steps) out.push(raw(await c.one(s.sql, s.params)))
+      for (const [step, s] of steps.entries()) {
+        // Where an error is counts from its own statement, so which one that was goes with it.
+        out.push(raw(await c.one(s.sql, s.params).catch((e) => { throw Object.assign(e, { step }) })))
+      }
     } else {
       pid = await c.simple(`BEGIN${mode === 'read' ? ' READ ONLY' : ''}; SET LOCAL statement_timeout = ${Math.round(timeout)}; ${ask}`)
       listen()

@@ -194,7 +194,13 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
       const failed = (e: any, from: number) => {
         // The database counts from its own statement; the editor from the whole text.
         const shift = kinds[0]!.pages && list.length === 1 && d === 'postgres' ? 'DECLARE stroke_studio NO SCROLL CURSOR FOR '.length : 0
-        if (e && typeof e === 'object' && Number(e.position)) Object.defineProperty(e, 'position', { value: Number(e.position) - shift + from, configurable: true })
+        let n = Number(e?.position) - shift
+        // SQLite and MySQL quote the text they stopped at. Where it is there once, that is the place.
+        const near = /near (?:"([^"]+)"|'([\s\S]+)' at line)/.exec(e?.message)
+        const word = near?.[1] ?? near?.[2]
+        const text = list.length === 1 ? list[0]!.text : b.sql
+        if (!n && word && text.indexOf(word) === text.lastIndexOf(word)) n = text.indexOf(word) + 1
+        if (n > 0) Object.defineProperty(e, 'position', { value: n + from, configurable: true })
         return e
       }
       try {
@@ -206,7 +212,7 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
           catalog = null
         }
       } catch (e) {
-        throw failed(e, list.length === 1 ? list[0]!.from : 0)
+        throw failed(e, list.length === 1 ? list[0]!.from : (list[(e as any)?.step]?.from ?? 0))
       }
       const more = last.rows.length > max
       return {

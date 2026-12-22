@@ -235,6 +235,8 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       const bad: any = await call('query', { sql: '\n\nselect nope from users' }).catch((e) => e)
       assert.match(bad.message, /nope/)
       if (kind === 'postgres' && name !== 'pglite') assert.equal(bad.data.position, 10)
+      const second: any = await call('query', { sql: 'select 1;\nselect 2 3 4;' }).catch((e) => e)
+      if (name !== 'pglite') assert.equal(second.data.position, 20, 'where it is, counted from the start of the text')
     })
 
     it('makes a read-only studio read-only', async () => {
