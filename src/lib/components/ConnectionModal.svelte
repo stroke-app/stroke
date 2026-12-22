@@ -116,6 +116,8 @@
      * once consumed so the next plain open starts on the picker again.
      */
     initialEngine = $bindable(""),
+    /** The list's open tab; '' lets it choose. Cleared when the dialog closes. */
+    homeTab = $bindable(""),
     /** A saved connection to open straight into its form (sidebar Edit…). */
     initialEditId = $bindable(""),
     /**
@@ -129,6 +131,10 @@
     onconnected = (conn, id) => {},
     /** Name of the live session, '' when nothing is connected. Drives Disconnect. */
     activeConnectionName = "",
+    /** Its saved id, so the list marks it. */
+    activeConnectionId = "",
+    /** It stopped answering: its row reconnects instead of going back to it. */
+    activeConnectionLost = false,
     ondisconnect = () => {},
     /** A saved connection was deleted here; the shell ends its session if open. */
     onremoved = (/** @type {string} */ id) => {},
@@ -918,11 +924,11 @@
   /** Engines and providers for the list. Providers come in PROVIDER_CARDS order. */
   const homeEngines = [
     ...CATEGORIES.filter((c) => c.label !== "Hosting providers").flatMap((c) =>
-      c.drivers.filter((d) => d.id !== "d1").map((d) => ({ value: d.id, label: d.label, keywords: [c.label, d.desc, d.id], beta: !!d.beta })),
+      c.drivers.filter((d) => d.id !== "d1").map((d) => ({ value: d.id, label: d.label, keywords: [c.label, d.id], beta: !!d.beta })),
     ),
     ...PROVIDER_CARDS.map((id) => {
       const d = driverById(id);
-      return { value: id, label: d.label, keywords: ["provider", d.desc, id], provider: true };
+      return { value: id, label: d.label, keywords: ["provider", id], provider: true };
     }),
   ].filter((e) => !DISABLED_TABS.has(e.value));
 
@@ -2274,7 +2280,7 @@
   }
 
   $effect(() => {
-    if (!open) return;
+    if (!open) { homeTab = ""; return; }
     untrack(() => {
       // The first provider call pays DNS + TCP + TLS; start those now, while
       // the dialog is still being read, so a listing or connect doesn't.
@@ -3891,7 +3897,7 @@
                lights' centre line instead of floating at an offset. It is also
                the window's drag area here. -->
           <div
-            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", isMacChrome && "pe-4 ps-[78px]")}
+            class={cn("flex h-(--app-titlebar-h) shrink-0 items-center gap-1 px-3", step === "pick" && "absolute inset-x-0 top-0 z-10", isMacChrome && "pe-4 ps-[78px]")}
             data-tauri-drag-region="deep"
           >
             <span class="flex-1" data-tauri-drag-region></span>
@@ -4063,6 +4069,7 @@
             <ConnectHome
               bind:query={quickUri}
               bind:inputEl={quickUriEl}
+              bind:tab={homeTab}
               allSaved={saved}
               saved={savedRows}
               grouped={$appBoringConnectionBar}
@@ -4071,9 +4078,18 @@
               engines={homeEngines}
               {detected}
               busyId={connecting ?? ""}
+              currentId={activeConnectionName ? activeConnectionId : ""}
+              currentName={activeConnectionName}
+              currentLost={activeConnectionLost}
               hint={quickHint}
               {dockerBusy}
-              onconnect={(conn) => { if (!connecting) void connectWith(conn); }}
+              onconnect={(conn) => {
+                if (connecting) return;
+                // Already open behind this page: go back to it.
+                if (activeConnectionName && conn.id === activeConnectionId && !activeConnectionLost) open = false;
+                else void connectWith(conn);
+              }}
+              ondisconnect={() => { open = false; ondisconnect(); }}
               onedit={(conn) => resetForm(conn)}
               onremove={(conn) => handleDelete(conn.id)}
               oncopyurl={(conn) => void copySavedUrl(conn)}
@@ -4095,7 +4111,7 @@
             >
               {#snippet choices()}
                 {#if httpAmbiguous}
-                  <div class="mt-2 flex flex-wrap gap-1.5 px-0.5" role="group" aria-label="Engine for this address">
+                  <div class="flex flex-wrap gap-1.5 pb-3" role="group" aria-label="Engine for this address">
                     {#each HTTP_ENGINES.filter((e) => !DISABLED_TABS.has(e.id)) as e (e.id)}
                       <Button variant="outline" size="sm" class="h-7 gap-1.5" onclick={() => useHttpAs(e)}>
                         <DbIcon id={e.id} class="size-3.5 shrink-0" />
@@ -5556,9 +5572,8 @@
           {/if}
 
           <!-- ── Footer: inline error alert, status chip, then actions ── -->
-          <!-- The list has no actions of its own, so its footer is only there
-               to end a live session. -->
-          {#if step === "form" || activeConnectionName}
+          <!-- The list names the open connection and ends it in its own strip. -->
+          {#if step === "form"}
           <div class="shrink-0 border-t border-border/15 py-4">
             <!-- min-h-8: the form's buttons are 32px; without it the bar was 18px
                  taller on the form than on the list and the content above moved.
@@ -5581,9 +5596,7 @@
                   role="status"
                   aria-live="polite"
                 >
-                  {#if step === "pick"}
-                    <span class="min-w-0 truncate text-ui-xs text-muted-foreground">Connected to {activeConnectionName}</span>
-                  {:else if connecting}
+                  {#if connecting}
                     <span
                       class="flex shrink-0 items-center gap-1.5 font-medium text-muted-foreground"
                       ><Icon
@@ -5630,7 +5643,7 @@
                       ></span>{#if (isProvider || dbType === "d1") && !(statusTarget && statusTarget !== "—")}Pick a database{/if}</span
                     >
                   {/if}
-                  {#if step !== "pick" && !error && (dialing || (statusTarget && statusTarget !== "—"))}
+                  {#if !error && (dialing || (statusTarget && statusTarget !== "—"))}
                     {@const target = dialing ? dialTarget(dialing.conn) : statusTarget}
                     <span
                       class="min-w-0 truncate font-mono text-ui-2xs text-muted-foreground"

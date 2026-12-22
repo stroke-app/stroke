@@ -422,16 +422,28 @@ grid of bordered cards. The AI landing puts the composer directly under the
 headline in one centred column (max ~44rem), with at most four suggestion rows
 below it.
 
-### The connect page (`ConnectHome.svelte`)
+### The connect page (`ConnectCard.svelte`, `ConnectHome.svelte`)
 
-One `max-w-3xl` column shared by the list, the form and the footer, so nothing
-moves sideways between steps. A `text-ui-3xl font-normal` headline, one `h-12`
-field, then plain sections (`text-ui-xs font-medium text-muted-foreground`
-headings, no boxes). Rows are `h-10 rounded-md`: engine mark in its own tint,
-name, `Engine · where`, time. The highlighted row is `bg-accent`, hover is
-`bg-accent/50`, and row actions replace the time on hover so nothing shifts.
-A click or Enter connects. Editing is the pencil, `Mod+E` or the right-click
-menu. Escape clears the field, then goes back a step, then closes.
+One centred card, `max-w-[42rem]`, shared with the launcher so closing the page
+changes nothing but the cursor. Top to bottom: the logo in shades of the page, the card
+(field `h-15 text-ui-lg` with no frame of its own, list, bar), a strip tucked
+under it, and four source tiles (Connections, Docker, This machine, Providers)
+that are the list's tabs.
+
+- Corners are 28px: the bar's pills are `h-8 rounded-full` and sit 12px in.
+- The card's edge is a gradient, bright along the top and bottom and fading round
+  the corners. It is the one place that uses it.
+- The dark themes get no shadow. Without a GPU a large blur is redrawn on every
+  keystroke and doubled the frame time.
+- Rows are `h-10 rounded-lg`: engine mark in its own tint, name, `Engine · where`,
+  time. The highlighted row is `bg-primary/12 dark:bg-primary/30`. Row actions
+  replace the time on hover so nothing shifts.
+- The list keeps one height between tabs. While typing it is as tall as its
+  matches, the card's top edge stays put, and the tiles hide.
+- One filled button, which says what Enter does to the highlighted row (Connect,
+  Set up, Sign in, Go back). "New connection" lists every engine.
+- Arrow keys walk the rows; left and right go on to the next tab. Escape clears
+  the field, then closes.
 
 ## 10b. Deleting: undo, not confirm
 

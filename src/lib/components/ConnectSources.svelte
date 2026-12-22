@@ -1,0 +1,58 @@
+<script>
+  /**
+   * Where a database can come from, as four tiles under the connect card. They
+   * are the card's tabs: the one that is lit is what its list shows.
+   */
+  import Icon from './Icon.svelte'
+  import DbIcon from './DbIcon.svelte'
+  import { cn } from '$lib/utils.js'
+
+  /** @typedef {'saved' | 'docker' | 'machine' | 'providers'} Source */
+  let {
+    /** The lit tile; anything else lights none. */
+    value = '',
+    /** @type {Partial<Record<Source, number>>} */
+    counts = {},
+    onpick = (/** @type {Source} */ _id) => {},
+  } = $props()
+
+  /** @type {{ id: Source, label: string }[]} */
+  const SOURCES = [
+    { id: 'saved', label: 'Connections' },
+    { id: 'docker', label: 'Docker' },
+    { id: 'machine', label: 'This machine' },
+    { id: 'providers', label: 'Providers' },
+  ]
+</script>
+
+<div role="tablist" aria-label="Where to look" class="mx-auto grid w-full max-w-md grid-cols-4">
+  {#each SOURCES as s (s.id)}
+    {@const on = value === s.id}
+    {@const n = counts[s.id] ?? 0}
+    <button
+      type="button" role="tab" aria-selected={on} aria-controls="connect-results"
+      class={cn('group flex flex-col items-center gap-2.5 rounded-lg py-2 text-ui-sm outline-none focus-visible:outline-2 focus-visible:outline-ring', on ? 'text-foreground' : 'text-muted-foreground hover:text-foreground')}
+      onclick={() => onpick(s.id)}
+    >
+      <span class={cn('tile relative grid size-13 place-items-center rounded-2xl border transition-[scale] duration-[120ms] ease-[var(--ease-out)] group-active:scale-[0.97]', on ? 'on border-foreground/25' : 'border-border/70')}>
+        {#if s.id === 'docker'}<DbIcon id="docker" class="size-6" />
+        {:else if s.id === 'saved'}<Icon name="database" class="size-5.5" />
+        {:else if s.id === 'machine'}<Icon name="laptop" class="size-5.5" />
+        {:else}<Icon name="cloud" class="size-5.5" />{/if}
+        {#if n}
+          <span class="absolute -end-1.5 -top-1.5 grid h-5 min-w-5 place-items-center rounded-full count px-1.5 text-ui-2xs font-medium tabular-nums text-foreground">{n > 99 ? '99+' : n}</span>
+        {/if}
+      </span>
+      {s.label}
+    </button>
+  {/each}
+</div>
+
+<style>
+  .tile {
+    background: linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 7%, var(--popover)), var(--popover));
+    box-shadow: var(--rim), var(--elevate-2);
+  }
+  .count { background: color-mix(in oklab, var(--foreground) 16%, var(--background)); box-shadow: 0 0 0 2px var(--background); }
+  .tile.on { background: linear-gradient(to bottom, color-mix(in oklab, var(--foreground) 20%, var(--popover)), color-mix(in oklab, var(--foreground) 11%, var(--popover))); }
+</style>

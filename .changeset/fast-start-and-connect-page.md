@@ -1,10 +1,14 @@
 ### New Features
 
 #### Connections
-- **One connect page** - Search saved connections, databases running on this computer and every supported engine from one field. Paste a connection string and it offers to connect. Enter opens the highlighted row, `Mod+E` edits it.
+- **New connect page** - One card with your last connections under a single field. Type to search saved connections, local databases and every engine, or paste a connection string. Docker, this machine and the hosting providers each have a tab, and New connection lists every engine.
 - **Rejected passwords** - A saved connection that fails opens in its own form with the cursor in the password.
 
 ### Changes
+
+#### Interface
+- **Settings and theme buttons** - Shown once at the bottom of the window. They appeared twice while the connect page was open, or with the sidebar on the right.
+- **Status bar** - Table controls are hidden while the connect page covers the table.
 
 #### Performance
 - **Launch** - The first screen loads as one file instead of about 160, and only the language in use is loaded.

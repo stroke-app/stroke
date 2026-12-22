@@ -1,25 +1,28 @@
 <script>
   /**
-   * The connect screen: one field and one list.
+   * The connect screen: one card. A field, what it finds, and tiles under it for
+   * where a database can come from: my saved connections, Docker, this machine,
+   * the hosting providers. "New connection" lists every engine.
    *
-   * The field takes a name, an engine or a connection string, and the list
-   * under it is everything that matches: saved connections, databases running
-   * on this computer, then engines and providers for a new one. Enter opens the
-   * highlighted row, a click opens any row. Saved connections connect at once;
-   * editing one is the pencil, Mod+E or the right-click menu.
+   * Typing searches all of it at once and a pasted connection string becomes the
+   * row that opens it. Enter or the round button opens the highlighted row, a
+   * click opens any row. Arrow keys walk the rows, and left and right go on to
+   * the next tab. Editing is the pencil, Mod+E or the right-click menu.
    *
    * ConnectionModal owns the connections and the connecting; this shows them
    * and calls back.
    */
-  import { tick } from 'svelte'
+  import CornerDownLeft from '@lucide/svelte/icons/corner-down-left'
   import Icon from './Icon.svelte'
   import DbIcon from './DbIcon.svelte'
   import Kbd from './Kbd.svelte'
+  import ConnectCard from './ConnectCard.svelte'
+  import ConnectSources from './ConnectSources.svelte'
   import WorkspaceSwitcher from './WorkspaceSwitcher.svelte'
   import * as ContextMenu from '$lib/components/ui/context-menu/index.js'
   import { engineTint } from '$lib/engine-tint.js'
-  import { colorOf } from '$lib/stores/workspaces.js'
-  import { engineText, rankMatches, uriTarget } from '$lib/connect-search.js'
+  import { colorOf, workspaces } from '$lib/stores/workspaces.js'
+  import { engineText, nextInGrid, rankMatches, sameTarget, uriTarget } from '$lib/connect-search.js'
   import { comboTitle } from '$lib/shortcuts.js'
   import { cn } from '$lib/utils.js'
 
@@ -28,12 +31,15 @@
    * @typedef {import('./ConnectionModal.svelte').LocalTarget} LocalTarget
    * @typedef {{ value: string, label: string, keywords?: string[], beta?: boolean, provider?: boolean }} Engine
    * @typedef {{ type: string, uri: string, label: string, direct: boolean }} Detected
-   * @typedef {{ id: string, run: () => void, edit?: () => void }} Option
+   * @typedef {{ id: string, label: string, verb: string, run: () => void, edit?: () => void }} Option
    */
   let {
     query = $bindable(''),
     /** @type {HTMLInputElement | null} */
     inputEl = $bindable(null),
+    /** The open tab; '' picks one: saved connections, or every engine when there are none.
+     *  @type {'' | 'saved' | 'docker' | 'machine' | 'providers' | 'new'} */
+    tab = $bindable(''),
     /** Every saved connection, for the workspace switcher's counts. @type {any[]} */
     allSaved = [],
     /** The active workspace's connections, most recent first. @type {SavedRow[]} */
@@ -49,12 +55,19 @@
     detected = null,
     /** Id of the connection being dialled. */
     busyId = '',
+    /** Id of the connection that is open behind this page, '' when none is. */
+    currentId = '',
+    /** Its name, also when it is not in this list (another workspace's). */
+    currentName = '',
+    /** The open connection stopped answering. */
+    currentLost = false,
     /** What went wrong with the text in the field. */
     hint = '',
     /** Container a Docker action is running on. */
     dockerBusy = '',
     onconnect = (/** @type {any} */ conn) => {},
     onedit = (/** @type {any} */ conn) => {},
+    ondisconnect = () => {},
     onremove = (/** @type {any} */ conn) => {},
     oncopyurl = (/** @type {any} */ conn) => {},
     onlocal = (/** @type {LocalTarget} */ t) => {},
@@ -72,80 +85,135 @@
     choices = undefined,
   } = $props()
 
-  /** Rows of saved connections before "Show all": the new-connection list stays in view. */
-  const SAVED_SHOWN = 7
-  /** The engines most connections are; the rest are one click or two letters away. */
-  const COMMON = ['postgres', 'mysql', 'sqlite', 'mongodb', 'redis', 'mssql', 'clickhouse', 'duckdb']
-
-  let showAllSaved = $state(false)
-  let showAllEngines = $state(false)
+  /** The engines most connections are, first in the list of all of them. */
+  const COMMON = ['postgres', 'mysql', 'sqlite', 'mongodb', 'redis', 'mssql', 'clickhouse', 'duckdb', 'mariadb']
 
   const searching = $derived(!!query.trim() && !detected)
+  /** What the list shows: a tab, or '' for matches and a pasted string. */
+  const view = $derived(searching || detected ? '' : tab || (saved.length ? 'saved' : 'new'))
 
-  const savedHits = $derived(
-    detected ? [] : rankMatches(saved, query, (r) => ({ label: r.conn.name ?? '', rest: `${r.kind} ${r.detail} ${r.conn.database ?? ''} ${r.conn.host ?? ''} ${engineText({ value: r.conn.type, label: '' }).rest}` })),
+  /** The saved connection that opens a local database, by the local id, and back. */
+  const savedForLocal = $derived.by(() => {
+    /** @type {Map<string, SavedRow>} */
+    const out = new Map()
+    for (const t of local) {
+      const row = t.conn && saved.find((r) => sameTarget(r.conn, t.conn))
+      if (row) out.set(t.id, row)
+    }
+    return out
+  })
+  const localForSaved = (/** @type {string} */ id) => local.find((t) => t.container && savedForLocal.get(t.id)?.conn.id === id)
+
+  const docker = $derived(local.filter((t) => t.container))
+  const machine = $derived(local.filter((t) => !t.container))
+  const allEngines = $derived.by(() => {
+    const own = engines.filter((e) => !e.provider)
+    return [...COMMON.map((id) => own.find((e) => e.value === id)).filter((e) => !!e), ...own.filter((e) => !COMMON.includes(e.value))]
+  })
+  const providers = $derived(engines.filter((e) => e.provider))
+
+  const savedRows = $derived(
+    view === 'saved' ? saved
+    : searching ? rankMatches(saved, query, (r) => ({ label: r.conn.name ?? '', rest: `${r.kind} ${r.detail} ${r.conn.database ?? ''} ${r.conn.host ?? ''} ${engineText({ value: r.conn.type, label: '' }).rest}` }))
+    : [],
   )
-  const savedRows = $derived(searching || showAllSaved || grouped ? savedHits : savedHits.slice(0, SAVED_SHOWN))
   /** Saved rows under their headings. One group with no heading unless grouping is on. */
   const savedGroups = $derived.by(() => {
-    if (!grouped) return savedRows.length ? [{ kind: '', mark: '', rows: savedRows }] : []
-    /** @type {Map<string, { kind: string, mark: string, rows: SavedRow[] }>} */
+    if (!grouped) return savedRows.length ? [{ kind: '', rows: savedRows }] : []
+    /** @type {Map<string, { kind: string, rows: SavedRow[] }>} */
     const byKind = new Map()
     for (const r of savedRows) {
       const g = byKind.get(r.kind)
       if (g) g.rows.push(r)
-      else byKind.set(r.kind, { kind: r.kind, mark: r.mark, rows: [r] })
+      else byKind.set(r.kind, { kind: r.kind, rows: [r] })
     }
     return [...byKind.values()]
   })
-  const localHits = $derived(
-    detected ? [] : rankMatches(local, query, (t) => ({ label: t.title, rest: `${t.subtitle} ${t.mark}` })),
+  // Among the matches a database that is saved is listed once, as the saved one.
+  // Its own tab still shows it: that one answers "what is running".
+  const localRows = $derived(
+    view === 'docker' ? docker
+    : view === 'machine' ? machine
+    : searching ? rankMatches(local.filter((t) => !savedForLocal.has(t.id)), query, (t) => ({ label: t.title, rest: `${t.subtitle} ${t.mark} ${t.container ? 'docker' : 'local'}` }))
+    : [],
   )
-  const engineHits = $derived.by(() => {
-    if (detected) return []
-    if (searching) return rankMatches(engines, query, engineText)
-    if (showAllEngines) return engines.filter((e) => !e.provider)
-    return COMMON.map((id) => engines.find((e) => e.value === id)).filter((e) => !!e)
-  })
-  const providerHits = $derived(detected || searching ? [] : engines.filter((e) => e.provider))
+  const engineRows = $derived(
+    view === 'new' ? allEngines
+    : view === 'providers' ? providers
+    : searching ? rankMatches(engines, query, engineText)
+    : [],
+  )
+
+  /** @param {LocalTarget} t */
+  function openLocal(t) {
+    const row = savedForLocal.get(t.id)
+    if (row) onconnect(row.conn)
+    else if (t.conn) onlocal(t)
+  }
 
   /** Everything the arrow keys walk, in the order it is drawn. @type {Option[]} */
   const options = $derived.by(() => {
     /** @type {Option[]} */
     const out = []
     if (detected) {
-      if (detected.direct) out.push({ id: 'uri-connect', run: () => onuri({ review: false }), edit: () => onuri({ review: true }) })
-      out.push({ id: 'uri-review', run: () => onuri({ review: true }) })
+      if (detected.direct) out.push({ id: 'uri-connect', label: `Connect to ${detected.label}`, verb: 'Connect', run: () => onuri({ review: false }), edit: () => onuri({ review: true }) })
+      out.push({ id: 'uri-review', label: `Continue with ${detected.label}`, verb: 'Continue', run: () => onuri({ review: true }) })
       return out
     }
     for (const g of savedGroups) {
-      for (const r of g.rows) out.push({ id: `saved-${r.conn.id}`, run: () => onconnect(r.conn), edit: () => onedit(r.conn) })
+      for (const r of g.rows) out.push({ id: `saved-${r.conn.id}`, label: `Connect to ${r.conn.name || 'this connection'}`, verb: r.conn.id === currentId && !currentLost ? 'Go back' : 'Connect', run: () => onconnect(r.conn), edit: () => onedit(r.conn) })
     }
-    for (const t of localHits) if (t.conn) out.push({ id: `local-${t.id}`, run: () => onlocal(t) })
-    for (const e of [...engineHits, ...providerHits]) out.push({ id: `engine-${e.value}`, run: () => onpick(e.value) })
+    for (const t of localRows) if (t.conn) out.push({ id: `local-${t.id}`, label: `Connect to ${t.title}`, verb: 'Connect', run: () => openLocal(t) })
+    for (const e of engineRows) out.push({ id: `engine-${e.value}`, label: `New ${e.label} connection`, verb: e.provider ? 'Sign in' : 'Set up', run: () => onpick(e.value) })
     return out
   })
 
   // The highlight is an id, not a position: a scan that finishes and adds rows
   // above it must not move what Enter opens.
   let activeId = $state('')
-  /** The highlight shows once the keyboard is in use; the first row otherwise only reacts to Enter. */
   const active = $derived(options.find((o) => o.id === activeId) ?? options[0] ?? null)
   const domId = (/** @type {string} */ id) => `connect-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 
-  /** @param {number} step */
-  function move(step) {
-    if (!options.length) return
-    const at = active ? options.indexOf(active) : -1
-    activeId = options[(at + step + options.length) % options.length].id
-    void tick().then(() => document.getElementById(domId(activeId))?.scrollIntoView({ block: 'nearest' }))
+  /** @type {HTMLElement | null} */
+  let listEl = $state(null)
+
+  /** @param {'' | 'saved' | 'docker' | 'machine' | 'providers' | 'new'} next */
+  function show(next) {
+    tab = next
+    activeId = ''
+    if (query) { query = ''; onfieldinput() }
+    if (listEl) listEl.scrollTop = 0
+    inputEl?.focus()
+  }
+
+  /** Arrow keys go by where the rows are drawn. @param {'up' | 'down' | 'left' | 'right'} dir */
+  function move(dir) {
+    /** @type {{ id: string, el: HTMLElement }[]} */
+    const drawn = []
+    for (const o of options) {
+      const el = document.getElementById(domId(o.id))
+      if (el) drawn.push({ id: o.id, el })
+    }
+    const at = drawn.findIndex((d) => d.id === active?.id)
+    const next = nextInGrid(drawn.map(({ el }) => el.getBoundingClientRect()), at, dir)
+    if ((dir === 'left' || dir === 'right') && (next < 0 || next === at)) {
+      const order = /** @type {const} */ (['saved', 'docker', 'machine', 'providers', 'new'])
+      const to = order.findIndex((id) => id === view) + (dir === 'right' ? 1 : -1)
+      if (order[to]) show(order[to])
+      return
+    }
+    if (next < 0) return
+    activeId = drawn[next].id
+    drawn[next].el.scrollIntoView({ block: 'nearest' })
   }
 
   /** @param {KeyboardEvent} e */
   function onkeydown(e) {
     const mod = e.metaKey || e.ctrlKey
-    if (e.key === 'ArrowDown') { e.preventDefault(); move(1) }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1) }
+    if (e.key === 'ArrowDown') { e.preventDefault(); move('down') }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); move('up') }
+    // With text in the field these move the caret.
+    else if (!query && !mod && !e.shiftKey && !e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); move(e.key === 'ArrowLeft' ? 'left' : 'right') }
     else if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       if (!options.length) onuri({ review: true }) // says why the text can't be used
@@ -168,39 +236,118 @@
   /** What the right-click menu acts on. @type {{ saved?: SavedRow, local?: LocalTarget } | null} */
   let menuFor = $state(null)
 
-  const ROW = 'group relative flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-md px-2.5 text-left outline-none'
-  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'bg-accent text-foreground' : 'text-foreground hover:bg-accent/50')
-  const HEAD = 'text-ui-xs font-medium text-muted-foreground'
-  const LINK = 'rounded-sm text-ui-xs text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
+  const ROW = 'group relative flex h-10 w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg px-3 text-left outline-none'
+  const rowClass = (/** @type {string} */ id) => cn(ROW, active?.id === id ? 'on bg-primary/12 dark:bg-primary/30' : 'hover:bg-foreground/[0.05]')
+  const MARK = 'size-4.5 shrink-0'
+  const HEAD = 'flex h-7 items-center px-3 text-ui-xs font-medium text-muted-foreground'
+  const META = 'text-ui-xs text-muted-foreground group-[.on]:text-foreground/80'
+  const ROUND = 'inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring'
+  const ACTION = 'inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/10'
 </script>
 
-{#snippet engineRow(/** @type {Engine} */ e)}
+{#snippet dockerItems(/** @type {LocalTarget} */ t)}
+  <ContextMenu.Separator />
+  <ContextMenu.Item disabled={dockerBusy === t.container} onSelect={() => ondocker(t, 'restart')}><Icon name="refresh-cw" /> Restart container</ContextMenu.Item>
+  <ContextMenu.Item disabled={dockerBusy === t.container} onSelect={() => ondocker(t, 'stop')}><Icon name="square" /> Stop container</ContextMenu.Item>
+{/snippet}
+
+{#snippet savedRow(/** @type {SavedRow} */ r)}
+  {@const id = `saved-${r.conn.id}`}
   <div
-    id={domId(`engine-${e.value}`)}
-    role="option"
-    tabindex="-1"
-    aria-selected={active?.id === `engine-${e.value}`}
-    class={cn(rowClass(`engine-${e.value}`), 'h-9 gap-2.5')}
-    onclick={() => onpick(e.value)}
-    onkeydown={() => {}}
+    id={domId(id)} data-row={id} role="option" tabindex="-1" aria-selected={active?.id === id}
+    class={rowClass(id)}
+    onclick={() => onconnect(r.conn)} onkeydown={() => {}}
   >
-    <DbIcon id={e.value} class={cn('size-4 shrink-0', engineTint(e.value))} />
-    <span class="min-w-0 truncate text-ui-sm">{e.label}</span>
-    {#if e.beta}<span class="shrink-0 text-ui-3xs text-muted-foreground">Beta</span>{/if}
+    {#if busyId === r.conn.id}
+      <Icon name="loader-2" class={cn(MARK, 'animate-spin')} />
+    {:else}
+      <DbIcon id={r.mark} class={cn(MARK, engineTint(r.mark))} />
+    {/if}
+    <span class="flex min-w-0 max-w-[55%] shrink-0 items-center gap-2">
+      <span class="min-w-0 truncate text-ui font-medium">{r.conn.name || 'Unnamed'}</span>
+      {#if colorOf(r.conn.color)}<span class={cn('size-1.5 shrink-0 rounded-full', colorOf(r.conn.color)?.dot)} style={colorOf(r.conn.color)?.style}></span>{/if}
+    </span>
+    <span class={cn(META, 'min-w-0 flex-1 truncate')}>{r.detail && r.detail !== '—' ? `${r.kind} · ${r.detail}` : r.kind}</span>
+    {#if r.conn.id === currentId}
+      <span class={cn(META, 'flex shrink-0 items-center gap-1.5 group-hover:invisible')}>
+        <span class={cn('size-1.5 shrink-0 rounded-full', currentLost ? 'bg-destructive' : 'bg-success')} aria-hidden="true"></span>
+        {currentLost ? 'Not responding' : 'Connected'}
+      </span>
+    {:else}
+      <span class={cn(META, 'shrink-0 tabular-nums group-hover:invisible')}>{r.when}</span>
+    {/if}
+    <!-- Over the time, so showing them moves nothing. -->
+    <span class="absolute inset-y-0 right-1.5 hidden items-center gap-0.5 group-hover:flex">
+      <button
+        type="button" tabindex="-1"
+        title="Edit ({comboTitle('Mod+E')})" aria-label="Edit {r.conn.name || 'this connection'}"
+        class={cn(ACTION, 'hover:text-foreground')}
+        onclick={(e) => { e.stopPropagation(); onedit(r.conn) }}
+      ><Icon name="pencil" class="size-3.5 shrink-0" /></button>
+      <button
+        type="button" tabindex="-1"
+        title="Delete" aria-label="Delete {r.conn.name || 'this connection'}"
+        class={cn(ACTION, 'hover:text-destructive')}
+        onclick={(e) => { e.stopPropagation(); onremove(r.conn) }}
+      ><Icon name="trash-2" class="size-3.5 shrink-0" /></button>
+    </span>
   </div>
 {/snippet}
 
-<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-  <div class="@container mx-auto flex w-full max-w-3xl flex-col px-6 pt-[clamp(0.5rem,7vh,5rem)] pb-10">
-    <div class="flex items-end justify-between gap-4">
-      <h2 class="min-w-0 text-ui-3xl font-normal tracking-tight text-foreground">Connect a database</h2>
-      <WorkspaceSwitcher connections={allSaved} class="max-w-56 shrink-0" />
-    </div>
+{#snippet localRow(/** @type {LocalTarget} */ t)}
+  {@const id = `local-${t.id}`}
+  {@const known = savedForLocal.get(t.id)}
+  <div
+    id={domId(id)} data-row={id} role="option" tabindex="-1" aria-selected={active?.id === id} aria-disabled={!t.conn}
+    class={cn(rowClass(id), !t.conn && 'cursor-default text-muted-foreground')}
+    title={t.hint}
+    onclick={() => openLocal(t)} onkeydown={() => {}}
+  >
+    {#if busyId === t.id || (known && busyId === known.conn.id)}
+      <Icon name="loader-2" class={cn(MARK, 'animate-spin')} />
+    {:else if t.conn}
+      <DbIcon id={t.mark} class={cn(MARK, engineTint(t.mark))} />
+    {:else}
+      <Icon name="alert-triangle" class={cn(MARK, 'text-warning')} />
+    {/if}
+    <span class="max-w-[55%] shrink-0 truncate text-ui font-medium">{t.title}</span>
+    <span class={cn(META, 'min-w-0 flex-1 truncate')}>{t.subtitle}</span>
+    {#if known && known.conn.name !== t.title}
+      <span class={cn(META, 'max-w-[35%] shrink-0 truncate')}>Saved as {known.conn.name}</span>
+    {:else if searching && t.container}
+      <span class={cn(META, 'shrink-0')}>Docker</span>
+    {/if}
+  </div>
+{/snippet}
 
-    <!-- One field: a name finds a connection, an engine starts one, a
-         connection string is ready to open. -->
-    <div class="search-shell mt-5 flex h-12 items-center gap-2.5 rounded-lg ps-3.5 pe-2">
-      <Icon name={detected ? 'link-2' : 'search'} class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+{#snippet engineGrid(/** @type {Engine[]} */ list)}
+  <div class="grid grid-cols-2 gap-x-1 sm:grid-cols-3">
+    {#each list as e (e.value)}
+      {@const id = `engine-${e.value}`}
+      <div
+        id={domId(id)} role="option" tabindex="-1" aria-selected={active?.id === id}
+        class={rowClass(id)}
+        onclick={() => onpick(e.value)} onkeydown={() => {}}
+      >
+        <DbIcon id={e.value} class={cn(MARK, engineTint(e.value))} />
+        <span class="min-w-0 truncate text-ui">{e.label}</span>
+        {#if e.beta}<span class="shrink-0 text-ui-2xs text-muted-foreground">Beta</span>{/if}
+      </div>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet empty(/** @type {string} */ title, /** @type {string} */ body)}
+  <div class="flex h-full flex-col items-center justify-center gap-1 px-6 py-6 text-center">
+    <p class="text-ui text-foreground">{title}</p>
+    <p class="max-w-sm text-ui-sm text-muted-foreground text-pretty">{body}</p>
+  </div>
+{/snippet}
+
+<ConnectCard typing={!view}>
+  {#snippet field()}
+    <div class="flex h-15 items-center gap-3 ps-5 pe-3">
+      <Icon name={detected ? 'link-2' : 'search'} class={cn(MARK, 'text-muted-foreground')} aria-hidden="true" />
       <input
         bind:this={inputEl}
         bind:value={query}
@@ -209,12 +356,12 @@
         aria-expanded="true"
         aria-controls="connect-results"
         aria-activedescendant={active ? domId(active.id) : undefined}
-        aria-label="Search connections and engines, or paste a connection string"
+        aria-label="Search connections and databases, or paste a connection string"
         placeholder="Search, or paste a connection string"
         spellcheck="false"
         autocomplete="off"
         autocapitalize="off"
-        class="no-focus-ring no-field-frame h-full min-w-0 flex-1 border-0 bg-transparent text-ui text-foreground shadow-none outline-none placeholder:text-muted-foreground"
+        class="no-focus-ring no-field-frame h-full min-w-0 flex-1 border-0 bg-transparent text-ui-lg text-foreground shadow-none outline-none placeholder:text-muted-foreground"
         onclick={onfieldclick}
         oninput={() => { activeId = ''; onfieldinput() }}
         {onkeydown}
@@ -224,209 +371,184 @@
           type="button"
           aria-label="Clear"
           title="Clear (Esc)"
-          class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          class={cn(ROUND, 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground')}
           onclick={() => { query = ''; activeId = ''; onfieldinput(); inputEl?.focus() }}
-        ><Icon name="x" class="size-3.5 shrink-0" /></button>
-      {:else}
-        <Kbd combo="Mod+L" size="sm" class="shrink-0" />
+        ><Icon name="x" class="size-4 shrink-0" /></button>
+      {:else if $workspaces.length > 1}
+        <!-- The title bar already carries the workspace; here it only earns its
+             place when there is another one to switch to. -->
+        <WorkspaceSwitcher connections={allSaved} class="max-w-44 shrink-0" />
       {/if}
+    </div>
+    {#if hint || choices}
+      <div class="px-5 empty:hidden">
+        {#if hint}<p class="pb-2 text-ui-sm text-muted-foreground" role="status">{hint}</p>{/if}
+        {@render choices?.()}
+      </div>
+    {/if}
+  {/snippet}
+
+  <ContextMenu.Root onOpenChange={(o) => { if (!o) menuFor = null }}>
+    <ContextMenu.Trigger>
+      {#snippet child({ props })}
+        <div
+          {...props}
+          bind:this={listEl}
+          id="connect-results"
+          role="listbox"
+          aria-label="Databases"
+          tabindex="-1"
+          class={cn('results overflow-y-auto overscroll-contain px-2 pb-2 outline-none', !view && 'hug')}
+          oncontextmenu={(e) => {
+            const key = /** @type {HTMLElement} */ (e.target).closest?.('[data-row]')?.getAttribute('data-row') ?? ''
+            const s = saved.find((r) => `saved-${r.conn.id}` === key)
+            const l = local.find((t) => `local-${t.id}` === key)
+            menuFor = s ? { saved: s } : l ? { local: l } : null
+            // Between rows there is nothing to act on, so no menu.
+            if (menuFor) /** @type {any} */ (props).oncontextmenu?.(e)
+            else e.preventDefault()
+          }}
+        >
+          {#if detected}
+            {#if detected.direct}
+              <div
+                id={domId('uri-connect')} role="option" tabindex="-1" aria-selected={active?.id === 'uri-connect'}
+                class={rowClass('uri-connect')}
+                onclick={() => onuri({ review: false })} onkeydown={() => {}}
+              >
+                <DbIcon id={detected.type} class={cn(MARK, engineTint(detected.type))} />
+                <span class="shrink-0 text-ui font-medium">Connect to {detected.label}</span>
+                <span class="min-w-0 flex-1 truncate font-mono text-ui-xs text-muted-foreground group-[.on]:text-foreground/80">{uriTarget(detected.uri)}</span>
+                <Kbd keys={['↵']} size="sm" />
+              </div>
+            {/if}
+            <div
+              id={domId('uri-review')} role="option" tabindex="-1" aria-selected={active?.id === 'uri-review'}
+              class={rowClass('uri-review')}
+              onclick={() => onuri({ review: true })} onkeydown={() => {}}
+            >
+              {#if detected.direct}
+                <Icon name="sliders-horizontal" class={cn(MARK, 'text-muted-foreground')} />
+                <span class="min-w-0 flex-1 truncate text-ui">Name it or change settings first</span>
+              {:else}
+                <DbIcon id={detected.type} class={cn(MARK, engineTint(detected.type))} />
+                <span class="shrink-0 text-ui font-medium">Continue with {detected.label}</span>
+                <span class="min-w-0 flex-1 truncate font-mono text-ui-xs text-muted-foreground group-[.on]:text-foreground/80">{uriTarget(detected.uri)}</span>
+              {/if}
+            </div>
+          {/if}
+
+          {#if savedGroups.length}
+            <div role="group" aria-label="Connections">
+              {#each savedGroups as g (g.kind)}
+                {#if g.kind || searching}<h3 class={HEAD}>{g.kind || 'Connections'}</h3>{/if}
+                {#each g.rows as r (r.conn.id)}{@render savedRow(r)}{/each}
+              {/each}
+            </div>
+          {/if}
+          {#if localRows.length}
+            <div role="group" aria-label="Running on this computer">
+              {#if searching}<h3 class={HEAD}>On this computer</h3>{/if}
+              {#each localRows as t (t.id)}{@render localRow(t)}{/each}
+            </div>
+          {/if}
+          {#if engineRows.length}
+            <div role="group" aria-label={view === 'providers' ? 'Sign in to a provider' : 'New connection'}>
+              {#if searching}<h3 class={HEAD}>New connection</h3>{/if}
+              {@render engineGrid(engineRows)}
+            </div>
+          {/if}
+
+          {#if view === 'saved' && !saved.length}
+            {@render empty('No saved connections', 'A database you connect to is kept here, one click away.')}
+          {:else if view === 'docker' && !docker.length}
+            {#if scanning}{@render empty('Looking for containers', 'Running databases show up here on their own.')}
+            {:else}{@render empty('No databases running in Docker', 'Start a container with a published port, then look again.')}{/if}
+          {:else if view === 'machine' && !machine.length}
+            {#if scanning}{@render empty('Looking for databases', 'Servers and local studios on this machine show up here.')}
+            {:else}{@render empty('No databases running on this machine', 'Start Postgres, MySQL or Redis here, then look again.')}{/if}
+          {:else if searching && !options.length && !hint}
+            {@render empty(`Nothing matches "${query.trim()}"`, 'Try a name, a host or an engine, or paste a whole connection string.')}
+          {/if}
+        </div>
+      {/snippet}
+    </ContextMenu.Trigger>
+    <ContextMenu.Content class="min-w-52">
+      {#if menuFor?.saved}
+        {@const conn = menuFor.saved.conn}
+        {@const t = localForSaved(conn.id)}
+        {#if conn.id === currentId && !currentLost}
+          <ContextMenu.Item onSelect={() => ondisconnect()}><Icon name="unplug" /> Disconnect</ContextMenu.Item>
+        {:else}
+          <ContextMenu.Item onSelect={() => onconnect(conn)}><Icon name="plug" /> Connect</ContextMenu.Item>
+        {/if}
+        <ContextMenu.Item onSelect={() => onedit(conn)}><Icon name="pencil" /> Edit</ContextMenu.Item>
+        <ContextMenu.Item onSelect={() => oncopyurl(conn)}><Icon name="link-2" /> Copy connection URL</ContextMenu.Item>
+        {#if t}{@render dockerItems(t)}{/if}
+        <ContextMenu.Separator />
+        <ContextMenu.Item variant="destructive" onSelect={() => onremove(conn)}><Icon name="trash-2" /> Delete</ContextMenu.Item>
+      {:else if menuFor?.local}
+        {@const t = menuFor.local}
+        <ContextMenu.Item disabled={!t.conn} onSelect={() => openLocal(t)}><Icon name="plug" /> Connect</ContextMenu.Item>
+        <ContextMenu.Item disabled={!t.conn} onSelect={() => onlocalcopy(t)}><Icon name="link-2" /> Copy connection URL</ContextMenu.Item>
+        {#if t.container}{@render dockerItems(t)}{/if}
+      {/if}
+    </ContextMenu.Content>
+  </ContextMenu.Root>
+
+  {#snippet bar()}
+    <button
+      type="button"
+      title="Open a SQLite or DuckDB file"
+      class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/12 ps-2.5 pe-3.5 text-ui-sm text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+      onclick={onbrowse}
+    ><Icon name="folder-open" class="size-3.5 shrink-0" />Open a file</button>
+    <span class="flex-1"></span>
+    {#if view === 'docker' || view === 'machine'}
+      <button
+        type="button" disabled={scanning}
+        title="Look again ({comboTitle('Mod+R')})" aria-label={scanning ? 'Looking for local databases' : 'Look for local databases again'}
+        class={cn(ROUND, 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground')}
+        onclick={onrescan}
+      ><Icon name="refresh-cw" class={cn('size-4 shrink-0', scanning && 'animate-spin')} /></button>
+    {/if}
+    <button
+      type="button" disabled={!active || !!busyId}
+      title={active?.label}
+      class="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border border-transparent bg-foreground ps-4 pe-3 text-ui-sm font-semibold text-background outline-none transition-[scale] duration-[120ms] ease-[var(--ease-out)] hover:bg-foreground/90 active:scale-[0.97] disabled:border-foreground/12 disabled:bg-transparent disabled:font-medium disabled:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      onclick={() => active?.run()}
+    >{active?.verb ?? 'Connect'}{#if busyId}<Icon name="loader-2" class="size-3.5 shrink-0 animate-spin" />{:else}<CornerDownLeft class="size-3.5 shrink-0 opacity-60" />{/if}</button>
+  {/snippet}
+
+  {#snippet strip()}
+    {#if currentName}
+      <span class={cn('size-1.5 shrink-0 rounded-full', currentLost ? 'bg-destructive' : 'bg-success')} aria-hidden="true"></span>
+      <span class="-ms-1 min-w-0 truncate text-ui-xs text-muted-foreground">{currentLost ? `${currentName} is not responding` : `Connected to ${currentName}`}</span>
       <button
         type="button"
-        aria-label="Open a database file"
-        title="Open a database file (SQLite, DuckDB)"
-        class="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        onclick={onbrowse}
-      ><Icon name="folder-open" class="size-4 shrink-0" /></button>
-    </div>
-    {#if hint}<p class="mt-2 px-0.5 text-ui-xs text-muted-foreground" role="status">{hint}</p>{/if}
-    {@render choices?.()}
+        class="-ms-1 inline-flex h-7 shrink-0 items-center rounded-md px-2 text-ui-xs font-medium text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        onclick={() => ondisconnect()}
+      >Disconnect</button>
+    {:else}
+      <span class="min-w-0 truncate text-ui-xs text-muted-foreground">Set up PostgreSQL, MySQL, SQLite or one of {allEngines.length - 3} others</span>
+    {/if}
+    <button
+      type="button" aria-pressed={view === 'new'}
+      class="ms-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/15 bg-foreground/[0.06] ps-3 pe-4 text-ui-sm font-medium text-foreground outline-none hover:bg-foreground/[0.11] aria-pressed:bg-foreground/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+      onclick={() => show(view === 'new' && saved.length ? 'saved' : 'new')}
+    ><Icon name="plus" class="size-3.5 shrink-0" />New connection</button>
+  {/snippet}
 
-    <ContextMenu.Root onOpenChange={(o) => { if (!o) menuFor = null }}>
-      <ContextMenu.Trigger>
-        {#snippet child({ props })}
-          <div
-            {...props}
-            id="connect-results"
-            role="listbox"
-            aria-label="Databases"
-            tabindex="-1"
-            class="mt-6 flex flex-col gap-7 outline-none"
-            oncontextmenu={(e) => {
-              const key = /** @type {HTMLElement} */ (e.target).closest?.('[data-row]')?.getAttribute('data-row') ?? ''
-              const s = saved.find((r) => `saved-${r.conn.id}` === key)
-              const l = local.find((t) => `local-${t.id}` === key)
-              menuFor = s ? { saved: s } : l ? { local: l } : null
-              // Between rows there is nothing to act on, so no menu.
-              if (menuFor) /** @type {any} */ (props).oncontextmenu?.(e)
-              else e.preventDefault()
-            }}
-          >
-            {#if detected}
-              <div role="group" aria-label="Connection string">
-                {#if detected.direct}
-                  <div
-                    id={domId('uri-connect')} role="option" tabindex="-1" aria-selected={active?.id === 'uri-connect'}
-                    class={cn(rowClass('uri-connect'), 'h-12')}
-                    onclick={() => onuri({ review: false })} onkeydown={() => {}}
-                  >
-                    <DbIcon id={detected.type} class={cn('size-4 shrink-0', engineTint(detected.type))} />
-                    <span class="shrink-0 text-ui-sm font-medium">Connect to {detected.label}</span>
-                    <span class="min-w-0 flex-1 truncate font-mono text-ui-xs text-muted-foreground">{uriTarget(detected.uri)}</span>
-                    <Kbd keys={['↵']} size="sm" />
-                  </div>
-                {/if}
-                <div
-                  id={domId('uri-review')} role="option" tabindex="-1" aria-selected={active?.id === 'uri-review'}
-                  class={cn(rowClass('uri-review'), 'h-10')}
-                  onclick={() => onuri({ review: true })} onkeydown={() => {}}
-                >
-                  {#if detected.direct}
-                    <Icon name="sliders-horizontal" class="size-4 shrink-0 text-muted-foreground" />
-                    <span class="min-w-0 flex-1 truncate text-ui-sm">Name it or change settings first</span>
-                  {:else}
-                    <DbIcon id={detected.type} class={cn('size-4 shrink-0', engineTint(detected.type))} />
-                    <span class="shrink-0 text-ui-sm font-medium">Continue with {detected.label}</span>
-                    <span class="min-w-0 flex-1 truncate font-mono text-ui-xs text-muted-foreground">{uriTarget(detected.uri)}</span>
-                  {/if}
-                </div>
-              </div>
-            {/if}
+  {#snippet sources()}
+    <ConnectSources value={view} counts={{ saved: saved.length, docker: docker.length, machine: machine.length }} onpick={show} />
+  {/snippet}
+</ConnectCard>
 
-            {#if savedGroups.length}
-              <div role="group" aria-label="Your connections">
-                {#each savedGroups as g (g.kind)}
-                  {#if g.kind || !searching}
-                    <h3 class={cn(HEAD, 'mb-1.5 flex items-center gap-2 px-2.5', g !== savedGroups[0] && 'mt-4')}>
-                      {g.kind || 'Your connections'}
-                    </h3>
-                  {/if}
-                  {#each g.rows as r (r.conn.id)}
-                    {@const id = `saved-${r.conn.id}`}
-                    <div
-                      id={domId(id)} data-row={id} role="option" tabindex="-1" aria-selected={active?.id === id}
-                      class={cn(rowClass(id), 'h-10')}
-                      onclick={() => onconnect(r.conn)} onkeydown={() => {}}
-                    >
-                      {#if busyId === r.conn.id}
-                        <Icon name="loader-2" class="size-4 shrink-0 animate-spin" />
-                      {:else}
-                        <DbIcon id={r.mark} class={cn('size-4 shrink-0', engineTint(r.mark))} />
-                      {/if}
-                      <span class="flex min-w-0 max-w-[55%] shrink-0 items-center gap-2">
-                        <span class="min-w-0 truncate text-ui-sm">{r.conn.name || 'Unnamed'}</span>
-                        {#if colorOf(r.conn.color)}<span class={cn('size-1.5 shrink-0 rounded-full', colorOf(r.conn.color)?.dot)} style={colorOf(r.conn.color)?.style}></span>{/if}
-                      </span>
-                      <span class="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">{r.detail && r.detail !== '—' ? `${r.kind} · ${r.detail}` : r.kind}</span>
-                      <span class="shrink-0 text-ui-xs tabular-nums text-muted-foreground group-hover:invisible">{r.when}</span>
-                      <!-- Over the time, so showing them moves nothing. -->
-                      <span class="absolute inset-y-0 right-1.5 hidden items-center gap-0.5 group-hover:flex">
-                        <button
-                          type="button" tabindex="-1"
-                          title="Edit ({comboTitle('Mod+E')})" aria-label="Edit {r.conn.name || 'this connection'}"
-                          class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                          onclick={(e) => { e.stopPropagation(); onedit(r.conn) }}
-                        ><Icon name="pencil" class="size-3.5 shrink-0" /></button>
-                        <button
-                          type="button" tabindex="-1"
-                          title="Delete" aria-label="Delete {r.conn.name || 'this connection'}"
-                          class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-destructive"
-                          onclick={(e) => { e.stopPropagation(); onremove(r.conn) }}
-                        ><Icon name="trash-2" class="size-3.5 shrink-0" /></button>
-                      </span>
-                    </div>
-                  {/each}
-                {/each}
-                {#if !searching && !grouped && savedHits.length > SAVED_SHOWN}
-                  <button type="button" class={cn(LINK, 'mt-1.5 ms-2.5')} onclick={() => { showAllSaved = !showAllSaved; inputEl?.focus() }}>
-                    {showAllSaved ? 'Show fewer' : `Show all ${savedHits.length}`}
-                  </button>
-                {/if}
-              </div>
-            {/if}
-
-            {#if localHits.length || (scanning && !searching && !detected)}
-              <div role="group" aria-label="On this computer">
-                <h3 class={cn(HEAD, 'mb-1.5 flex h-6 items-center gap-1 px-2.5')}>
-                  On this computer
-                  <button
-                    type="button" tabindex="-1" disabled={scanning}
-                    title="Look again ({comboTitle('Mod+R')})" aria-label={scanning ? 'Looking for local databases' : 'Look for local databases again'}
-                    class="inline-flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
-                    onclick={onrescan}
-                  ><Icon name="refresh-cw" class={cn('size-3 shrink-0', scanning && 'animate-spin')} /></button>
-                </h3>
-                {#each localHits as t (t.id)}
-                  {@const id = `local-${t.id}`}
-                  <div
-                    id={domId(id)} data-row={id} role="option" tabindex="-1" aria-selected={active?.id === id} aria-disabled={!t.conn}
-                    class={cn(rowClass(id), 'h-10', !t.conn && 'cursor-default text-muted-foreground')}
-                    title={t.hint}
-                    onclick={() => t.conn && onlocal(t)} onkeydown={() => {}}
-                  >
-                    {#if busyId === t.id}
-                      <Icon name="loader-2" class="size-4 shrink-0 animate-spin" />
-                    {:else if t.conn}
-                      <DbIcon id={t.mark} class={cn('size-4 shrink-0', engineTint(t.mark))} />
-                    {:else}
-                      <Icon name="alert-triangle" class="size-4 shrink-0 text-warning" />
-                    {/if}
-                    <span class="max-w-[55%] shrink-0 truncate text-ui-sm">{t.title}</span>
-                    <span class="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">{t.subtitle}</span>
-                    {#if t.container}<span class="shrink-0 text-ui-xs text-muted-foreground">Docker</span>{/if}
-                  </div>
-                {/each}
-              </div>
-            {/if}
-
-            {#if engineHits.length}
-              <div role="group" aria-label="New connection">
-                <div class="mb-1.5 flex items-baseline justify-between px-2.5">
-                  <h3 class={HEAD}>New connection</h3>
-                  {#if !searching}
-                    <button type="button" class={LINK} onclick={() => { showAllEngines = !showAllEngines; inputEl?.focus() }}>
-                      {showAllEngines ? 'Common databases' : 'All databases'}
-                    </button>
-                  {/if}
-                </div>
-                <div class="grid grid-cols-2 gap-x-1 @xl:grid-cols-4">
-                  {#each engineHits as e (e.value)}{@render engineRow(e)}{/each}
-                </div>
-              </div>
-            {/if}
-            {#if providerHits.length}
-              <div role="group" aria-label="Sign in to a provider">
-                <h3 class={cn(HEAD, 'mb-1.5 px-2.5')}>Sign in to a provider</h3>
-                <div class="grid grid-cols-2 gap-x-1 @xl:grid-cols-4">
-                  {#each providerHits as e (e.value)}{@render engineRow(e)}{/each}
-                </div>
-              </div>
-            {/if}
-
-            {#if searching && !options.length && !hint}
-              <p class="px-2.5 text-ui-sm text-muted-foreground">Nothing matches "{query.trim()}".</p>
-            {/if}
-          </div>
-        {/snippet}
-      </ContextMenu.Trigger>
-      <ContextMenu.Content class="min-w-52">
-        {#if menuFor?.saved}
-          {@const conn = menuFor.saved.conn}
-          <ContextMenu.Item onSelect={() => onconnect(conn)}><Icon name="plug" /> Connect</ContextMenu.Item>
-          <ContextMenu.Item onSelect={() => onedit(conn)}><Icon name="pencil" /> Edit</ContextMenu.Item>
-          <ContextMenu.Item onSelect={() => oncopyurl(conn)}><Icon name="link-2" /> Copy connection URL</ContextMenu.Item>
-          <ContextMenu.Separator />
-          <ContextMenu.Item variant="destructive" onSelect={() => onremove(conn)}><Icon name="trash-2" /> Delete</ContextMenu.Item>
-        {:else if menuFor?.local}
-          {@const t = menuFor.local}
-          <ContextMenu.Item disabled={!t.conn} onSelect={() => onlocal(t)}><Icon name="plug" /> Connect</ContextMenu.Item>
-          <ContextMenu.Item disabled={!t.conn} onSelect={() => onlocalcopy(t)}><Icon name="link-2" /> Copy connection URL</ContextMenu.Item>
-          {#if t.container}
-            <ContextMenu.Separator />
-            <ContextMenu.Item disabled={dockerBusy === t.container} onSelect={() => ondocker(t, 'restart')}><Icon name="refresh-cw" /> Restart container</ContextMenu.Item>
-            <ContextMenu.Item disabled={dockerBusy === t.container} onSelect={() => ondocker(t, 'stop')}><Icon name="square" /> Stop container</ContextMenu.Item>
-          {/if}
-        {/if}
-      </ContextMenu.Content>
-    </ContextMenu.Root>
-  </div>
-</div>
+<style>
+  /* The last few pixels fade, so a row cut by the edge reads as more to scroll. */
+  .results {
+    height: var(--list-h);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 0.75rem), transparent);
+  }
+  .results.hug { height: auto; max-height: var(--list-h); }
+</style>

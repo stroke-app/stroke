@@ -70,8 +70,9 @@
     oncheckupdate = /** @type {() => void} */ (() => {}),
     onopenmodelsettings = /** @type {() => void} */ (() => {}),
     aiMode = false,
-    /** The sidebar's drawn width in px (0 when hidden): the bar's left part sits under it. */
-    sidebarWidth = 0,
+    /** The sidebar's footer is on screen, on either side and also under the connect
+     *  page: it has settings, theme and updates, so this bar leaves them out. */
+    sidebarFooter = false,
     onopenaimode = /** @type {() => void} */ (() => {}),
     onopensettings = /** @type {() => void} */ (() => {}),
     /** Opens the license page from the account menu. */
@@ -973,12 +974,12 @@
     {/if}
 
 
-    {#if !sidebarWidth}{@render globalTools()}{@render sep()}{/if}
+    {#if !sidebarFooter}{@render globalTools()}{@render sep()}{/if}
 
     <!-- Update badge: only while the sidebar is hidden. With it open, the
          sidebar's own Update pill says the same thing, and two buttons for one
          update read as two updates. -->
-    {#if hasUpdate && !sidebarWidth}
+    {#if hasUpdate && !sidebarFooter}
       <button
         type="button"
         class="flex h-7 items-center gap-2 rounded-md px-2.5 text-ui-xs font-medium text-warning transition-colors hover:bg-muted/50 hover:text-warning"

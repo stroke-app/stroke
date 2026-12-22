@@ -696,6 +696,8 @@
   let showConnectionModal = $state(false)
   /** Engine chosen on the welcome screen - the modal opens straight into its form. */
   let connectionModalEngine = $state('')
+  /** Which tab the connect page opens on ('new' lists every engine); '' lets it choose. */
+  let connectionModalTab = $state('')
   /** A saved connection the dialog opens into its form (sidebar Edit…). */
   let connectionModalEditId = $state('')
   /** A connection handed over by a stroke:// link or the command line (launch.rs). */
@@ -11523,11 +11525,14 @@ let rowSearch = $state('')
 <ConnectionModal
   bind:open={showConnectionModal}
   bind:initialEngine={connectionModalEngine}
+  bind:homeTab={connectionModalTab}
   bind:initialEditId={connectionModalEditId}
   bind:initialUri={connectionModalUri}
   bind:initialName={connectionModalName}
   onconnected={(conn, id) => onConnected(conn, id)}
   activeConnectionName={connection ? (connection.name || connection.database || connection.host || connection.filePath || 'Connected') : ''}
+  {activeConnectionId}
+  activeConnectionLost={connectionLost}
   ondisconnect={requestDisconnect}
   onremoved={handleConnectionRemoved}
 />
@@ -12158,6 +12163,7 @@ let rowSearch = $state('')
         {appVersion}
         {checkingUpdate}
         onnew={(engine) => { if (engine) connectionModalEngine = engine; showConnectionModal = true }}
+        ontab={(tab) => { connectionModalTab = tab; showConnectionModal = true }}
         onopen={(conn) => void handleSwitchDatabase(conn)}
         oncheckupdates={() => void updateDialog?.checkNow?.()}
         onopenlink={(url) => void openExternalUrl(url)}
@@ -13448,19 +13454,19 @@ let rowSearch = $state('')
 <!-- AI mode is its own full-height layout (chat list column + conversation), like the title row the status bar steps aside. -->
 {#if statusBarVisible && !aiMode}
 <StatusBar
-  sidebarWidth={connection && sidebarOpen && !aiMode && !showConnectionModal && sidebarSide !== 'right' ? sidebarDockW : 0}
+  sidebarFooter={!!connection && sidebarOpen}
   {connection}
   {connectionLost}
   {savedConnections}
   {activeConnectionId}
-  {queryMs}
-  selectedCount={selected.size}
+  queryMs={showConnectionModal ? 0 : queryMs}
+  selectedCount={showConnectionModal ? 0 : selected.size}
   {pendingEditCount}
   applying={savingCell || deletingRows || insertingRow}
   onapplyedits={() => void applyEdits()}
   onresetedits={() => resetEdits({ undoable: true })}
   oncopyeditssql={() => void copyEditsSql()}
-  showTableNav={activeTab?.kind === 'table'}
+  showTableNav={activeTab?.kind === 'table' && !showConnectionModal}
   onscrolltabletop={() => scrollTableTop()}
   onscrolltablebottom={() => scrollTableBottom()}
   canScrollTableHorizontally={tableCanScrollH}

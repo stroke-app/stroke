@@ -1,10 +1,10 @@
 <script>
   import { tx } from '$lib/i18n.js'
-  // The window with no database open: recent connections first (one click back
-  // to work), then a new connection, then engine shortcuts. Split out of
-  // StudioShell; it takes what it shows and calls back for what it opens.
-  import Plus from '@lucide/svelte/icons/plus'
-  import { Button } from '$lib/components/ui/button/index.js'
+  // The window with no database open and the connect page closed: the last
+  // connections, one click back to work, in that page's own card. It takes what
+  // it shows and calls back for what it opens.
+  import ConnectCard from './ConnectCard.svelte'
+  import ConnectSources from './ConnectSources.svelte'
   import Kbd from './Kbd.svelte'
   import DbIcon from './DbIcon.svelte'
   import Icon from './Icon.svelte'
@@ -23,6 +23,8 @@
     checkingUpdate = false,
     /** New connection, optionally for one engine. @type {(engine: string | null) => void} */
     onnew = () => {},
+    /** The connect page on one of its tabs; 'new' lists every engine. */
+    ontab = (/** @type {string} */ _tab) => {},
     /** @type {(conn: any) => void} */
     onopen = () => {},
     oncheckupdates = () => {},
@@ -32,126 +34,116 @@
     onfiledb = () => {},
   } = $props()
 
-  /** The Recent list: the last four connections actually opened. */
+  /** The last six connections actually opened. */
   const recentConnections = $derived(
-    savedConnections.filter((c) => c.lastConnectedAt).sort((a, b) => (b.lastConnectedAt ?? 0) - (a.lastConnectedAt ?? 0)).slice(0, 4),
+    savedConnections.filter((c) => c.lastConnectedAt).sort((a, b) => (b.lastConnectedAt ?? 0) - (a.lastConnectedAt ?? 0)).slice(0, 6),
   )
 
-  /** "Redis · 127.0.0.1:6379", or the file name for local files. @param {import('$lib/stores/connections.js').SavedConnection} c */
+  /** "Postgres · shop", "SQLite · app.db": the engine, then the database or where it lives. @param {import('$lib/stores/connections.js').SavedConnection} c */
   function welcomeTarget(c) {
     const x = /** @type {any} */ (c)
-    if (x.filePath) return x.filePath === ':memory:' ? 'in memory' : String(x.filePath).split(/[\\/]/).pop() ?? ''
-    if (x.url) { try { return new URL(String(x.url).replace(/^libsql:/, 'https:')).host } catch { return '' } }
-    if (x.host) return `${x.host}${x.port ? `:${x.port}` : ''}`
-    return engineLabel(engineId(c))
+    let where = x.database || ''
+    if (x.filePath) where = x.filePath === ':memory:' ? 'in memory' : String(x.filePath).split(/[\\/]/).pop() ?? ''
+    else if (!where && x.host) where = `${x.host}${x.port ? `:${x.port}` : ''}`
+    else if (!where && x.url) { try { where = new URL(String(x.url).replace(/^libsql:/, 'https:')).host } catch { /* the engine alone will do */ } }
+    return [engineLabel(engineId(c)), where].filter(Boolean).join(' · ')
   }
 
   /** @type {HTMLElement | null} */
   let connectBtn = $state(null)
-  // This screen has exactly one thing to do, so its button starts with focus:
-  // Enter opens the dialog, Tab walks the engine chips, and nobody has to reach
-  // for the mouse to get in. Skipped while a dialog owns the window.
+  // The field starts with focus: Enter opens the page and Tab walks the rows.
+  // Skipped while a dialog owns the window.
   $effect(() => {
     if (dialogOpen || !connectBtn) return
     connectBtn.focus({ preventScroll: true })
   })
+
+  const ROW = 'flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left outline-none hover:bg-foreground/[0.05] focus-visible:bg-primary/12 dark:focus-visible:bg-primary/30 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
+  const PILL = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/12 ps-2.5 pe-3.5 text-ui-sm text-muted-foreground outline-none hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring'
 </script>
 
-<!-- Launcher: recent connections first (one click back to work), then a
-     new connection, then engine shortcuts. Left-aligned in one column so
-     the eye runs straight down the list. -->
-<div class="relative flex flex-1 flex-col items-center justify-center overflow-y-auto p-8">
-  <div class="flex w-full max-w-[30rem] flex-col">
-    <h1 class="text-ui-3xl font-normal tracking-tight text-foreground">
-      {$tx('launch.title', 'Connect a database')}
-    </h1>
-    <p class="mt-1 text-ui-sm text-muted-foreground text-pretty">
-      {$tx('launch.sub', 'Browse schemas, edit rows and run queries in one fast, native window.')}
-    </p>
+<!-- The same card as the connect page, so opening that page only puts the
+     cursor in the field. -->
+<ConnectCard>
+  {#snippet field()}
+    <button
+      type="button"
+      bind:this={connectBtn}
+      class="flex h-15 w-full cursor-text items-center gap-3 ps-5 pe-3 text-left text-ui-lg text-muted-foreground outline-none"
+      onclick={() => onnew(null)}
+    >
+      <Icon name="search" class="size-4.5 shrink-0" />
+      <span class="min-w-0 truncate">{$tx('launch.search', 'Search, or paste a connection string')}</span>
+    </button>
+  {/snippet}
 
-    <div class="mt-5 flex items-center gap-2">
-      <Button type="button" class="h-8 px-3.5 text-ui-sm font-medium" bind:ref={connectBtn} onclick={() => onnew(null)}>
-        <Plus class="size-3.5 shrink-0" />
-        {$tx('launch.newConnection', 'New connection')}
-      </Button>
-      <!-- A local file needs no form: pick where it goes (or which one) and it opens. -->
-      <Button type="button" variant="outline" class="h-8 px-3 text-ui-sm" title={$tx('launch.newSqlite.title', 'Create an empty SQLite database file and open it')} onclick={() => onfiledb('new')}>
-        {$tx('cmd.New SQLite database', 'New SQLite database')}
-      </Button>
-      <Button type="button" variant="ghost" class="h-8 px-3 text-ui-sm text-muted-foreground" title={$tx('launch.openFile.title', 'Open a SQLite or DuckDB file')} onclick={() => onfiledb('open')}>
-        {$tx('launch.openFile', 'Open file…')}
-      </Button>
-    </div>
-    <p class="mt-2 flex items-center gap-1.5 text-ui-xs text-muted-foreground">{$tx('launch.orPress', 'or press')} <Kbd command="palette.open" size="sm" /> {$tx('launch.forEverything', 'for everything else')}</p>
-
-    <!-- Recent: one line each, name first, where it lives muted beside it.
-         Two-line rows made five connections the whole page. -->
+  <div class="results overflow-y-auto overscroll-contain px-2 pb-2">
     {#if recentConnections.length}
-      <section class="mt-8" aria-labelledby="welcome-recent">
-        <div class="mb-1.5 flex items-center justify-between px-2.5">
-          <h2 id="welcome-recent" class="text-ui-xs font-medium text-muted-foreground">{$tx('sidebar.recent', 'Recent')}</h2>
-          <button type="button" class="text-ui-xs text-muted-foreground hover:text-foreground" onclick={() => onnew(null)}>
-            {$tx('launch.allConnections', 'All connections')}
-          </button>
-        </div>
-        <ul class="flex flex-col">
-          {#each recentConnections as conn (conn.id)}
-            {@const slot = savedConnections.indexOf(conn) + 1}
-            <li>
-              <button
-                type="button"
-                class="group flex h-10 w-full min-w-0 items-center gap-3 rounded-md px-2.5 text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring"
-                onclick={() => onopen(conn)}
-              >
-                <DbIcon id={providerOf(conn) ?? engineId(conn)} class={cn('size-4 shrink-0', engineTint(providerOf(conn) ?? engineId(conn)))} />
-                <span class="min-w-0 shrink truncate text-ui-sm text-foreground">{conn.name}</span>
-                <span class="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">{welcomeTarget(conn)}</span>
-                <span class="shrink-0 text-ui-xs tabular-nums text-muted-foreground group-hover:hidden group-focus-visible:hidden">{ago(conn.lastConnectedAt ?? 0)}</span>
-                <span class="hidden shrink-0 group-hover:inline-flex group-focus-visible:inline-flex">
-                  {#if slot > 0 && slot <= 9}<Kbd command={`connection.switchTo.${slot}`} size="sm" />{:else}<span class="text-ui-2xs text-foreground">{$tx('connection.connect', 'Connect')}</span>{/if}
-                </span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
-
-    <!-- Each engine opens its own form directly: naming the engine is the
-         first step of the wizard. -->
-    <section class="mt-8" aria-labelledby="welcome-engines">
-      <h2 id="welcome-engines" class="mb-1.5 px-2.5 text-ui-xs font-medium text-muted-foreground">{$tx('launch.startWith', 'Start with')}</h2>
-      <div class="grid grid-cols-2 gap-0.5 sm:grid-cols-3">
+      <h2 class="sr-only">{$tx('sidebar.recent', 'Recent')}</h2>
+      <ul>
+        {#each recentConnections as conn (conn.id)}
+          {@const slot = savedConnections.indexOf(conn) + 1}
+          <li>
+            <button type="button" class={cn(ROW, 'group')} onclick={() => onopen(conn)}>
+              <DbIcon id={providerOf(conn) ?? engineId(conn)} class={cn('size-4.5 shrink-0', engineTint(providerOf(conn) ?? engineId(conn)))} />
+              <span class="min-w-0 shrink truncate text-ui font-medium">{conn.name}</span>
+              <span class="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">{welcomeTarget(conn)}</span>
+              <span class="shrink-0 text-ui-xs tabular-nums text-muted-foreground group-hover:hidden group-focus-visible:hidden">{ago(conn.lastConnectedAt ?? 0)}</span>
+              <span class="hidden shrink-0 group-hover:inline-flex group-focus-visible:inline-flex">
+                {#if slot > 0 && slot <= 9}<Kbd command={`connection.switchTo.${slot}`} size="sm" />{:else}<span class="text-ui-2xs">{$tx('connection.connect', 'Connect')}</span>{/if}
+              </span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <!-- Nothing to go back to yet: each engine opens its own form. -->
+      <h2 class="sr-only">{$tx('launch.startWith', 'Start with')}</h2>
+      <div class="grid grid-cols-2 gap-x-1 sm:grid-cols-3">
         {#each [['postgres','PostgreSQL'],['mysql','MySQL'],['sqlite','SQLite'],['mongodb','MongoDB'],['redis','Redis'],['d1','Cloudflare D1']] as [id, label] (id)}
-          <button
-            type="button"
-            title="New {label} connection"
-            class="inline-flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 text-ui-sm text-foreground hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring"
-            onclick={() => onnew(id)}
-          >
-            <DbIcon {id} class={cn('size-4 shrink-0', engineTint(id))} />
-            <span class="truncate">{label}</span>
+          <button type="button" title="New {label} connection" class={ROW} onclick={() => onnew(id)}>
+            <DbIcon {id} class={cn('size-4.5 shrink-0', engineTint(id))} />
+            <span class="truncate text-ui">{label}</span>
           </button>
         {/each}
       </div>
-    </section>
+    {/if}
   </div>
 
-  <!-- The version and a way to check for a newer one: with no
-       connection open there is no sidebar, and so no update button. -->
-  <p class="absolute inset-x-0 bottom-6 flex items-center justify-center gap-2 text-ui-2xs text-muted-foreground">
-    {#if appVersion}
-      <span class="tabular-nums">v{appVersion}</span>
-      <span aria-hidden="true">·</span>
-    {/if}
-    <button
-      type="button"
-      disabled={checkingUpdate}
-      class="inline-flex items-center gap-1 text-foreground/80 underline-offset-4 transition-[color,scale] duration-[120ms] ease-[var(--ease-out)] hover:text-foreground hover:underline active:scale-[0.97] disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-      onclick={oncheckupdates}
-    >
-      <Icon name="refresh-cw" class={cn('size-3 shrink-0', checkingUpdate && 'animate-spin')} aria-hidden="true" />
-      {checkingUpdate ? $tx('launch.checking', 'Checking') : $tx('launch.checkUpdates', 'Check for updates')}
+  {#snippet bar()}
+    <!-- A local file needs no form: pick where it goes (or which one) and it opens. -->
+    <button type="button" class={PILL} title={$tx('launch.newSqlite.title', 'Create an empty SQLite database file and open it')} onclick={() => onfiledb('new')}>
+      <Icon name="plus" class="size-3.5 shrink-0" />{$tx('cmd.New SQLite database', 'New SQLite database')}
     </button>
-  </p>
-</div>
+    <button type="button" class={PILL} title={$tx('launch.openFile.title', 'Open a SQLite or DuckDB file')} onclick={() => onfiledb('open')}>
+      <Icon name="folder-open" class="size-3.5 shrink-0" />{$tx('launch.openFile', 'Open file…')}
+    </button>
+    <span class="flex-1"></span>
+    <Kbd command="palette.open" size="sm" class="pe-2" />
+  {/snippet}
+
+  {#snippet strip()}
+    <!-- The version and a way to check for a newer one: with no connection open
+         there is no sidebar, and so no update button. -->
+    <p class="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
+      {#if appVersion}<span class="tabular-nums">v{appVersion}</span><span aria-hidden="true">·</span>{/if}
+      <button
+        type="button"
+        disabled={checkingUpdate}
+        class="rounded-sm outline-none hover:text-foreground disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        onclick={oncheckupdates}
+      >{checkingUpdate ? $tx('launch.checking', 'Checking') : $tx('launch.checkUpdates', 'Check for updates')}</button>
+    </p>
+    <button type="button" class="ms-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-foreground/15 bg-foreground/[0.06] ps-3 pe-4 text-ui-sm font-medium text-foreground outline-none hover:bg-foreground/[0.11] aria-pressed:bg-foreground/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring" onclick={() => ontab('new')}>
+      <Icon name="plus" class="size-3.5 shrink-0" />{$tx('launch.newConnection', 'New connection')}
+    </button>
+  {/snippet}
+
+  {#snippet sources()}
+    <ConnectSources value="saved" counts={{ saved: savedConnections.length }} onpick={ontab} />
+  {/snippet}
+</ConnectCard>
+
+<style>
+  .results { height: var(--list-h); }
+</style>
