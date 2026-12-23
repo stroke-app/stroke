@@ -63,3 +63,33 @@ jobs:
       - name: The command
         working-directory: cli
         run: npm i --no-save ../sdk && npm test
+
+  # Real apps: each is installed, gets `stroke-studio init`, and is run as in
+  # development and then built and started.
+  apps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [next, svelte-kit, astro, nuxt, react-router, tanstack-start, solid-start, express, hono]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: pw, POSTGRES_DB: app }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:pw@127.0.0.1:5432/app
+    defaults:
+      run: { working-directory: sdk }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: node test/apps.mjs ${{ matrix.app }}
