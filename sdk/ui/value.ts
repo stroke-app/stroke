@@ -45,10 +45,17 @@ export function openValue(o: ValueBox): void {
   let open = true
   const card = o.long || o.locked
   const box = card ? make('div', 'edit long') : area
+  // A grid holds rows and cells, so for a screen reader the box is in one of each.
+  const line = make('div', 'eh')
+  const cell = make('div', 'eh')
+  line.setAttribute('role', 'row')
+  cell.setAttribute('role', 'gridcell')
+  line.append(cell)
+  cell.append(box)
   const shut = (keep: string | null | undefined, rows = 0, columns = 0) => {
     if (!open) return
     open = false
-    box.remove()
+    line.remove()
     o.done(o.locked ? undefined : keep, rows, columns)
   }
   if (card) {
@@ -99,7 +106,7 @@ export function openValue(o: ValueBox): void {
   })
   area.addEventListener('input', () => { fit(); o.input?.(area.value) })
   box.addEventListener('focusout', (e) => { if (!box.contains((e as FocusEvent).relatedTarget as Node | null)) shut(area.value) })
-  g.layer.append(box)
+  g.layer.append(line)
   area.focus({ preventScroll: true })
   fit()
   // At the end, to go on writing. Typing without opening the cell first replaces what is in it.

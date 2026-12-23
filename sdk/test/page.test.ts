@@ -87,6 +87,15 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
       await new Promise((r) => setTimeout(r, 25))
     }
   }
+  /** Rests the pointer on a spot until `fn` holds. Headless Firefox says now and then that a still pointer left the window, so it moves a little, as a hand does. */
+  async function rest(p: any, x: number, y: number, fn: () => unknown) {
+    let n = 0
+    await eventually(async () => {
+      await p.mouse.move(x + (n++ % 2), y)
+      await new Promise((r) => setTimeout(r, 120))
+      await fn()
+    })
+  }
 
   it('edits, undoes, reviews and saves', async () => {
     const { db, p, cell, shows, ready, done, get } = await open('?table=users')
@@ -532,8 +541,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.click('[role=tab]:has-text("Chart")')
     await p.waitForSelector('.chart svg .ln', { state: 'attached' })
     const box = await p.locator('.chart .line').boundingBox()
-    await p.mouse.move(box.x + 53, box.y + 50)
-    await eventually(async () => assert.match(await p.textContent('.chart .tip'), /2026-01-0134/))
+    await rest(p, box.x + 53, box.y + 50, async () => assert.match((await p.locator('.chart .tip').allTextContents()).join(), /2026-01-0134/))
     await run("select name, age - 3 as score from users where id < 7")
     await p.waitForSelector('.chart .bars')
     assert.deepEqual(await p.locator('.chart .bars b').allTextContents(), ['-2', '-1', '0', '1', '2', '3'])
@@ -613,8 +621,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ready()
     const asked: string[] = []
     p.on('request', (r: any) => { if (r.url().endsWith('/api/rows')) asked.push(r.postDataJSON().table) })
-    await p.hover('.side nav >> text=posts')
-    await eventually(async () => assert.deepEqual(asked, ['posts']))
+    const posts = (await p.locator('.side nav >> text=posts').boundingBox())!
+    await rest(p, posts.x + 5, posts.y + 5, () => assert.deepEqual(asked, ['posts']))
     await p.click('.side nav >> text=posts')
     await ready()
     assert.deepEqual(asked, ['posts'], 'the press uses the answer that is here')
@@ -658,7 +666,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.mouse.move(b.x + 10, b.y + 10)
     await p.mouse.down()
     const g = (await p.locator(`${view}.grid`).boundingBox())!
-    await p.mouse.move(b.x + 10, g.y + g.height + 40, { steps: 3 })
+    // Below the grid and still in the window: outside of it Firefox gives Playwright another position.
+    await p.mouse.move(b.x + 10, g.y + g.height + 15, { steps: 3 })
     await eventually(async () => assert.ok(await p.evaluate((s: string) => document.querySelector(s)!.scrollTop > 200, `${view}.grid`)))
     await p.mouse.up()
     assert.match(await p.textContent(`${view}footer`), /cells/)

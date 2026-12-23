@@ -216,6 +216,7 @@
   & :is(.gt, .gy) { padding: 0 5px; border-radius: 4px; color: #fff; font: 600 10px/15px var(--sans); white-space: nowrap; }
   & .gy { border-radius: 0 6px 6px; margin: 4px 0 0 4px; }
   /* On a cell and exactly as large, so the text doesn't move when it opens. */
+  & .eh { display: contents; }
   & .edit {
     position: absolute; z-index: 3; padding: 0 10px; font: var(--fs)/var(--row) var(--sans); font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--ring) 24%, var(--bg)); color: var(--text); caret-color: var(--ring); outline: 0; box-shadow: inset 0 -2px var(--ring); resize: none; overflow: hidden; white-space: pre; user-select: text; -webkit-user-select: text; &.num { padding-inline-end: 11px; text-align: end; }
     &.long {
