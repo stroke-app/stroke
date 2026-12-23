@@ -32,7 +32,11 @@ describe('connection strings', () => {
     // Pools that look like the one of mysql2, one connection, and a client that is a function.
     const f = () => {}
     await assert.rejects(info({ getConnection: f, query: f, end: f }), /don't know this database client/)
-    await assert.rejects(info({ getConnection: f, query: f, execute: f, batch: f }), /don't know this database client/)
+    // Clients whose driver can't be reached say what to pass instead.
+    await assert.rejects(info({ $queryRawUnsafe: f, $transaction: f }), /no driver adapter/)
+    await assert.rejects(info({ selectFrom: f, insertInto: f }), /Kysely/)
+    await assert.rejects(info({ from: f, rpc: f }), /connection string/)
+    await assert.rejects(info({ driver: {}, createQueryRunner: f, initialize: f, isInitialized: false }), /initialize\(\)/)
     await assert.rejects(info({ query: f, execute: f }), /one connection/)
     await assert.rejects(info(Object.assign(() => assert.fail('called'), { raw: f, client: {} })), /don't know this database client/)
   })

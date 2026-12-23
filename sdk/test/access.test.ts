@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
-import { createStudio, type QueryEvent, type StudioOptions } from '../src/index.ts'
+import { createReference, createStudio, type QueryEvent, type StudioOptions } from '../src/index.ts'
 
 const db = () => {
   const d = new DatabaseSync(':memory:')
@@ -189,5 +189,106 @@ describe('who gets in', () => {
     const code = await new Response(js.body!.pipeThrough(new DecompressionStream('gzip'))).text()
     assert.equal(await (await s.fetch(new Request(`http://localhost/a/b/studio/${name}`))).text(), code)
     assert.equal((await s.fetch(new Request('http://localhost/a/b/studio/studio-0000000000.js'))).status, 404)
+  })
+
+  it('lets people in by name, each with their own rights', async () => {
+    const users = [{ name: 'ana', password: 'correct horse', write: true }, { name: 'bo é', password: 'battery staple' }]
+    for (const [bad, says] of [[[{ name: '', password: '12345678' }], /name for each/], [[users[0], users[0]], /each name once \(ana\)/], [[{ name: 'ana', password: undefined }], /password of ana/], [[{ name: 'ana', password: 'short' }], /password of ana/], [[], /say who gets in/]] as const) assert.throws(() => make({ users: bad as any }), says)
+    assert.throws(() => make({ users, password: 'correct horse' }), /not both/)
+
+    const events: QueryEvent[] = []
+    const s = make({ users, name: 'Shop', onQuery: (e) => events.push(e) })
+    const first = await s.fetch(post('info'))
+    assert.equal(first.status, 401)
+    assert.deepEqual(await first.json(), { error: 'Sign in first.', login: 'name', title: 'Shop' })
+    const login = async (name: unknown, password: unknown, of = s) => { const r = await of.fetch(post('login', { name, password })); return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0] ?? '' } }
+    for (const [n, p] of [['ana', 'battery staple'], ['bo é', 'correct horse'], ['', 'correct horse'], [undefined, 'correct horse'], ['nobody', 'correct horse'], ['ana', undefined], ['ana', { a: 1 }]]) assert.equal((await login(n, p)).status, 401, String(n))
+    const ana = (await login('ana', 'correct horse')).cookie
+    const bo = (await login('bo é', 'battery staple')).cookie
+    const info = async (cookie: string, of = s) => { const r = await of.fetch(post('info', {}, { cookie })); return r.status === 200 ? (await r.json()) as any : null }
+    assert.deepEqual([(await info(ana)).user, (await info(ana)).readonly], ['ana', false])
+    assert.deepEqual([(await info(bo)).user, (await info(bo)).readonly], ['bo é', true])
+    const change = { changes: [{ op: 'insert', schema: 'main', table: 'users', values: { name: 'cy' } }] }
+    assert.equal((await s.fetch(post('save', change, { cookie: bo }))).status, 403)
+    assert.equal((await s.fetch(post('save', change, { cookie: ana }))).status, 200)
+    assert.equal(events.at(-1)!.user, 'ana')
+
+    // A cookie is for one person: the name in it can't be swapped, nor the time.
+    const [name, value] = ana.split('=') as [string, string]
+    const [until, , sign] = value.split('.') as [string, string, string]
+    const other = bo.split('=')[1]!.split('.')[1]
+    for (const v of [`${until}.${other}.${sign}`, `${Number(until) + 1}.${value.split('.')[1]}.${sign}`, `${until}..${sign}`, `1.${value.split('.')[1]}.${sign}`]) assert.equal(await info(`${name}=${v}`), null, v)
+    // Another password signs ana out and nobody else, and so does leaving the list.
+    const later = make({ users: [{ ...users[0]!, password: 'new password' }, users[1]!] })
+    assert.equal(await info(ana, later), null)
+    assert.equal((await info(bo, later)).user, 'bo é')
+    assert.equal(await info(ana, make({ users: [users[1]!] })), null)
+  })
+
+  it('counts wrong passwords for each name on its own', async () => {
+    const s = make({ users: [{ name: 'ana', password: 'correct horse' }, { name: 'bo', password: 'battery staple' }] })
+    const login = async (name: string, password: string) => (await s.fetch(post('login', { name, password }))).status
+    for (let i = 0; i < 10; i++) assert.equal(await login('ana', `guess ${i}`), 401)
+    assert.equal(await login('ana', 'correct horse'), 429)
+    assert.equal(await login('bo', 'battery staple'), 200, 'the others still get in')
+    for (let i = 0; i < 10; i++) assert.equal(await login('nobody', `guess ${i}`), 401)
+    assert.equal(await login('nobody', 'x'), 429, 'and a name that is not there acts the same')
+    for (let i = 0; i < 600; i++) await login(`n${i}`, 'x')
+    assert.equal(await login('one more', 'x'), 429)
+  })
+})
+
+describe('a reference', () => {
+  const docs = (o: object = {}, d = db()) => createReference({ db: d, auth: false, ...o } as any)
+  const ask = async (s: ReturnType<typeof docs>, name: string, body: unknown = {}, headers = {}) => { const r = await s.fetch(post(name, body, headers)); return { status: r.status, body: (await r.json()) as any } }
+  const users = { schema: 'main', table: 'users' }
+  const save = { changes: [{ op: 'delete', schema: 'main', table: 'users', key: { id: 1 } }] }
+
+  it('shows no rows unless it is told to, and never writes', async () => {
+    const d = db()
+    const s = docs({}, d)
+    const i = (await ask(s, 'info')).body
+    assert.deepEqual([i.readonly, i.bare, i.features.includes('query'), i.features.includes('save')], [true, true, false, false])
+    assert.equal((await ask(s, 'schema')).body.tables.find((t: any) => t.name === 'users').rows, null, 'not even how many')
+    for (const [n, b] of [['rows', { ...users, limit: 5 }], ['count', users], ['cell', { ...users, key: { id: 1 }, column: 'name' }], ['query', { sql: 'select 1' }], ['save', save]] as const) assert.equal((await ask(s, n, b)).status, 403, n)
+    assert.equal((await ask(s, 'nothing')).status, 404)
+    // Whatever else is asked for.
+    for (const o of [{ data: true }, { data: true, write: true, sql: true }, { data: true, write: true, auth: () => ({ write: true, user: 'ana' }) }]) {
+      const open = docs(o, d)
+      assert.equal((await ask(open, 'rows', { ...users, limit: 5 })).body.rows.length, 2)
+      for (const [n, b] of [['query', { sql: 'select 1' }], ['save', save], ['rows', { ...users, limit: 5, where: '1 = 1' }]] as const) assert.equal((await ask(open, n, b)).status, 403, n)
+    }
+    const named = docs({ data: true, users: [{ name: 'ana', password: 'correct horse', write: true }] }, d)
+    const cookie = (await named.fetch(post('login', { name: 'ana', password: 'correct horse' }))).headers.get('set-cookie')!.split(';')[0]!
+    assert.equal((await ask(named, 'save', save, { cookie })).status, 403)
+    await assert.rejects(named.call('save', save, { write: true }), /read-only/)
+    assert.equal(d.prepare('select count(*) n from users').get()!.n, 2)
+  })
+
+  it('says what the notes say', async () => {
+    const s = docs({ name: 'Shop', about: 'All of **it**.', notes: { users: 'People | all', 'users.name': 'As they\nwrite it', 'main.users.id': 'Counted' }, exclude: ['secrets'] })
+    assert.equal((await ask(s, 'info')).body.about, 'All of **it**.')
+    const { tables } = (await ask(s, 'schema')).body
+    assert.deepEqual(tables.map((t: any) => [t.name, t.comment, t.columns.map((c: any) => c.comment)]), [['users', 'People | all', ['Counted', 'As they\nwrite it']]])
+    const get = async (path: string, headers = {}) => { const r = await s.fetch(new Request(`http://localhost/docs/${path}`, { headers })); return [r.status, r.headers.get('content-type'), await r.text()] as const }
+    const [status, type, text] = await get('reference.md')
+    assert.deepEqual([status, type], [200, 'text/markdown; charset=utf-8'])
+    assert.match(text, /^# Shop\n\nSQLite [\d.]+, 1 table\.\n\nAll of \*\*it\*\*\.\n\n## users\n\nPeople \| all\n/)
+    assert.match(text, /\| `name` \| text \| Can be null\. As they write it \|/)
+    assert.ok(!/secrets/.test(text))
+  })
+
+  it('gives its text to a script that signs in', async () => {
+    const get = (s: ReturnType<typeof docs>, who?: string) => s.fetch(new Request('http://localhost/docs/reference.md', { headers: who ? { authorization: `Basic ${Buffer.from(who).toString('base64')}` } : {} }))
+    const s = docs({ auth: undefined, users: [{ name: 'ana', password: 'correct: horse' }] })
+    assert.equal((await get(s)).status, 401)
+    assert.equal((await get(s)).headers.get('www-authenticate'), 'Bearer', 'not Basic: a browser must not start to send it with every call')
+    assert.equal((await get(s, 'ana:wrong')).status, 401)
+    assert.equal((await get(s, 'ana:correct: horse')).status, 200)
+    for (let i = 0; i < 9; i++) await get(s, `ana:${i}`)
+    assert.equal((await get(s, 'ana:correct: horse')).status, 429, 'guessing here is counted too')
+    assert.equal((await get(docs({ auth: undefined, password: 'correct horse' }), 'x:correct horse')).status, 200)
+    // Only for the text: a call still needs the cookie.
+    assert.equal((await docs({ auth: undefined, password: 'correct horse' }).fetch(post('info', {}, { authorization: `Basic ${btoa('x:correct horse')}` }))).status, 401)
   })
 })

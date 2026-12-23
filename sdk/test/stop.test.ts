@@ -7,6 +7,7 @@ import mysql from 'mysql2/promise'
 import pg from 'pg'
 import postgres from 'postgres'
 import { createStudio } from '../src/index.ts'
+import { toNodeHandler } from '../src/integrations/node.ts'
 import { MARIA, MYSQL, PG } from './help.ts'
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -53,7 +54,7 @@ for (const [name, k] of Object.entries(kinds)) {
     }
 
     it('stops when the browser goes away', async () => {
-      const server = createServer((q, r) => studio.node(q, r)).listen(0)
+      const server = createServer((q, r) => toNodeHandler(studio)(q, r)).listen(0)
       const mark = `m${Math.random().toString(36).slice(2)}`
       const body = JSON.stringify({ sql: `select ${k.sleep} /* ${mark} */` })
       const q = request({ port: (server.address() as AddressInfo).port, path: '/api/query', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': body.length } })

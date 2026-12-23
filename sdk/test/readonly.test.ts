@@ -13,7 +13,7 @@ import postgresJs from 'postgres'
 import { mysql2 } from '../src/drivers/mysql.ts'
 import { pgPool, postgresJs as postgresJsDriver } from '../src/drivers/postgres.ts'
 import { createStudio } from '../src/index.ts'
-import { isCondition, kindOf, splitSql } from '../src/sql.ts'
+import { fill, isCondition, kindOf, splitSql } from '../src/sql.ts'
 import { MARIA, MYSQL, PG } from './help.ts'
 
 const table = `attack_${process.pid}`
@@ -105,5 +105,14 @@ describe('reading SQL', () => {
   it('keeps a condition inside its brackets', () => {
     for (const ok of ["a = ')'", '(a = 1) or (b = 2)', 'a = 1 -- note', "a = 'x;y'"]) assert.equal(isCondition(ok, 'postgres'), true, ok)
     for (const no of ['a = 1) or (1 = 1', 'a = 1; delete from x', "a = 'x", 'a = 1 /* x', '(a = 1']) assert.equal(isCondition(no, 'postgres'), false, no)
+  })
+})
+
+describe('values written into the SQL', () => {
+  it('go where a value goes, and not into quotes, names or comments', () => {
+    assert.equal(fill("select ?, '?' /* ? */ -- ?\n, `?`, ?", 'mysql', ["'a'", '2']), "select 'a', '?' /* ? */ -- ?\n, `?`, 2")
+    assert.equal(fill(`select $2, $1, $1, '$1', "$1", $a$ $1 $a$, /* $1 */ $12`, 'postgres', [...'abcdefghijkl']), `select b, a, a, '$1', "$1", $a$ $1 $a$, /* $1 */ l`)
+    assert.throws(() => fill('select $2', 'postgres', ['1']), /more places/)
+    assert.throws(() => fill('select ?, ?', 'mysql', ['1']), /more places/)
   })
 })

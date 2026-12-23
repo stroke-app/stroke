@@ -144,6 +144,7 @@ export function libsql(db: any): Driver {
   return {
     dialect: 'sqlite',
     host: 'libSQL',
+    apart: db.protocol !== 'file',
     async run(steps, { mode }) {
       if (mode === 'raw') {
         const out: Raw[] = []
@@ -181,6 +182,7 @@ export function d1(db: any): Driver {
     host: 'Cloudflare D1',
     version: 'SQLite',
     textOnly: true,
+    apart: true,
     async run(steps, { mode }) {
       if (mode === 'read') return Promise.all(steps.map(read))
       // One console statement: a batch would lose the names of its columns.
@@ -201,6 +203,43 @@ export function d1(db: any): Driver {
         if (/malformed JSON/.test(String(e))) throw new ExpectError(1, 0)
         throw e
       }
+    },
+  }
+}
+
+/** The storage of a Cloudflare Durable Object. Every run is a transaction, and one that only reads is undone. */
+export function durableObject(storage: any): Driver {
+  const undo = {}
+  const one = (s: Step): Raw => {
+    const cursor = storage.sql.exec(s.sql, ...bind(s.params))
+    const rows: Cell[][] = []
+    if (s.max !== 0) {
+      for (const r of cursor.raw()) {
+        rows.push(r.map(toCell))
+        if (rows.length === s.max) break
+      }
+    }
+    if (cursor.columnNames.length) return { columns: cursor.columnNames, types: [], rows, changed: null }
+    const changed = Number([...storage.sql.exec('SELECT changes()').raw()][0][0])
+    checkStep(s, changed)
+    return { columns: [], types: [], rows, changed }
+  }
+  return {
+    dialect: 'sqlite',
+    host: 'Durable Object',
+    version: 'SQLite',
+    apart: true,
+    async run(steps, { mode }) {
+      let out: Raw[] = []
+      try {
+        storage.transactionSync(() => {
+          out = steps.map(one)
+          if (mode === 'read') throw undo
+        })
+      } catch (e) {
+        if (e !== undo) throw e
+      }
+      return out
     },
   }
 }

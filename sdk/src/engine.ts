@@ -1,21 +1,14 @@
 /** Answers the page's calls from one database, whatever kind it is. */
 import type { Driver, Raw, RunOptions, Step } from './drivers/types.ts'
 import { catalogs, cell, count, highestRowid, indexes, insert, markCut, page, readIndexes, remove, sqliteCounts, update, version, type Table } from './dialects.ts'
-import type { Cell, Change, CountResult, Dialect, Info, QueryResult, RowsRequest, RowsResult, SchemaTable, Scope, Structure, Values } from './protocol.ts'
+import type { Cell, Change, CountResult, Dialect, Index, Info, QueryResult, RowsRequest, RowsResult, SchemaTable, Scope, Structure, Values } from './protocol.ts'
+import { StudioError } from './error.ts'
 import { isCondition, kindOf, splitSql } from './sql.ts'
 
 /** How long the catalog is trusted to check a call against. The page asks for a fresh one when it loads or reloads. */
 const FRESH = 30_000
 /** Counting more rows than this makes every page wait, so the planner's estimate stands in. */
 const EXACT = 100_000
-
-export class StudioError extends Error {
-  status: number
-  constructor(message: string, status = 400) {
-    super(message)
-    this.status = status
-  }
-}
 
 export interface EngineOptions {
   timeout: number
@@ -34,6 +27,7 @@ export interface Engine {
   info(): Promise<Pick<Info, 'engine' | 'database' | 'host' | 'version'>>
   schema(): Promise<{ tables: SchemaTable[] }>
   structure(b: Scope): Promise<Structure>
+  indexes(): Promise<{ indexes: Record<string, Index[]> }>
   rows(b: RowsRequest, signal?: AbortSignal): Promise<RowsResult & { total: null; estimated: boolean }>
   count(b: Scope & { exact?: boolean }, signal?: AbortSignal): Promise<CountResult>
   cell(b: { schema: string; table: string; key: Values; column: string }): Promise<{ value: Cell }>
@@ -119,8 +113,14 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
     },
     async structure(b: Scope): Promise<Structure> {
       const t = await table(b.schema, b.table)
-      const idx = readIndexes(d, (await run(indexes(d, t), 'read'))[0]!.rows)
-      return { columns: t.columns, indexes: idx, foreignKeys: t.foreignKeys }
+      const idx = readIndexes(d, (await one(indexes(d, t))).rows)
+      return { columns: t.columns, indexes: Object.values(idx)[0] ?? [], foreignKeys: t.foreignKeys }
+    },
+    async indexes() {
+      const [seen, r] = await Promise.all([load(), one(indexes(d))])
+      const all = readIndexes(d, r.rows)
+      // Only of the tables this studio shows.
+      return { indexes: Object.fromEntries([...seen.values()].map((t) => `${t.schema}.${t.name}`).filter((id) => all[id]).map((id) => [id, all[id]!])) }
     },
     async rows(b: RowsRequest, signal?: AbortSignal): Promise<RowsResult & { total: null; estimated: boolean }> {
       check(b)
@@ -186,6 +186,7 @@ export function createEngine(driver: Driver, o: EngineOptions): Engine {
         if (list.length > 1) throw new StudioError('This studio is read-only: run one statement at a time.')
         if (!kinds[0]!.reads) throw new StudioError('This studio is read-only: run SELECT, WITH, EXPLAIN or SHOW.', 403)
       }
+      if (driver.apart && kinds.some((k) => /^(begin|start|savepoint)$/.test(k.verb))) throw new StudioError('This database gets each statement on its own, so a transaction can\'t be opened here. Edits in the grid are saved together.')
       ran(list.map((s) => ({ sql: s.text })))
       const max = Math.min(o.maxRows, Math.max(1, Math.floor(Number(b.max)) || o.maxRows))
       const steps: Step[] = list.map((s, i) => ({ sql: s.text, ...(kinds[i]!.pages ? { max: max + 1 } : {}) }))

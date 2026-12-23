@@ -1,19 +1,22 @@
 /**
  * Two steps. The page (`ui/`) becomes one script and one style, compressed
- * into `src/ui.ts`. Then the package itself: `dist/index.js` for servers and
- * `dist/client.js` for sites that bring their own page.
+ * into `src/ui.ts`. Then the package itself: `dist/index.js` for servers, a file
+ * for each framework next to it, and `dist/client.js` for sites that bring
+ * their own page.
  */
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import zopfli from '@gfx/zopfli'
-import { transform } from 'lightningcss'
+import { Features, transform } from 'lightningcss'
 import { rolldown } from 'rolldown'
+import { colours } from './ui/look.ts'
 
 const dev = process.argv.includes('--dev')
 const read = (f) => readFileSync(new URL(f, import.meta.url))
 
-// Baseline of late 2024: `light-dark()` and nesting are in every browser since.
-const { code } = transform({ filename: 'style.css', code: read('ui/style.css'), minify: true, targets: { chrome: 123 << 16, firefox: 120 << 16, safari: (17 << 16) | (5 << 8) } })
+// Baseline of late 2024: `light-dark()` is in every browser since. Nesting is too, but browsers can't tell
+// from a nested `&:hover` whom it is for and try it on every element, so it is written out: styles take a third of the time.
+const { code } = transform({ filename: 'style.css', code: Buffer.from(read('ui/style.css').toString().replace('/* colours */', colours({}).map(([k, v]) => `${k}: ${v};`).join(' '))), minify: true, include: Features.Nesting, targets: { chrome: 123 << 16, firefox: 120 << 16, safari: (17 << 16) | (5 << 8) } })
 const css = code.toString()
 
 // Under a name of its own, so nothing takes it for a style sheet to process.
@@ -30,23 +33,33 @@ const { output } = await ui.generate({ format: 'esm', minify: !dev, codeSplittin
 const js = output[0].code.replace(/(\w?)\/\* @__PURE__ \*\/ /g, (_, word) => (word ? `${word} ` : ''))
 // The same gzip, packed harder: 4% smaller for a second of build time.
 const packed = Buffer.from(await zopfli.gzipAsync(Buffer.from(js), { numiterations: 15 }))
-const name = `studio-${createHash('sha256').update(js).digest('hex').slice(0, 10)}.js`
+const tag = (b) => createHash('sha256').update(b).digest('hex').slice(0, 10)
+const name = `studio-${tag(js)}.js`
+// The typefaces are a file of their own: a site that sets others never loads them, and `index.js` and `client.js` share it.
+const faces = { sans: read('ui/fonts/sans.woff2'), mono: read('ui/fonts/mono.woff2') }
+const fonts = (type) => `// Adwaita Sans and Adwaita Mono, from GNOME. SIL Open Font License 1.1: https://openfontlicense.org\n${Object.entries(faces).map(([k, b]) => `export const ${k}${type} = ${JSON.stringify(b.toString('base64'))}\n`).join('')}`
+writeFileSync(new URL('src/fonts.ts', import.meta.url), fonts(': string'))
 const hash = `sha256-${createHash('sha256').update(css).digest('base64')}`
 writeFileSync(new URL('src/ui.ts', import.meta.url), `// Written by build.mjs from ui/.
 export const css: string = ${JSON.stringify(css)}
 export const styleHash: string = ${JSON.stringify(hash)}
 export const js: string = ${JSON.stringify(packed.toString('base64'))}
 export const jsName: string = ${JSON.stringify(name)}
+export const fontNames: { sans: string; mono: string } = ${JSON.stringify(Object.fromEntries(Object.entries(faces).map(([k, b]) => [k, `studio-${k}-${tag(b)}.woff2`])))}
 `)
 if (process.argv.includes('--ui')) process.exit()
 
 rmSync(new URL('dist', import.meta.url), { recursive: true, force: true })
 const { build } = await import('tsdown')
+const apart = { name: 'fonts', resolveId: { filter: { id: /\/fonts\.ts$/ }, handler: () => ({ id: './fonts.js', external: 'relative' }) } }
+const integrations = readdirSync(new URL('src/integrations', import.meta.url)).filter((f) => f !== 'shared.ts').map((f) => [f.replace('.ts', ''), `src/integrations/${f}`])
 await build({
-  config: false, entry: { index: 'src/index.ts' }, outDir: 'dist', format: 'esm', platform: 'neutral', target: 'es2023', dts: { oxc: {} }, tsconfig: 'tsconfig.build.json', clean: false, minify: dev ? false : { compress: true, mangle: true, codegen: true }, logLevel: 'warn', fixedExtension: false,
+  plugins: [apart], config: false, entry: { index: 'src/index.ts', ...Object.fromEntries(integrations) }, outDir: 'dist', format: 'esm', platform: 'neutral', target: 'es2023', dts: { oxc: {} }, tsconfig: 'tsconfig.build.json', clean: false, minify: dev ? false : { compress: true, mangle: true, codegen: true }, logLevel: 'warn', fixedExtension: false,
   deps: { neverBundle: [/^node:/, /^bun:/, 'pg', 'postgres', 'mysql2', /^mysql2\//, 'better-sqlite3', /^@libsql\//] },
   outputOptions: { comments: { legal: false, annotation: true, jsdoc: false } },
 })
 await build({
-  platform: 'browser', plugins: [style], config: false, entry: { client: 'ui/client.ts' }, outDir: 'dist', format: 'esm', target: 'es2023', dts: { oxc: {} }, tsconfig: 'tsconfig.build.json', clean: false, minify: !dev, logLevel: 'warn', fixedExtension: false, deps: { alwaysBundle: [/.*/] },
+  platform: 'browser', plugins: [style, apart], config: false, entry: { client: 'ui/client.ts' }, outDir: 'dist', format: 'esm', target: 'es2023', dts: { oxc: {} }, tsconfig: 'tsconfig.build.json', clean: false, minify: !dev, logLevel: 'warn', fixedExtension: false, deps: { alwaysBundle: [/.*/] },
 })
+writeFileSync(new URL('dist/fonts.js', import.meta.url), fonts(''))
+copyFileSync(new URL('ui/fonts/LICENSE', import.meta.url), new URL('dist/fonts-LICENSE', import.meta.url))

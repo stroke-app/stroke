@@ -1,7 +1,7 @@
 {
   "name": "stroke-studio",
   "version": "0.1.0",
-  "description": "A database studio on a route of your own backend. Works with Hono, Express, Fastify, Next.js, Bun, Deno and Cloudflare Workers.",
+  "description": "A database studio on a route of your own backend. Works with Next.js, Hono, Express, Fastify, SvelteKit, Nuxt, Astro, Bun, Deno and Cloudflare Workers, and with the database client you already have.",
   "keywords": [
     "database",
     "studio",
@@ -10,10 +10,22 @@
     "mysql",
     "sqlite",
     "d1",
+    "neon",
+    "planetscale",
+    "turso",
+    "supabase",
+    "prisma",
+    "drizzle",
+    "typeorm",
+    "knex",
     "hono",
     "express",
     "fastify",
     "nextjs",
+    "sveltekit",
+    "nuxt",
+    "astro",
+    "mcp",
     "stroke"
   ],
   "license": "Apache-2.0",
@@ -38,6 +50,38 @@
       "types": "./dist/client.d.ts",
       "default": "./dist/client.js"
     },
+    "./next-js": {
+      "types": "./dist/next-js.d.ts",
+      "default": "./dist/next-js.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./fastify": {
+      "types": "./dist/fastify.d.ts",
+      "default": "./dist/fastify.js"
+    },
+    "./svelte-kit": {
+      "types": "./dist/svelte-kit.d.ts",
+      "default": "./dist/svelte-kit.js"
+    },
+    "./astro": {
+      "types": "./dist/astro.d.ts",
+      "default": "./dist/astro.js"
+    },
+    "./solid-start": {
+      "types": "./dist/solid-start.d.ts",
+      "default": "./dist/solid-start.js"
+    },
+    "./tanstack-start": {
+      "types": "./dist/tanstack-start.d.ts",
+      "default": "./dist/tanstack-start.js"
+    },
+    "./react-router": {
+      "types": "./dist/react-router.d.ts",
+      "default": "./dist/react-router.js"
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
@@ -58,7 +102,10 @@
   "peerDependencies": {
     "@electric-sql/pglite": ">=0.2",
     "@libsql/client": ">=0.14",
+    "@neondatabase/serverless": ">=1",
+    "@planetscale/database": ">=1",
     "better-sqlite3": ">=11",
+    "mariadb": ">=3",
     "mysql2": ">=3.9",
     "pg": ">=8.12",
     "postgres": ">=3.4"
@@ -70,7 +117,16 @@
     "@libsql/client": {
       "optional": true
     },
+    "@neondatabase/serverless": {
+      "optional": true
+    },
+    "@planetscale/database": {
+      "optional": true
+    },
     "better-sqlite3": {
+      "optional": true
+    },
+    "mariadb": {
       "optional": true
     },
     "mysql2": {
@@ -88,6 +144,8 @@
     "@gfx/zopfli": "^1.0.15",
     "@hono/node-server": "^2.1.13",
     "@libsql/client": "^0.18.0",
+    "@neondatabase/serverless": "^1.2.2",
+    "@planetscale/database": "^2.0.0",
     "@preact/signals": "^2.12.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
@@ -99,6 +157,7 @@
     "fastify": "^5.12.10",
     "hono": "^5.0.5",
     "lightningcss": "^1.33.0",
+    "mariadb": "^3.5.6",
     "mysql2": "^3.27.0",
     "pg": "^8.23.1",
     "postgres": "^4.3.0",

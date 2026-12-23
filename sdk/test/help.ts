@@ -9,7 +9,7 @@ export const MARIA = process.env.TEST_MARIA ?? ''
 export function client(options: StudioOptions, headers: Record<string, string> = {}, context?: unknown) {
   const studio = createStudio(options)
   const raw = (name: string, body: unknown = {}, more: Record<string, string> = {}) =>
-    studio.fetch(new Request(`http://localhost:3000/studio/api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...headers, ...more }, body: JSON.stringify(body) }), context)
+    studio.handler(new Request(`http://localhost:3000/studio/api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...headers, ...more }, body: JSON.stringify(body) }), context)
   const call = async (name: string, body: unknown = {}): Promise<any> => {
     const r = await raw(name, body)
     const data = (await r.json()) as any

@@ -302,14 +302,14 @@ const postgres: Catalog = {
   steps: [
     {
       sql: `select n.nspname, c.relname, c.relkind in ('v', 'm'),
-              case when c.relkind in ('r', 'p') then coalesce(nullif(c.reltuples, -1)::bigint, pg_stat_get_live_tuples(c.oid)) end
+              case when c.relkind in ('r', 'p') then coalesce(nullif(c.reltuples, -1)::bigint, pg_stat_get_live_tuples(c.oid)) end, obj_description(c.oid, 'pg_class')
             from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition and ${PG_SCHEMAS} and ${PG_OWN} order by 1, 2`,
     },
     {
       sql: `select n.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod), not a.attnotnull, coalesce(a.attnum = any(i.k), false),
               pg_get_expr(d.adbin, d.adrelid), a.attgenerated <> '' or a.attidentity = 'a',
-              case when t.typtype = 'e' then (select json_agg(e.enumlabel order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid) end
+              case when t.typtype = 'e' then (select json_agg(e.enumlabel order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid) end, col_description(c.oid, a.attnum)
             from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace join pg_type t on t.oid = a.atttypid
             left join ${PG_KEY} i on true left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
             where c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition and a.attnum > 0 and not a.attisdropped and ${PG_SCHEMAS} and ${PG_OWN} order by 1, 2, a.attnum`,
@@ -325,13 +325,14 @@ const postgres: Catalog = {
   ],
   read: ([t = [], c = [], f = []]) =>
     assemble(
-      t.map((r) => ({ schema: r[0] as string, name: r[1] as string, kind: r[2] ? 'view' : 'table', rows: num(r[3]), columns: [], foreignKeys: [] })),
-      c.map((r) => [r[0] as string, r[1] as string, column(r[2], r[3], r[4], r[5], r[6], r[7], r[8] ? json(r[8]) : undefined)]),
+      t.map((r) => ({ schema: r[0] as string, name: r[1] as string, kind: r[2] ? 'view' : 'table', rows: num(r[3]), ...said(r[4]), columns: [], foreignKeys: [] })),
+      c.map((r) => [r[0] as string, r[1] as string, column(r[2], r[3], r[4], r[5], r[6], r[7], r[8] ? json(r[8]) : undefined, r[9])]),
       f.map((r) => [r[0] as string, r[1] as string, { name: r[2] as string, refSchema: r[3] as string, refTable: r[4] as string, columns: json(r[5]), refColumns: json(r[6]) }]),
     ),
 }
 
-function column(name: unknown, type: unknown, nullable: unknown, primaryKey: unknown, dflt: unknown, generated: unknown, options?: string[]): Column {
+const said = (comment: unknown) => (comment ? { comment: String(comment) } : {})
+function column(name: unknown, type: unknown, nullable: unknown, primaryKey: unknown, dflt: unknown, generated: unknown, options?: string[], comment?: unknown): Column {
   return {
     name: String(name),
     type: String(type ?? ''),
@@ -340,14 +341,15 @@ function column(name: unknown, type: unknown, nullable: unknown, primaryKey: unk
     default: dflt == null ? null : String(dflt),
     ...(generated ? { generated: true } : {}),
     ...(options ? { options } : {}),
+    ...said(comment),
   }
 }
 
 const MY_SCHEMAS = `= coalesce(database(), table_schema) and table_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys')`
 const mysql: Catalog = {
   steps: [
-    { sql: `select table_schema, table_name, table_type like '%VIEW', table_rows from information_schema.tables where table_schema ${MY_SCHEMAS} order by 1, 2` },
-    { sql: `select table_schema, table_name, column_name, column_type, is_nullable = 'YES', column_key = 'PRI', column_default, extra from information_schema.columns where table_schema ${MY_SCHEMAS} order by 1, 2, ordinal_position` },
+    { sql: `select table_schema, table_name, table_type like '%VIEW', table_rows, case when table_type like '%VIEW' then '' else table_comment end from information_schema.tables where table_schema ${MY_SCHEMAS} order by 1, 2` },
+    { sql: `select table_schema, table_name, column_name, column_type, is_nullable = 'YES', column_key = 'PRI', column_default, extra, column_comment from information_schema.columns where table_schema ${MY_SCHEMAS} order by 1, 2, ordinal_position` },
     {
       sql: `select table_schema, table_name, constraint_name, referenced_table_schema, referenced_table_name, column_name, referenced_column_name
             from information_schema.key_column_usage where table_schema ${MY_SCHEMAS} and referenced_table_name is not null order by 1, 2, 3, ordinal_position`,
@@ -363,12 +365,12 @@ const mysql: Catalog = {
       fk[2].refColumns.push(r[6] as string)
     }
     return assemble(
-      t.map((r) => ({ schema: r[0] as string, name: r[1] as string, kind: r[2] ? 'view' : 'table', rows: num(r[3]), columns: [], foreignKeys: [] })),
+      t.map((r) => ({ schema: r[0] as string, name: r[1] as string, kind: r[2] ? 'view' : 'table', rows: num(r[3]), ...said(r[4]), columns: [], foreignKeys: [] })),
       c.map((r) => {
         const type = String(r[3])
         const options = /^enum\(/i.test(type) ? [...type.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1]!.replaceAll("''", "'")) : undefined
         // DEFAULT_GENERATED is a default that is an expression, not a computed column.
-        return [r[0] as string, r[1] as string, column(r[2], type, r[4], r[5], r[6] === 'NULL' ? null : r[6], /(VIRTUAL|STORED|PERSISTENT) GENERATED/i.test(String(r[7])), options)]
+        return [r[0] as string, r[1] as string, column(r[2], type, r[4], r[5], r[6] === 'NULL' ? null : r[6], /(VIRTUAL|STORED|PERSISTENT) GENERATED/i.test(String(r[7])), options, r[8])]
       }),
       [...fks.values()],
     )
@@ -376,11 +378,12 @@ const mysql: Catalog = {
 }
 
 const LITE = `type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' and name not like '\\_cf\\_%' escape '\\'`
+const LITE_M = LITE.replaceAll(' name', ' m.name')
 const sqlite: Catalog = {
   steps: [
     { sql: `select name, type = 'view', sql like 'create virtual%' from sqlite_master where ${LITE} order by name` },
-    { sql: `select m.name, c.name, c.type, c."notnull", c.pk, c.dflt_value, c.hidden from sqlite_master m join pragma_table_xinfo(m.name) c where m.${LITE.replaceAll(' name', ' m.name')} and c.hidden <> 1 order by m.name, c.cid` },
-    { sql: `select m.name, f.id, f."table", f."from", f."to" from sqlite_master m join pragma_foreign_key_list(m.name) f where m.${LITE.replaceAll(' name', ' m.name')} order by m.name, f.id, f.seq` },
+    { sql: `select m.name, c.name, c.type, c."notnull", c.pk, c.dflt_value, c.hidden from sqlite_master m join pragma_table_xinfo(m.name) c where m.${LITE_M} and c.hidden <> 1 order by m.name, c.cid` },
+    { sql: `select m.name, f.id, f."table", f."from", f."to" from sqlite_master m join pragma_foreign_key_list(m.name) f where m.${LITE_M} order by m.name, f.id, f.seq` },
   ],
   read: ([t = [], c = [], f = []]) => {
     const fks = new Map<string, [string, string, ForeignKey]>()
@@ -418,28 +421,32 @@ export function sqliteCounts(tables: Table[]): Step[] {
 }
 export const highestRowid = (t: Table): Step => ({ sql: `SELECT max(rowid) FROM ${dq(t.name)}` })
 
-export function indexes(d: Dialect, t: Table): Catalog['steps'] {
+/** The indexes of one table, or of all of them: schema, table, name, unique, primary, and the columns. */
+export function indexes(d: Dialect, t?: Table): Step {
   if (d === 'postgres')
-    return [{
-      sql: `select i.relname, x.indisunique, x.indisprimary, (select json_agg(coalesce(a.attname, pg_get_indexdef(x.indexrelid, k.o::int, true)) order by k.o) from unnest(x.indkey) with ordinality k(n, o) left join pg_attribute a on a.attrelid = t.oid and a.attnum = k.n and k.n > 0)
+    return {
+      sql: `select n.nspname, t.relname, i.relname, x.indisunique, x.indisprimary, (select json_agg(coalesce(a.attname, pg_get_indexdef(x.indexrelid, k.o::int, true)) order by k.o) from unnest(x.indkey) with ordinality k(n, o) left join pg_attribute a on a.attrelid = t.oid and a.attnum = k.n and k.n > 0)
             from pg_index x join pg_class t on t.oid = x.indrelid join pg_class i on i.oid = x.indexrelid join pg_namespace n on n.oid = t.relnamespace
-            where n.nspname = $1 and t.relname = $2 order by 3 desc, 1`,
-      params: [t.schema, t.name],
-    }]
+            where ${t ? 'n.nspname = $1 and t.relname = $2' : PG_SCHEMAS} order by 5 desc, 3`,
+      ...(t ? { params: [t.schema, t.name] } : {}),
+    }
   if (d === 'mysql')
-    return [{ sql: `select index_name, non_unique = 0, index_name = 'PRIMARY', coalesce(column_name, '(expression)') from information_schema.statistics where table_schema = ? and table_name = ? order by 3 desc, 1, seq_in_index`, params: [t.schema, t.name] }]
-  return [{ sql: `select l.name, l."unique", l.origin = 'pk', coalesce(i.name, '(expression)') from pragma_index_list(?) l join pragma_index_info(l.name) i order by 3 desc, 1, i.seqno`, params: [t.name] }]
+    return { sql: `select table_schema, table_name, index_name, non_unique = 0, index_name = 'PRIMARY', coalesce(column_name, '(expression)') from information_schema.statistics where ${t ? 'table_schema = ? and table_name = ?' : `table_schema ${MY_SCHEMAS}`} order by 5 desc, 3, seq_in_index`, ...(t ? { params: [t.schema, t.name] } : {}) }
+  return { sql: `select 'main', m.name, l.name, l."unique", l.origin = 'pk', coalesce(i.name, '(expression)') from sqlite_master m join pragma_index_list(m.name) l join pragma_index_info(l.name) i where m.${LITE_M}${t ? ' and m.name = ?' : ''} order by 5 desc, 3, i.seqno`, ...(t ? { params: [t.name] } : {}) }
 }
 
-export function readIndexes(d: Dialect, rows: Rows): Index[] {
-  if (d === 'postgres') return rows.map((r) => ({ name: String(r[0]), unique: !!r[1], primary: !!r[2], columns: json(r[3]) }))
-  const out = new Map<string, Index>()
+/** By `schema.table`. */
+export function readIndexes(d: Dialect, rows: Rows): Record<string, Index[]> {
+  const out = new Map<string, Map<string, Index>>()
   for (const r of rows) {
-    const name = String(r[0])
-    if (!out.has(name)) out.set(name, { name, unique: !!r[1], primary: !!r[2], columns: [] })
-    out.get(name)!.columns.push(String(r[3]))
+    const id = `${r[0]}.${r[1]}`
+    const name = String(r[2])
+    if (!out.has(id)) out.set(id, new Map())
+    const of = out.get(id)!
+    if (!of.has(name)) of.set(name, { name, unique: !!r[3], primary: !!r[4], columns: [] })
+    of.get(name)!.columns.push(...(d === 'postgres' ? json(r[5]) : [String(r[5])]))
   }
-  return [...out.values()]
+  return Object.fromEntries([...out].map(([k, v]) => [k, [...v.values()]]))
 }
 
 export const version: Record<Dialect, Step> = {

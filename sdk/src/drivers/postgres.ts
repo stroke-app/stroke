@@ -1,4 +1,5 @@
 import type { Cell } from '../protocol.ts'
+import { fill } from '../sql.ts'
 import { checkStep, exact, stopper, type Driver, type Raw, type RunOptions, type Step } from './types.ts'
 
 /** The built-in types worth a name in a result's header, as a table shows them. */
@@ -17,7 +18,7 @@ function fromText(oid: number, v: string | null): Cell {
   return v
 }
 
-interface Answer {
+export interface Answer {
   fields: { name: string; oid: number }[]
   rows: (string | null)[][]
   count: number | null
@@ -35,7 +36,7 @@ interface Conn {
   other?(): Promise<{ query(sql: string): Promise<unknown>; release(): void }>
 }
 
-const raw = (a: Answer): Raw => ({
+export const raw = (a: Answer): Raw => ({
   columns: a.fields.map((f) => f.name),
   types: a.fields.map((f) => NAMES[f.oid] ?? ''),
   rows: a.rows.map((r) => r.map((v, i) => fromText(a.fields[i]!.oid, v))),
@@ -148,12 +149,21 @@ export function pgPool(pool: any): Driver {
   }
 }
 
-/** The `postgres` package (postgres.js). */
+/** A value as Postgres reads it in SQL, whatever `standard_conforming_strings` is set to. */
+const literal = (v: unknown): string => {
+  if (v === null || v === undefined) return 'NULL'
+  const s = v instanceof Uint8Array ? `\\x${[...v].map((b) => b.toString(16).padStart(2, '0')).join('')}` : String(v)
+  const quoted = `'${s.replaceAll("'", "''")}'`
+  return s.includes('\\') ? ` E${quoted.replaceAll('\\', '\\\\')}` : quoted
+}
+
+/** The `postgres` package (postgres.js), and Bun's `SQL`, which copies it. */
 export function postgresJs(sql: any): Driver {
   const o = sql.options ?? {}
+  if (o.adapter && o.adapter !== 'postgres') throw new Error(`stroke-studio: Bun's SQL works here on Postgres. For ${o.adapter}, pass the address of the database, with ${o.adapter === 'sqlite' ? 'nothing to install' : 'mysql2 installed'}.`)
   return {
     dialect: 'postgres',
-    host: Array.isArray(o.host) ? o.host[0] : o.host,
+    host: Array.isArray(o.host) ? o.host[0] : (o.host ?? o.hostname),
     database: o.database,
     async run(steps, options) {
       const c = await sql.reserve()
@@ -169,7 +179,8 @@ export function postgresJs(sql: any): Driver {
         other: () => sql.reserve().then((k: any) => ({ query: (x: string) => k.unsafe(x), release: () => k.release() })),
         one: async (q, params = []) => {
           // Without this it sends a text with no parameters in the way that allows several statements.
-          const r = await c.unsafe(q, params, { simple: false }).raw()
+          // Bun has raw values as text only when there are none, and in a binary form otherwise.
+          const r = await (o.adapter ? c.unsafe(fill(q, 'postgres', params.map(literal)), [], { simple: false }) : c.unsafe(q, params, { simple: false })).raw()
           return {
             fields: (r.columns ?? []).map((f: any) => ({ name: f.name, oid: f.type })),
             rows: [...r].map((row: (Uint8Array | null)[]) => row.map((v) => (v === null ? null : new TextDecoder().decode(v)))),

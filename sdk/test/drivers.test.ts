@@ -2,9 +2,14 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
 import { mkdtempSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { SchemaTable } from '../src/protocol.ts'
+import { code, connect, CLIENTS, ops, typescript, type Client, type Op } from '../ui/samples.ts'
+import { info } from '../ui/state.ts'
+import { neonProxy, planetscaleApi } from './stands.ts'
 import { client, fresh, liteSeed, MARIA, mySeed, MYSQL, PG, pgSeed } from './help.ts'
 
 type Kind = 'postgres' | 'mysql' | 'sqlite'
@@ -60,6 +65,95 @@ if (process.env.TEST_D1) {
   }]
 }
 
+// The same database twice: what is under test, and a plain pool to fill it and look into it.
+const besides = async (uri: string, db: any, close: () => unknown = () => {}): Promise<Made> => {
+  const side = /^mysql/.test(uri) ? await my(uri) : await pgSide(uri)
+  return { ...side, db, close: async () => { await close(); await side.close() } }
+}
+async function pgSide(uri: string): Promise<Made> {
+  const db = new (await import('pg')).default.Pool({ connectionString: uri, max: 3 })
+  return { db, seed: async (s) => { for (const x of s) await db.query(x) }, ask: async (q) => (await db.query(q)).rows, close: () => db.end() }
+}
+const parts = (uri: string) => {
+  const u = new URL(uri)
+  return { host: u.hostname, port: Number(u.port), user: u.username, password: u.password, database: u.pathname.slice(1) }
+}
+Object.assign(makers, {
+  'neon over HTTP on pg': ['postgres', async () => {
+    const uri = await fresh(PG, 't_neon')
+    const { neon, neonConfig } = await import('@neondatabase/serverless')
+    const proxy = neonProxy(uri)
+    neonConfig.fetchFunction = proxy.fetch
+    return besides(uri, neon('postgres://user:pass@ep-one.eu.neon.tech/app'), proxy.close)
+  }],
+  'planetscale on MySQL': ['mysql', async () => {
+    const uri = await fresh(MYSQL, 't_studio_ps')
+    const { Client } = await import('@planetscale/database')
+    const api = planetscaleApi(uri)
+    return besides(uri, new Client({ url: 'https://u:p@aws.connect.psdb.cloud', fetch: api.fetch }), api.close)
+  }],
+  ...Object.fromEntries((['MySQL', 'MariaDB'] as const).map((on) => [`mariadb on ${on}`, ['mysql', async () => {
+    const uri = await fresh(on === 'MySQL' ? MYSQL : MARIA, 't_studio_maria')
+    const pool = (await import('mariadb')).createPool({ ...parts(uri), connectionLimit: 3, allowPublicKeyRetrieval: true })
+    return besides(uri, pool, () => pool.end())
+  }]])),
+} satisfies typeof makers)
+
+// Bun's own client: `ONLY=Bun bun test test/drivers.test.ts`.
+if (process.versions.bun) {
+  Object.assign(makers, { 'Bun SQL on pg': ['postgres', async () => {
+    const uri = await fresh(PG, 't_studio_bun')
+    const { SQL } = await import('bun' as string)
+    const db = new SQL(uri, { max: 3 })
+    return besides(uri, db, () => db.close())
+  }] })
+}
+
+// These are large, so they are not dependencies: TEST_MORE=<path to a node_modules with them> runs them too.
+if (process.env.TEST_MORE) {
+  const load = (name: string) => import(createRequire(`${process.env.TEST_MORE}/x.js`).resolve(name))
+  Object.assign(makers, {
+    'prisma on pg': ['postgres', async () => {
+      const uri = await fresh(PG, 't_prisma')
+      return besides(uri, new (await load('@prisma/adapter-pg')).PrismaPg({ connectionString: uri }))
+    }],
+    'prisma on MariaDB': ['mysql', async () => {
+      const uri = await fresh(MARIA, 't_studio_prisma')
+      return besides(uri, new (await load('@prisma/adapter-mariadb')).PrismaMariaDb({ ...parts(uri), connectionLimit: 3 }))
+    }],
+    'typeorm on pg': ['postgres', async () => {
+      const uri = await fresh(PG, 't_typeorm')
+      const source = await new (await load('typeorm')).DataSource({ type: 'postgres', url: uri }).initialize()
+      return besides(uri, source, () => source.destroy())
+    }],
+    'typeorm on MySQL': ['mysql', async () => {
+      const uri = await fresh(MYSQL, 't_studio_typeorm')
+      const source = await new (await load('typeorm')).DataSource({ type: 'mysql', url: uri }).initialize()
+      return besides(uri, source, () => source.destroy())
+    }],
+    'knex on pg': ['postgres', async () => {
+      const uri = await fresh(PG, 't_knex')
+      const knex = (await load('knex')).default({ client: 'pg', connection: uri, pool: { min: 0, max: 3 } })
+      return besides(uri, knex, () => knex.destroy())
+    }],
+    'knex on MySQL': ['mysql', async () => {
+      const uri = await fresh(MYSQL, 't_studio_knex')
+      const knex = (await load('knex')).default({ client: 'mysql2', connection: uri, pool: { min: 0, max: 3 } })
+      return besides(uri, knex, () => knex.destroy())
+    }],
+    'sequelize on pg': ['postgres', async () => {
+      const uri = await fresh(PG, 't_sequelize')
+      const db = new (await load('sequelize')).Sequelize(uri, { logging: false, pool: { max: 3 } })
+      return besides(uri, db, () => db.close())
+    }],
+    'sequelize on MySQL': ['mysql', async () => {
+      const uri = await fresh(MYSQL, 't_studio_sequelize')
+      const db = new (await load('sequelize')).Sequelize(uri, { logging: false, pool: { max: 3 } })
+      return besides(uri, db, () => db.close())
+    }],
+  } satisfies typeof makers)
+}
+
 async function my(uri: string, callbacks = false): Promise<Made> {
   const p = (await import('mysql2/promise')).default.createPool({ uri, connectionLimit: 3 })
   const db = callbacks ? (await import('mysql2')).default.createPool({ uri, connectionLimit: 3 }) : p
@@ -75,23 +169,29 @@ async function my(uri: string, callbacks = false): Promise<Made> {
 const only = process.env.ONLY
 for (const [name, [kind, make]] of Object.entries(makers)) {
   if (only && !name.includes(only)) continue
-  const missing = /MySQL/.test(name) ? !MYSQL && 'TEST_MYSQL' : /MariaDB/.test(name) ? !MARIA && 'TEST_MARIA' : /^(pg|postgres|drizzle)$/.test(name) && !PG && 'TEST_PG'
+  const missing = /MySQL/.test(name) ? !MYSQL && 'TEST_MYSQL' : /MariaDB/.test(name) ? !MARIA && 'TEST_MARIA' : /^(pg|postgres|drizzle)$| on pg$/.test(name) && !PG && 'TEST_PG'
   describe(name, { skip: missing ? `${missing} is not set` : false }, () => {
     let made: Made
     let call: ReturnType<typeof client>['call']
     let ro: ReturnType<typeof client>
+    let rw: ReturnType<typeof client>
+    let schema = kind === 'postgres' ? 'public' : 'main'
+    const T = { schema, table: 'users' }
     before(async () => {
       made = await make()
+      if (kind === 'mysql') T.schema = schema = Object.values((await made.ask('select database() as db'))[0]!)[0] as string
       await made.seed(kind === 'postgres' ? pgSeed : kind === 'mysql' ? mySeed : liteSeed)
-      call = client({ db: made.db, auth: false, write: true, timeout: 1500 }).call
+      rw = client({ db: made.db, auth: false, write: true, timeout: 1500 })
+      call = rw.call
       ro = client({ db: made.db, auth: false, timeout: 1500 })
     })
     const odd = kind === 'mysql' ? 'odd `name' : 'Odd "Name'
     const cd = kind === 'mysql' ? 'c`d' : 'c"d'
-    const schema = kind === 'postgres' ? 'public' : kind === 'mysql' ? 't_studio' : 'main'
-    const T = { schema, table: 'users' }
     const col = (r: any, n: string, i = 0) => r.rows[i][r.columns.indexOf(n)]
-    after(() => made.close())
+    after(async () => {
+      await Promise.all([ro.studio.close(), rw.studio.close()])
+      await made.close()
+    })
 
     it('says what it is', async () => {
       const i = await call('info')
@@ -115,6 +215,64 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       assert.deepEqual(tables.find((t: any) => t.name === odd).columns.filter((c: any) => c.primaryKey).map((c: any) => c.name), ['a b', cd])
       const s = await call('structure', T)
       assert.ok(s.indexes.some((i: any) => i.unique && i.columns[0] === 'email'))
+    })
+
+    it('knows every index, and what the comments say', async () => {
+      const { indexes } = await call('indexes')
+      const users = await call('structure', T)
+      assert.deepEqual(indexes[`${schema}.users`], users.indexes)
+      assert.ok(users.indexes.some((i: any) => i.primary) || kind === 'sqlite')
+      assert.ok(users.indexes.some((i: any) => i.unique && i.columns.join() === 'email'))
+      assert.deepEqual(indexes[`${schema}.${odd}`].find((i: any) => i.primary).columns, ['a b', cd])
+      if (kind === 'sqlite') return
+      await made.seed(kind === 'postgres'
+        ? ["comment on table nokey is 'It''s | odd'", "comment on column nokey.v is 'A value'"]
+        : ["alter table nokey comment 'It''s | odd'", "alter table nokey modify v int comment 'A value'"])
+      const { tables } = await call('schema')
+      const t = tables.find((x: any) => x.name === 'nokey')
+      assert.equal(t.comment, "It's | odd")
+      assert.equal(t.columns[0].comment, 'A value')
+      assert.ok(tables.filter((x: any) => x.name !== 'nokey').every((x: any) => !('comment' in x)), 'and nothing where there is none, such as on a view')
+    })
+
+    it('has code that runs, as SQL and from the driver', async () => {
+      info.value = await call('info')
+      const { tables } = await call('schema')
+      const of = (n: string): SchemaTable => tables.find((t: any) => t.name === n && t.schema === schema)
+      const Async = (async () => {}).constructor as any
+      // What each client's code calls its connection.
+      const driver = name === 'pg' || name === 'mysql2 on MySQL' ? 'pool' : /sqlite/.test(name) ? 'db' : ''
+      const run = async (c: Client, op: Op, t: string) => {
+        const text = code(c, op, of(t))
+        try {
+          return c === 'sql' ? (await call('query', { sql: text })).rows : await new Async(driver, `${text}\nreturn typeof rows !== 'undefined' ? rows : typeof row !== 'undefined' ? [row] : []`)(made.db)
+        } catch (e) {
+          throw new Error(`${text}\n${(e as Error).message}`)
+        }
+      }
+      for (const c of ['sql', ...(driver ? ['node'] : [])] as Client[]) {
+        // The view, since one number in the table is more than node:sqlite reads.
+        assert.equal((await run(c, 'read', c === 'sql' ? 'users' : 'v_users')).length, 10)
+        await run(c, 'insert', 'users')
+        const [ada] = await made.ask("select count(*) as n from users where email = 'ada@example.com'")
+        assert.equal(Number(ada.n), 1)
+        await made.seed(["delete from users where email = 'ada@example.com'"])
+        await run(c, 'update', 'users')
+        // One with a list of values where there is one: SQLite has none.
+        const [one] = await made.ask('select mood, email from users where id = 1')
+        assert.deepEqual([one.mood, one.email], kind === 'sqlite' ? ['ok', 'ada@example.com'] : ["it's bad", 'a@x.io'])
+        await made.seed(["update users set mood = 'ok', email = 'a@x.io' where id = 1"])
+        assert.deepEqual(ops(of('nokey')), ['read', 'insert'])
+        await run(c, 'insert', 'nokey')
+        await made.seed([kind === 'sqlite' ? 'delete from nokey where rowid > 2' : 'delete from nokey', ...(kind === 'sqlite' ? [] : ['insert into nokey values (1), (1)'])])
+        // Names that need quotes, and a key of two columns.
+        for (const op of ['read', 'update', 'delete'] as Op[]) await run(c, op, odd)
+      }
+      assert.deepEqual(ops(of('v_users')), ['read'])
+      // The others can't run here, but they have to be JavaScript.
+      for (const t of tables as SchemaTable[]) for (const [, c] of CLIENTS) if (!['sql', 'python'].includes(c)) for (const op of ops(t)) assert.doesNotThrow(() => new Async(code(c, op, t)), code(c, op, t))
+      assert.match(connect('drizzle'), kind === 'postgres' ? /node-postgres/ : kind === 'mysql' ? /mysql2/ : /better-sqlite3/)
+      assert.match(typescript(of('users')), kind === 'sqlite' ? /mood: string \| null/ : /mood: 'ok' \| 'it\\'s bad' \| null/)
     })
 
     it('gives values without loss, and cuts long ones', async () => {
@@ -257,7 +415,7 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       await made.seed(['insert into nokey values (9)', 'delete from nokey where v = 9'])
     })
 
-    if (kind !== 'sqlite' && name !== 'pglite') {
+    if (kind !== 'sqlite' && name !== 'pglite' && !/^planetscale/.test(name)) {
       it('stops a slow statement and keeps the pool clean', async () => {
         const slow = kind === 'mysql' ? 'select count(*) from information_schema.columns a, information_schema.columns b, information_schema.columns c' : 'select pg_sleep(5)'
         const t = Date.now()
@@ -265,7 +423,8 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
         assert.ok(Date.now() - t < 4000)
         if (kind === 'postgres') {
           await call('query', { sql: 'set search_path = other' })
-          await call('query', { sql: 'begin; delete from orders' })
+          // Where each statement has a session of its own, that would delete for good.
+          await (name.startsWith('neon') ? assert.rejects(call('query', { sql: 'begin; delete from orders' }), /on its own/) : call('query', { sql: 'begin; delete from orders' }))
           for (let i = 0; i < 4; i++) assert.match((await made.ask('show search_path'))[0].search_path, /public/)
         } else {
           await call('query', { sql: "set session sql_mode = 'ANSI'; set autocommit = 0; delete from orders" })

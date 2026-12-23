@@ -48,6 +48,10 @@ export interface Driver {
   version?: string
   /** No read-only mode in the database (D1): only what the statement's text says can be checked. */
   textOnly?: boolean
+  /** Each `raw` statement has a session of its own, as over HTTP, so a BEGIN would hold nothing together. */
+  apart?: boolean
+  /** The studio opened these connections itself, so `studio.close()` closes them. */
+  opened?: boolean
   close?(): Promise<void> | void
 }
 

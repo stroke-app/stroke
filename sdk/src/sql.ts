@@ -191,3 +191,22 @@ export function isCondition(sql: string, dialect: Dialect): boolean {
   // An unclosed quote or comment would eat the bracket after it, so a marker put after it has to come out as a token.
   return open === 0 && [...tokens(`${sql}\n)`, dialect)].at(-1)?.t === ')'
 }
+
+/** The SQL with `values` where its `?` are, or `$1` in Postgres. One in quotes or a comment is only text. */
+export function fill(sql: string, dialect: Dialect, values: readonly string[]): string {
+  if (!values.length) return sql
+  let out = ''
+  let from = 0
+  let n = 0
+  const mark = dialect === 'postgres' ? '$' : '?'
+  for (const { t, at } of tokens(sql, dialect)) {
+    if (t !== mark) continue
+    const nth = mark === '$' ? /^\d+/.exec(sql.slice(at + 1, at + 7))?.[0] : ''
+    if (nth === undefined) continue
+    const value = values[nth ? Number(nth) - 1 : n++]
+    if (value === undefined) throw new Error('There are more places for values in that than values.')
+    out += sql.slice(from, at) + value
+    from = at + 1 + nth.length
+  }
+  return out + sql.slice(from)
+}

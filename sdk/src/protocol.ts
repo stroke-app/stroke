@@ -28,6 +28,12 @@ export interface Info {
   signOut?: boolean
   quote?: string
   label?: string
+  /** What the app says about the database, in Markdown. */
+  about?: string
+  /** Rows can't be read here: a reference without `data`. */
+  bare?: boolean
+  /** The server also has files for agents, and an MCP server, next to the page. */
+  agents?: boolean
 }
 
 export interface TableRef {
@@ -36,6 +42,8 @@ export interface TableRef {
   kind: 'table' | 'view'
   /** An estimate for large tables; null when nobody knows without counting. */
   rows?: number | null
+  /** The comment in the database, or what the app's `notes` say. */
+  comment?: string
 }
 
 export interface Column {
@@ -48,6 +56,7 @@ export interface Column {
   generated?: boolean
   /** The values an enum allows. */
   options?: string[]
+  comment?: string
 }
 
 export interface ForeignKey {
@@ -148,6 +157,23 @@ export interface ErrorBody {
   position?: number
   hint?: string
   detail?: string
-  /** The page should ask for the password. */
-  login?: boolean
+  /** The page should ask for the password, or for a name with it. */
+  login?: boolean | 'name'
+  /** The studio's name, for the sign-in. */
+  title?: string
 }
+
+/** Every call there is: what goes in, and what comes back. */
+export interface Calls {
+  info: { body: object; result: Info }
+  schema: { body: object; result: { tables: SchemaTable[] } }
+  indexes: { body: object; result: { indexes: Record<string, Index[]> } }
+  structure: { body: { schema: string; table: string }; result: Structure }
+  rows: { body: RowsRequest; result: RowsResult }
+  count: { body: Scope & { exact?: boolean }; result: CountResult }
+  cell: { body: { schema: string; table: string; key: Values; column: string }; result: { value: Cell } }
+  /** With `dry`, what it would run, and nothing is saved. */
+  save: { body: { changes: Change[]; dry?: boolean }; result: { rowCount: number; sql?: string[] } }
+  query: { body: { sql: string; max?: number }; result: QueryResult }
+}
+export type CallName = keyof Calls
