@@ -858,8 +858,10 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     for (const name of ['t150', 't299', 't004']) {
       await p.click(`.side nav >> text=${name}`)
       await now(name)
-      const gap = await p.evaluate((id: string) => { const b = document.querySelector('.book')!; return b.querySelector(`[data-id="${id}"]`)!.getBoundingClientRect().top - b.getBoundingClientRect().top }, `t:main.${name}`)
-      assert.ok(Math.abs(gap - 1) <= 1.5, `${name} is ${gap} from the top`)
+      await eventually(async () => {
+        const gap = await p.evaluate((id: string) => { const b = document.querySelector('.book')!; return b.querySelector(`[data-id="${id}"]`)!.getBoundingClientRect().top - b.getBoundingClientRect().top }, `t:main.${name}`)
+        assert.ok(Math.abs(gap) <= 1.5, `${name} is ${gap} from the top`)
+      })
       assert.match(p.url(), new RegExp(`table=main.${name}$`))
     }
     const drawn = await p.locator('.book > section:has(h2)').count()
