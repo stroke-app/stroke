@@ -3,8 +3,12 @@
 A database studio on a route of your own backend. Browse and edit rows, run SQL, and see how the tables connect, at a path you choose, behind the sign-in you already have. The same package makes [a reference](#a-reference-for-the-database): pages that explain the database, with code to copy. Both have [files and an MCP server for agents](#for-agents).
 
 ```sh
-npm install stroke-studio
+npx stroke-studio init
 ```
+
+That finds your framework and your database client, writes the studio and its route, and puts a password in your env file. It changes no code you wrote: where a route is a line in your server, it prints the line. `--dry` shows what it would do, and `--path /admin/db` puts it somewhere else.
+
+By hand it is `npm install stroke-studio` and two files:
 
 ```ts
 // studio.ts
@@ -80,6 +84,8 @@ export default defineEventHandler((event) => studio.handler(toWebRequest(event),
 // server/routes/studio/index.ts
 export { default } from './[...path]'
 ```
+
+A build doesn't need the password on Next.js, Nuxt, Astro, React Router, TanStack Start and SolidStart. SvelteKit 3 wants every variable listed in `src/env.ts` to be set in a build too.
 
 Koa writes an answer of its own unless told not to:
 
@@ -392,9 +398,10 @@ const unmount = mountStudio(document.getElementById('studio')!, {
 npm run check   # types, with ts-rust
 npm test        # SQLite and PGlite, no setup
 npm run size    # fails when the page or the server goes over its limit
+DATABASE_URL=postgres://... node test/apps.mjs next astro   # real apps, built and used
 ```
 
-The code is in small files: `studio.ts` puts the parts together, `handler.ts` is HTTP, `calls.ts` decides who may do what, `engine.ts` runs it, `drivers/` has one file for each family of clients, and `integrations/` one for each framework.
+The code is in small files: `studio.ts` puts the parts together, `handler.ts` is HTTP, `calls.ts` decides who may do what, `engine.ts` runs it, `drivers/` has one file for each family of clients, `integrations/` one for each framework, and `init/` is the command.
 
 Set `TEST_PG`, `TEST_MYSQL` and `TEST_MARIA` to addresses of empty databases to test those too, and `TEST_PLAYWRIGHT` to a folder of `playwright-core` for the page itself. `TEST_MORE` is a `node_modules` with the ORMs and frameworks, and `TEST_D1` the path of Miniflare 4. What isn't set is skipped.
 

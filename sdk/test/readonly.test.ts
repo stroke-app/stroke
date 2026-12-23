@@ -42,7 +42,7 @@ const inMysql = [
 ]
 
 describe('a read-only studio', () => {
-  const uri = (u: string) => u.replace(/^mariadb:/, 'mysql:').replace(/\?.*/, '')
+  const uri = (u: string) => u.replace(/^mariadb:/, 'mysql:')
   for (const [name, open, schema, list, ready] of [
     ['pg', () => { const db = new pg.Pool({ connectionString: PG }); return { db, run: (s: string) => db.query(s).then((r) => r.rows), end: () => db.end() } }, 'public', inPostgres, PG],
     ['postgres.js', () => { const db = postgresJs(PG, { max: 2, onnotice() {} }); return { db, run: (s: string) => db.unsafe(s), end: () => db.end() } }, 'public', inPostgres, PG],
@@ -73,7 +73,7 @@ describe('a read-only studio', () => {
 it('sends one statement at a time even if the reader of SQL is wrong', { skip: !PG || !MYSQL }, async () => {
   const two = [{ sql: 'select 1; select 2' }]
   const read = { mode: 'read', timeout: 5000 } as const
-  const my = mysql.createPool({ uri: MYSQL.replace(/\?.*/, ''), multipleStatements: true })
+  const my = mysql.createPool({ uri: MYSQL, multipleStatements: true })
   const js = postgresJs(PG, { max: 1, onnotice() {} })
   const pool = new pg.Pool({ connectionString: PG })
   await assert.rejects(mysql2(my).run(two, read), /several statements/)

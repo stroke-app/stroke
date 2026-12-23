@@ -89,6 +89,9 @@ export interface ReferenceOptions<Context = any, Plugins extends readonly Studio
 }
 
 /** Refuses what would leave the studio open by mistake, when it is made and not when somebody asks. */
+/** Next.js runs every route while it builds, often on a machine that has no secrets. What it made there never serves anyone. */
+export const isBuilding = (): boolean => (globalThis as any).process?.env?.NEXT_PHASE === 'phase-production-build'
+
 export function checkAccess(options: Pick<StudioOptions, 'auth' | 'password' | 'users'>): void {
   const { auth, password, users } = options
   // A missing environment variable must not leave the studio open, so an

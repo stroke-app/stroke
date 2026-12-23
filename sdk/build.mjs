@@ -58,6 +58,10 @@ await build({
   deps: { neverBundle: [/^node:/, /^bun:/, 'pg', 'postgres', 'mysql2', /^mysql2\//, 'better-sqlite3', /^@libsql\//] },
   outputOptions: { comments: { legal: false, annotation: true, jsdoc: false } },
 })
+// The command, `npx stroke-studio init`.
+await build({
+  config: false, entry: { init: 'src/init/index.ts' }, outDir: 'dist', format: 'esm', platform: 'node', target: 'node20', dts: false, tsconfig: 'tsconfig.build.json', clean: false, minify: !dev, logLevel: 'warn', fixedExtension: false,
+})
 await build({
   platform: 'browser', plugins: [style, apart], config: false, entry: { client: 'ui/client.ts' }, outDir: 'dist', format: 'esm', target: 'es2023', dts: { oxc: {} }, tsconfig: 'tsconfig.build.json', clean: false, minify: !dev, logLevel: 'warn', fixedExtension: false, deps: { alwaysBundle: [/.*/] },
 })

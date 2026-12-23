@@ -3,7 +3,7 @@ import type { Caller, CoreApi } from './api.ts'
 import { CALLS, createDispatcher } from './calls.ts'
 import { AppError } from './error.ts'
 import { createHandler, type Handler } from './handler.ts'
-import { checkAccess, type ReferenceOptions, type StudioOptions } from './options.ts'
+import { checkAccess, isBuilding, type ReferenceOptions, type StudioOptions } from './options.ts'
 import type { Asker, PluginApi, StudioPlugin } from './plugins.ts'
 
 /** The studio's calls, and those its plugins add, for the app's own code. */
@@ -57,7 +57,13 @@ export function createReference<Context = any, const Plugins extends readonly St
 
 function create<Plugins extends readonly StudioPlugin[]>(given: StudioOptions<any, Plugins>, reference?: { data: boolean }): Studio<Plugins> {
   const options = settle(given, reference)
-  checkAccess(options)
+  try {
+    checkAccess(options)
+  } catch (error) {
+    if (!isBuilding()) throw error
+    const shut = async (): Promise<never> => { throw error }
+    return { handler: shut, fetch: shut, api: {} as StudioApi<Plugins>, call: shut, close: async () => {} }
+  }
   const rules = {
     write: options.write ?? false,
     sql: options.sql ?? !options.exclude?.length,
