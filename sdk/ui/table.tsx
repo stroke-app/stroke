@@ -6,12 +6,13 @@ import type { Cell, Column, Filter, FilterOp } from '../src/protocol.ts'
 import { copy, copyText, download, FORMATS, tableRef, writer, type Format } from './export.ts'
 import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './grid.ts'
 import type { CellRef } from './live.ts'
-import { Btn, Dialog, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
+import { Btn, Choose, Dialog, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
 import { LOST, Rows } from './rows.ts'
-import { api, activeId, complain, host, info, openTable, set, settings, toast, touched, write, read, type Tab } from './state.ts'
+import { api, activeId, complain, host, info, openTable, set, inspector, paging, toast, touched, write, read, type Tab } from './state.ts'
 import { loadFile, pickFile } from './import.tsx'
 import { Structure } from './structure.tsx'
 import { isBool, isText, pretty, tidy, truthy } from './text.ts'
+import { openValue } from './value.ts'
 
 const OPS: { op: FilterOp; label: string; sign: string }[] = [
   { op: 'contains', label: 'contains', sign: 'contains' },
@@ -47,6 +48,21 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     void m.reload(keep)
     return true
   }
+  /** To the page that starts after `from` rows. Edits belong to the rows on this one. */
+  const turn = (from: number) => {
+    if (!keepEdits()) return
+    void m.reload(false, Math.max(0, from))
+    grid.current!.root.focus({ preventScroll: true })
+  }
+  const refuse = () => toast('These rows are read-only', { detail: m.why })
+  const paged = useRef(paging.value)
+  useSignalEffect(() => {
+    const n = paging.value
+    if (paged.current === n) return
+    paged.current = n
+    // With edits, only when their rows are on the new page too. The next page turned to has the new size.
+    void m.reload(m.changes.peek() > 0, n ? Math.floor(m.from.peek() / n) * n : 0)
+  })
 
   useEffect(() => {
     const g = new Grid(holder.current!, {
@@ -63,7 +79,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       },
       edit: (p, box, key) => void edit(p, box, key),
       clear: (g) => {
-        if (!m.editable) return void toast(m.why)
+        if (!m.editable) return void refuse()
         const cells: [number, number, Cell][] = []
         each(g, (r, c) => {
           const col = column(c)
@@ -72,7 +88,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
         m.put(cells)
       },
       paste: (p, rows) => {
-        if (!m.editable) return void toast(m.why)
+        if (!m.editable) return void refuse()
         const cells: [number, number, Cell][] = []
         const one = rows.length === 1 && rows[0]!.length === 1
         // One value fills the selection; a block goes in from its corner.
@@ -92,10 +108,15 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
         if (mod && e.key === 'z') { m.undoLast(); return true }
         if (mod && (e.key === 'Backspace' || e.key === 'Delete')) { removeRows(); return true }
         if (mod && e.key === 'c' && copyCut()) return true
+        if (e.altKey && (e.key === 'PageDown' || e.key === 'PageUp') && paging.value) {
+          const to = m.from.value + (e.key === 'PageDown' ? 1 : -1) * paging.value
+          if (e.key === 'PageUp' ? to > -paging.value && m.from.value > 0 : !m.done) turn(to)
+          return true
+        }
         if (e.key === ' ' && p) {
           const c = grid.current!.order[p.c]!
           if (can && isBool(column(c))) m.put([[p.r, c, !truthy(m.cell(p.r, c))]])
-          else set({ inspector: !settings.value.inspector })
+          else set({ inspector: !inspector.value })
           return true
         }
         return false
@@ -113,9 +134,9 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     m.fresh.value
     const by = new Map(m.columns.map((c) => [c.name, c]))
     const refs = new Set(m.table?.foreignKeys.flatMap((f) => f.columns) ?? [])
-    const cols: GridColumn[] = m.names.map((name) => ({ name, type: tidy(by.get(name)?.type ?? ''), key: by.get(name)?.primaryKey, ref: refs.has(name), readonly: by.get(name)?.generated }))
+    const cols: GridColumn[] = m.names.map((name) => ({ name, type: tidy(by.get(name)?.type ?? ''), key: by.get(name)?.primaryKey, ref: refs.has(name), readonly: by.get(name)?.generated, comment: by.get(name)?.comment }))
     const g = grid.current!
-    g.setData(cols, { count: () => m.count_(), cell: (r, c) => m.cell(r, c), state: (r, c) => m.state(r, c), label: (r) => m.label(r), blank: (c) => blank(column(c)) }, m.kept)
+    g.setData(cols, { count: () => m.count_(), cell: (r, c) => m.cell(r, c), state: (r, c) => m.state(r, c), label: (r) => m.label(r), blank: (c) => blank(column(c)) }, m.kept, m.from.peek() > 0)
     const kept = read<string[]>(`${host.place}:hide:${tab.id}`, [])
     if (kept.length) g.setHidden((hidden.value = new Set(kept.map((n) => m.names.indexOf(n)).filter((i) => i >= 0))))
     g.setSort(m.sort.peek())
@@ -132,7 +153,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   useSignalEffect(() => {
     if (activeId.value === tab.id && view.value === 'rows') requestAnimationFrame(() => {
       const at = document.activeElement
-      if (at === document.body || at?.closest('.side nav,.tabs:not(:has([data-keys]))')) grid.current?.root.focus({ preventScroll: true })
+      if (at === document.body || at?.closest('.view[hidden],.side nav,.tabs:not(:has([data-keys]))')) grid.current?.root.focus({ preventScroll: true })
     })
   })
 
@@ -202,7 +223,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   async function edit(p: Pos, box: DOMRect, key?: string) {
     const c = grid.current!.order[p.c]!
     const col = column(c)
-    if (!m.editable && !(m.rows.length && key === undefined)) return void toast(m.why)
+    if (!m.editable && !(m.rows.length && key === undefined)) return void refuse()
     let v: Cell | undefined
     const now = m.hold(p.r)
     const put = (x: Cell) => { const r = now(); r < 0 ? complain('Not kept', LOST) : m.put([[r, c, x]]) }
@@ -221,54 +242,23 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
         ...(col?.nullable ? ['-' as const, { label: 'NULL', checked: v === null, run: () => put(null) }] : []),
       ], options.length > 8)
     }
-    const text = key ?? (v == null ? '' : pretty(show(v), col?.type))
-    const area = document.createElement('textarea')
-    area.autocomplete = 'off'
-    const long = text.includes('\n') || text.length * 7.4 > Math.max(260, box.width) || /json/i.test(col?.type ?? '')
-    area.className = `edit${long ? ' long' : ''}`
-    area.value = text
-    area.readOnly = locked
-    area.spellcheck = false
-    area.setAttribute('aria-label', `${m.names[c]}, row ${p.r + 1}`)
-    if (v == null) area.placeholder = 'NULL'
-    // A long value gets room, inside what is on screen.
-    const w = long ? Math.max(box.width, 380) : Math.max(box.width, 120)
-    const h = long ? 190 : box.height
-    const x = Math.min(box.x, Math.max(52, g.root.scrollLeft + g.root.clientWidth - w - 8))
-    const y = Math.min(box.y, Math.max(0, g.root.scrollTop + g.root.clientHeight - 32 - h - 8))
-    Object.assign(area.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` })
-    let open = true
+    const was = v == null ? '' : pretty(show(v), col?.type)
     m.type(now())
-    const finish = (keep: boolean, dr = 0, dc = 0) => {
-      if (!open) return
-      open = false
-      const t = area.value
-      area.remove()
-      live?.publish({ editing: null })
-      if (keep && !locked && (t !== text || key !== undefined)) put(value(c, t))
-      m.type(null)
-      g.root.focus({ preventScroll: true })
-      if (dr || dc) g.go({ r: p.r + dr, c: p.c + dc })
-    }
-    area.addEventListener('keydown', (e) => {
-      e.stopPropagation()
-      if (e.key === 'Escape') finish(false)
-      else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) finish(true, long && !(e.metaKey || e.ctrlKey) ? 0 : 1)
-      else if (e.key === 'Tab') finish(true, 0, e.shiftKey ? -1 : 1)
-      else if ((e.metaKey || e.ctrlKey) && e.key === 's') {
-        finish(true)
-        save()
-      }
-      else return
-      e.preventDefault()
+    openValue({
+      grid: g, at: box, name: m.names[c]!, type: tidy(col?.type ?? ''), text: key ?? was, label: `${m.names[c]}, row ${p.r + 1}`, end: g.numeric[c], locked, nullable: !!col?.nullable && v !== null,
+      long: key === undefined && (was.includes('\n') || was.length > 60 || /json/i.test(col?.type ?? '')),
+      placeholder: v == null ? 'NULL' : '',
+      input: (t) => { const r = ref(p); if (r) live?.publish({ editing: { ...r, value: t.slice(0, 200) } }) },
+      done: (t, dr, dc) => {
+        live?.publish({ editing: null })
+        if (t === null) put(null)
+        else if (t !== undefined && (t !== was || key !== undefined)) put(value(c, t))
+        m.type(null)
+        g.root.focus({ preventScroll: true })
+        if (dr || dc) g.go({ r: p.r + dr, c: p.c + dc })
+      },
+      save,
     })
-    area.addEventListener('input', () => { const r = ref(p); if (r) live?.publish({ editing: { ...r, value: area.value.slice(0, 200) } }) })
-    area.addEventListener('blur', () => finish(true))
-    g.layer.append(area)
-    area.focus({ preventScroll: true })
-    if (key === undefined && !long) area.select()
-    else area.setSelectionRange(area.value.length, area.value.length)
-    if (long) area.scrollTop = 0
   }
 
   const selected = () => {
@@ -276,7 +266,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     return g ? Array.from({ length: g.r1 - g.r0 + 1 }, (_, i) => g.r0 + i) : []
   }
   const removeRows = () => {
-    if (!m.editable) return void toast(m.why)
+    if (!m.editable) return void refuse()
     m.remove(selected())
   }
 
@@ -499,22 +489,23 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
                   <Btn icon="x" label="Remove the filter" onClick={() => dropFilter(i)} />
                 </span>
               ))}
-              <Btn icon="list-filter" label="Add a filter" onClick={(e) => menuUnder(e, () => m.columns.map((c) => ({ label: c.name, hint: tidy(c.type), run: () => newFilter(c.name) })), true)}>{m.filters.value.length ? '' : 'Filter'}</Btn>
+              <Btn icon="list-filter" class="line" label="Add a filter" onClick={(e) => menuUnder(e, () => m.columns.map((c) => ({ label: c.name, hint: tidy(c.type), run: () => newFilter(c.name) })), true)}>{m.filters.value.length ? '' : 'Filter'}</Btn>
             </>}
           </div>
           <span class="gap" />
-          {can && <Btn icon="plus" label="Add a row" onClick={() => { m.add(); grid.current!.root.scrollTop = 0; grid.current!.go({ r: 0, c: 0 }); grid.current!.root.focus() }}>Row</Btn>}
+          {can && <Btn icon="plus" class="line" label="Add a row" onClick={() => { m.add(); grid.current!.root.scrollTop = 0; grid.current!.go({ r: 0, c: 0 }); grid.current!.root.focus() }}>Row</Btn>}
           <Btn icon="columns-3" label="Columns" on={hidden.value.size > 0} onClick={(e) => menuUnder(e, () => m.names.map((name, c) => ({ label: name, checked: !hidden.value.has(c), stay: true, run: () => hide(c) })), m.names.length > 10)} />
           <Btn icon="download" label="Export and import" onClick={(e) => menuUnder(e, () => [{ title: total ? `All ${total.about ? 'about ' : ''}${plural(total.n, 'row')}${m.filters.value.length || m.search.value || m.where.value ? ' that match' : ''}` : 'All rows' }, ...FORMATS.map((f) => ({ label: f.label, run: () => void exportAll(f.id) })), ...(can && api.has('save') ? [{ title: 'Into this table' }, { label: 'Import CSV or JSON', icon: 'upload' as const, run: () => pickFile(m.schema, m.name) }] : [])])} />
           <Btn icon="refresh-cw" label="Reload" class={m.loading.value ? 'spin' : ''} onClick={() => reload(true)} />
-          <Btn icon="panel-right" label="Row details" combo="Space" on={settings.value.inspector} onClick={() => set({ inspector: !settings.value.inspector })} />
+          <Btn icon="panel-right" label="Row details" combo="Space" on={inspector.value} onClick={() => set({ inspector: !inspector.value })} />
         </>}
       </div>
       <div class="split" hidden={view.value !== 'rows'}>
         <div class="pane">
           <div class="holder" ref={holder} onDragOver={(e) => { if (can) e.preventDefault() }} onDrop={(e) => { const f = e.dataTransfer?.files[0]; if (!can || !f) return; e.preventDefault(); void loadFile(f, m.schema, m.name) }} />
           {m.error.value ? <div class="note bad"><Icon name="triangle-alert" /><pre>{m.error.value}</pre><Btn onClick={() => void m.reload(true)}>Try again</Btn></div>
-            : !m.loading.value && !m.count_() && <div class="note"><p>{m.filters.value.length || m.search.value || m.where.value ? 'Nothing matches.' : 'No rows yet.'}</p>{m.filters.value.length > 0 && <Btn onClick={() => { m.filters.value = []; void m.reload() }}>Clear the filters</Btn>}</div>}
+            : m.loading.value && !m.count_() ? <div class="ghosts" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <i key={i} style={{ width: `${38 + ((i * 37) % 45)}%` }} />)}</div>
+            : !m.count_() && <div class="note"><p>{m.filters.value.length || m.search.value || m.where.value ? 'Nothing matches.' : 'No rows yet.'}</p>{m.filters.value.length > 0 && <Btn onClick={() => { m.filters.value = []; void m.reload() }}>Clear the filters</Btn>}</div>}
           {n > 0 && <div class="savebar" role="status">
             <span><b>{n}</b> {n === 1 ? 'change' : 'changes'}</span>
             {api.has('save') && <Btn onClick={() => void api.save(m.pending(), true).then((r) => (review.value = r.sql ?? []), (e) => complain('Not possible', e))}>Review SQL</Btn>}
@@ -522,15 +513,14 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
             <Btn class="main" disabled={m.saving.value} onClick={save}>{m.saving.value ? 'Saving' : 'Save'} <kbd>{keys('Mod+S')}</kbd></Btn>
           </div>}
         </div>
-        {settings.value.inspector && <Inspector m={m} r={p ? p.r : loaded || m.added.length ? 0 : -1} />}
+        {inspector.value && <Inspector m={m} r={p ? p.r : loaded || m.added.length ? 0 : -1} />}
       </div>
       {view.value === 'structure' && <Structure schema={tab.schema} name={tab.name} />}
       {view.value === 'rows' && <footer>
-        <span class="num">{loaded.toLocaleString()}{total ? <> of {total.about && 'about '}{total.n.toLocaleString()}</> : m.done ? '' : ' loaded'}</span>
-        {total?.about && api.has('count') && <button type="button" class="link" onClick={() => void m.countAll()}>Count exactly</button>}
-        {m.why && <span class="why"><Icon name="lock" /> {m.why}</span>}
+        <Pager m={m} turn={turn} />
         <span class="gap" />
         <Selection grid={grid.current} p={p} />
+        {m.why && <button type="button" class="badge" title={m.why} onClick={refuse}><Icon name="lock" />Read-only</button>}
       </footer>}
       {pop.value && <FilterPop at={pop.value} draft={draft} columns={m.columns} close={() => (pop.value = null)} apply={(f) => applyFilter(f, pop.value!.i)} />}
       {review.value && <Dialog title="Review SQL" class="review" close={() => (review.value = null)}>
@@ -545,6 +535,27 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
 
 /** What a new row gets in a column nobody filled in. */
 const blank = (c?: Column) => (!c ? '' : c.generated ? 'computed' : c.default !== null || (c.primaryKey && /^integer$/i.test(c.type) && info.value?.engine === 'sqlite') ? 'default' : c.nullable ? 'NULL' : 'required')
+
+const SIZES = [['50', 50], ['100', 100], ['250', 250], ['500', 500], ['1,000', 1000], ['All, as I scroll', 0]] as const
+/** Which rows these are, and the way to the others. The buttons come first, so they stay under the pointer whatever the numbers are. */
+function Pager({ m, turn }: { m: Rows; turn: (from: number) => void }) {
+  const size = paging.value
+  const from = m.from.value
+  const n = m.rows.length
+  const total = m.total.value
+  const last = !!total && !total.about && from + n >= total.n
+  const of = total && <> of {total.about && api.has('count') ? <button type="button" class="link" title="Count exactly" onClick={() => void m.countAll()}>about {total.n.toLocaleString()}</button> : total.n.toLocaleString()}</>
+  return <>
+    {size > 0 && <span class="pages" role="group" aria-label="Pages">
+      <Btn icon="chevrons-left" label="First page" disabled={!from} onClick={() => turn(0)} />
+      <Btn icon="chevron-left" label="Previous page" combo="Alt+PageUp" onPointerEnter={() => m.peek(from - size)} disabled={!from} onClick={() => turn(from - size)} />
+      <Btn icon="chevron-right" label="Next page" combo="Alt+PageDown" onPointerEnter={() => !last && n >= size && m.peek(from + size)} disabled={last || n < size} onClick={() => turn(from + size)} />
+      <Btn icon="chevrons-right" label="Last page" disabled={last || !total || total.about} onClick={() => turn(Math.floor((total!.n - 1) / size) * size)} />
+    </span>}
+    <Choose label="Rows per page" now={size} of={SIZES} set={(page) => set({ page })}>{size ? <>{size.toLocaleString()}<span class="wide"> per page</span></> : 'All'}</Choose>
+    <span class="num at">{size && n ? `${(from + 1).toLocaleString()}-${(from + n).toLocaleString()}` : m.loading.value && !n ? '' : n.toLocaleString()}{of}</span>
+  </>
+}
 
 /** What is selected: how many cells, and their sum when they are numbers. */
 function Selection({ grid, p }: { grid: Grid | null; p: Pos | null }) {
@@ -606,18 +617,19 @@ function Field({ m, r, c, name }: { m: Rows; r: number; c: number; name: string 
   const st = m.state(r, c)
   const locked = !m.editable || !!col?.generated
   const text = v == null ? '' : pretty(show(v), col?.type)
-  const lines = Math.min(12, Math.max(1, text.split('\n').length, Math.ceil(text.length / 38)))
+  const tall = /json|xml|\[\]/i.test(col?.type ?? '')
+  const lines = Math.min(12, Math.max(1, text.split('\n').length, Math.ceil(text.length / (tall ? 38 : 24))))
   const box = useRef<HTMLTextAreaElement>(null)
   // Drawn again while someone types in it: what they typed stays.
   const typing = box.current && box.current === document.activeElement
   const now = useRef(() => r)
   return (
-    <label class={`f${st.includes('e') ? ' edited' : ''}`}>
-      <span><b class="mono">{name}</b><small>{tidy(col?.type ?? '')}</small>
-        {st.includes('c') && <button type="button" class="link" onClick={() => void m.whole(r, c).then(() => m.tick.value++, (e) => complain('Not loaded', e))}>Load all of it</button>}
-        {!locked && col?.nullable && v !== null && <button type="button" class="link" onClick={() => m.put([[r, c, null]])}>Set NULL</button>}</span>
+    <label class={`f${tall ? ' tall' : ''}${st.includes('e') ? ' edited' : ''}`}>
+      <b title={`${name}  ${tidy(col?.type ?? '')}`}>{name}</b>
       <textarea ref={box} class="box mono" autocomplete="off" rows={lines} spellcheck={false} value={typing ? box.current!.value : text} readOnly={locked || st.includes('c')} placeholder={v === undefined ? (col?.default ? `default: ${col.default}` : blank(col)) : v === null ? 'NULL' : ''}
         onFocus={() => { now.current = m.hold(r); m.type(r) }} onBlur={() => m.type(null)} onChange={(e) => { const t = e.currentTarget.value; if (t !== text) m.put([[now.current(), c, t === '' && col?.nullable && !isText(col) ? null : t]]) }} />
+      {st.includes('c') ? <button type="button" class="link more" onClick={() => void m.whole(r, c).then(() => m.tick.value++, (e) => complain('Not loaded', e))}>Load all of it</button>
+        : !locked && col?.nullable && v !== null && <button type="button" class="link" onClick={() => m.put([[r, c, null]])}>Set NULL</button>}
     </label>
   )
 }

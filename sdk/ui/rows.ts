@@ -1,12 +1,44 @@
 /** The rows of one table as the page holds them: loaded a part at a time, with edits kept apart until they are saved. */
-import { signal, type Signal } from '@preact/signals'
+import { batch, signal, type Signal } from '@preact/signals'
 import type { Cell, Change, Column, Filter, RowsRequest, SchemaTable, Sort, Values } from '../src/protocol.ts'
 import { ApiError } from './api.ts'
 import { plural } from './parts.tsx'
-import { api, complain, find, keyOf, learn, reloadTables, tables, toast, toasts, unsaved, type TableView } from './state.ts'
+import { api, complain, find, idOf, keyOf, learn, reloadTables, paging, tables, toast, toasts, tabs, unsaved, type TableView } from './state.ts'
 
 const FIRST = 100
 const NEXT = 400
+
+/* Rows asked for before they are needed: the table under the pointer, the page after this one. */
+type Answer = Awaited<ReturnType<typeof api.rows>>
+let ahead: { text: string; at: number; busy: AbortController; rows: Promise<Answer> } | null = null
+/** How old they may be when they are shown. */
+const FRESH = 5000
+/** Asks for them. One at a time: the pointer has moved on from what it asked for before, so that is called off, at the database too. */
+function early(o: RowsRequest): void {
+  const text = JSON.stringify(o)
+  if (ahead?.text === text && Date.now() - ahead.at < FRESH) return
+  ahead?.busy.abort()
+  const busy = new AbortController()
+  const mine = (ahead = { text, at: Date.now(), busy, rows: api.rows(o, busy.signal) })
+  mine.rows.catch(() => { if (ahead === mine) ahead = null })
+}
+/** Those, when they were asked for with the same words, or a new answer. */
+function ask(o: RowsRequest, signal: AbortSignal): Promise<Answer> {
+  const got = ahead
+  if (got?.text !== JSON.stringify(o) || Date.now() - got.at > FRESH) return api.rows(o, signal)
+  ahead = null
+  signal.addEventListener('abort', () => got.busy.abort(), { once: true })
+  return got.rows.catch(() => { signal.throwIfAborted(); return api.rows(o, signal) })
+}
+/** The first rows of a table that is likely to be opened next. Not of a view, which may take long to work out. */
+export function ready(t: SchemaTable): void {
+  if (t.kind !== 'table' || !api.has('filters') || tabs.value.some((x) => x.id === idOf(t.schema, t.name))) return
+  early(first(t.schema, t.name))
+}
+/** What a table's tab asks for when it opens. */
+export const first = (schema: string, table: string): RowsRequest => ({ schema, table, limit: paging.value || FIRST, sort: [] })
+/** They may have changed since. */
+export const forget = (): void => { ahead?.busy.abort(); ahead = null }
 
 export const LOST = 'That row is no longer in this list.'
 
@@ -19,6 +51,8 @@ export class Rows {
   /** `row,column` of values that are only here in part. */
   cut: Set<string> = new Set()
   done = false
+  /** How many rows come before this page. */
+  from: Signal<number> = signal(0)
   /** The last load kept its place in the list. */
   kept = false
   private busy: AbortController | null = null
@@ -84,11 +118,13 @@ export class Rows {
     }
   }
 
-  /** From the start. With `keep`, as many rows as there were, so the place in the list is still there. */
-  async reload(keep = false): Promise<void> {
+  /** From the start, or from row `from` on. With `keep`, the same page, or as many rows as there were, so the place in the list is still there. */
+  async reload(keep = false, from = keep && paging.value ? this.from.value : 0, again = false): Promise<void> {
     this.busy?.abort()
     const busy = (this.busy = new AbortController())
-    const limit = keep ? Math.min(1000, Math.max(FIRST, this.rows.length)) : FIRST
+    const page = paging.value
+    const limit = page || (keep ? Math.min(1000, Math.max(FIRST, this.rows.length)) : FIRST)
+    const turned = from !== this.from.value
     this.loading.value = true
     if (!this.columns.length) {
       try {
@@ -96,15 +132,18 @@ export class Rows {
       } catch { /* the rows say what is wrong */ }
     }
     try {
-      const r = await api.rows({ ...this.scope(), limit, sort: this.sort.value }, busy.signal)
+      const o = this.page(from, limit)
+      const r = await ask(o, busy.signal)
       if (busy.signal.aborted) return
+      // Past the end: rows were deleted, or the last page was full.
+      if (from && !r.rows.length) return void this.reload(false, again ? 0 : Math.max(0, from - limit), true)
       // Edits made while this was on its way belong to rows, not to places in the list.
       const held = [...new Set([...this.edits.keys(), ...this.gone])].filter((id) => id >= 0).map((id) => [id, this.keyText(this.rows[id]!)] as const)
       const now = new Map(r.rows.map((row, i) => [this.keyText(row, r.columns), i]))
       this.loading.value = false
       this.error.value = ''
       // A row may have sorted to where nothing is loaded. Better the list as it was than an edit thrown away.
-      this.stale = keep && (held.some((h) => !now.has(h[1])) || (!!this.typing && !now.has(this.typing)))
+      this.stale = held.some((h) => !now.has(h[1])) || (!!this.typing && !now.has(this.typing))
       if (this.stale) return void this.count(busy.signal)
       this.names = r.columns
       this.kept = keep
@@ -118,8 +157,9 @@ export class Rows {
       }
       this.cut = new Set((r.cut ?? []).map((x) => x.join()))
       this.done = r.rows.length < limit
-      this.fresh.value++
-      if (this.done) this.total.value = { n: r.rows.length, about: false }
+      batch(() => { this.from.value = from; this.fresh.value++ })
+      if (this.done) this.total.value = { n: from + r.rows.length, about: false }
+      else if (turned && !again && this.total.value) { /* counted already */ }
       else if (r.total != null) this.total.value = { n: r.total, about: !!r.estimated }
       else void this.count(busy.signal)
     } catch (e) {
@@ -131,6 +171,13 @@ export class Rows {
       if (this.busy === busy) this.busy = null
     }
   }
+  private page(from: number, limit: number): RowsRequest {
+    return { ...this.scope(), limit, ...(!from ? { sort: this.sort.value } : from === this.from.value + this.rows.length ? this.next(from) : { sort: this.sort.value, offset: from }) }
+  }
+  /** The page that starts after `from` rows, asked for before it is turned to. */
+  peek(from: number): void {
+    if (paging.value && from >= 0 && !this.busy && api.has('filters')) early(this.page(from, paging.value))
+  }
   /** Rows have other numbers now. What has none is gone, and new rows keep theirs. */
   private move(to: Map<number, number>) {
     this.edits = new Map([...this.edits].flatMap(([id, e]) => { return id < 0 ? [[id, e]] : to.has(id) ? [[to.get(id)!, e]] : [] }))
@@ -141,7 +188,7 @@ export class Rows {
 
   private async count(signal: AbortSignal) {
     if (!api.has('count')) return
-    this.total.value = null
+    if (!this.kept) this.total.value = null
     try {
       const c = await api.count(this.scope(), signal)
       if (!signal.aborted) this.total.value = { n: c.total, about: c.estimated }
@@ -157,7 +204,7 @@ export class Rows {
   }
 
   async more(): Promise<void> {
-    if (this.done || this.busy || this.error.value || this.loading.value) return
+    if (paging.value || this.done || this.busy || this.error.value || this.loading.value) return
     const busy = (this.busy = new AbortController())
     const from = this.rows.length
     try {
@@ -207,7 +254,7 @@ export class Rows {
   }
   label(r: number): string {
     const id = this.row(r)
-    return id < 0 ? '+' : (id + 1).toLocaleString()
+    return id < 0 ? '+' : String(id + 1 + this.from.value)
   }
   private keyFor(row: Cell[]): Values {
     return Object.fromEntries(this.key.map((k) => [k, row[this.names.indexOf(k)]]))
@@ -341,6 +388,7 @@ export class Rows {
     const changes = this.pending()
     if (!changes.length || this.saving.value) return false
     this.saving.value = true
+    forget()
     // What was wrong the last time is no longer news.
     toasts.value = toasts.value.filter((t) => !t.bad)
     const sent = new Map([...this.edits].map(([id, e]) => [id, { ...e }]))

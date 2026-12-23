@@ -29,6 +29,15 @@ export function Btn({ icon, label, combo, on, children, class: cls = '', ...rest
   )
 }
 
+/** Lays a sheet over the studio while something is dragged, so the pointer keeps its shape. Gives back what takes it away. */
+export function hold(near: Element, cursor: string): () => void {
+  const sheet = document.createElement('div')
+  sheet.className = 'held'
+  sheet.style.cursor = cursor
+  near.closest('.sk')!.append(sheet)
+  return () => sheet.remove()
+}
+
 export interface MenuItem {
   label: string
   icon?: IconName
@@ -52,6 +61,12 @@ export function menuUnder(e: { currentTarget: EventTarget | null }, items: () =>
   const b = (e.currentTarget as HTMLElement).getBoundingClientRect()
   const up = b.top > innerHeight * 0.6
   menu.value = { x: b.left, y: up ? b.top - 4 : b.bottom + 4, items, from: e.currentTarget as HTMLElement, search, up }
+}
+
+/** One of a few, in a menu under it. */
+export function Choose<const T extends string | number | undefined>({ label, now, of, set, children }: { label: string; now: T; of: readonly (readonly [string, T])[]; set: (v: T) => void; children?: ComponentChildren }): JSX.Element {
+  const text = of.find((o) => o[1] === now)?.[0]
+  return <button type="button" class="choose" aria-haspopup="menu" aria-label={children ? undefined : `${label}: ${text ?? now}`} title={children ? label : undefined} onClick={(e) => menuUnder(e, () => of.map(([l, v]) => ({ label: l, checked: v === now, run: () => set(v) })))}><span>{children ?? text ?? now}</span><Icon name="chevrons-up-down" /></button>
 }
 
 const typed = signal('')

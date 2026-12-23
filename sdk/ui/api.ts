@@ -17,19 +17,43 @@ export class ApiError extends Error {
   }
 }
 
-/** Calls `<base>/api/<name>` on the server that sent the page. `early`: answers already on their way, each used once. */
+/** What may be sent twice without doing anything twice. */
+const READS = /^(info|schema|tables|columns|structure|indexes|rows|count|cell)$/
+/** A wait that ends early when nobody is waiting any more. */
+const rest = (ms: number, signal?: AbortSignal) => new Promise<void>((done) => {
+  const t = setTimeout(done, ms)
+  signal?.addEventListener('abort', () => { clearTimeout(t); done() }, { once: true })
+})
+
+/**
+ * Calls `<base>/api/<name>` on the server that sent the page. `early`: answers
+ * already on their way, by call and body, each used once. A read that gets no
+ * answer, or a proxy's, is asked for twice more, a little later each time and
+ * never all at one moment. A write never is.
+ */
 export function http(base: string, headers: Record<string, string> = {}, early: Record<string, Promise<Response>> = {}): Transport {
   return async (name, body, signal) => {
+    const text = JSON.stringify(body)
+    let sent: Promise<Response> | undefined = early[name + text]
+    delete early[name + text]
     let r: Response
-    try {
-      const sent = early[name]
-      delete early[name]
-      r = await (sent ?? fetch(`${base}api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal }))
-    } catch (e) {
-      if (signal?.aborted) throw e
-      throw new ApiError("The server isn't answering.", 0, {}, true)
+    for (let again = READS.test(name) ? 2 : 0; ; again--) {
+      try {
+        r = await (sent ?? fetch(`${base}api/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: text, signal }))
+        if (!again || r.status < 502 || r.status > 504) break
+      } catch (e) {
+        if (signal?.aborted) throw e
+        if (!again) throw new ApiError("The server isn't answering.", 0, {}, true)
+      }
+      sent = undefined
+      await rest((3 - again) * 250 * (0.5 + Math.random()), signal)
     }
-    const data = await r.json().catch(() => ({}))
+    const data = await r.json().catch((e) => {
+      if (signal?.aborted) throw e
+      // Cut off on the way, or a page from something in between.
+      if (r.ok) throw new ApiError("The server's answer can't be read.", 0, {}, true)
+      return {}
+    })
     if (!r.ok) throw new ApiError(data.error || `The server answered ${r.status}.`, r.status, data)
     return data
   }

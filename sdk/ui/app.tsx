@@ -1,20 +1,26 @@
 /** The whole studio: sidebar, tabs, and whatever is open. */
-import { signal, useSignal, useSignalEffect } from '@preact/signals'
+import { effect, signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { SchemaTable } from '../src/protocol.ts'
 import { Diagram } from './diagram.tsx'
-import { Btn, Dialog, Icon, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
+import { Btn, Dialog, hold, Icon, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
 import type { IconName } from './icons.ts'
 import { loadQueries, savedQueries, SqlTab } from './sql.tsx'
+import { Customize } from './customize.tsx'
 import { copyText, typed } from './export.ts'
 import { Import, pickFile } from './import.tsx'
-import { active, activeId, api, close, complain, drop, failure, findRef, host, idOf, info, load, needsLogin, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, set, settings, tables, tabs, toast, toasts, unsaved, write, type Tab } from './state.ts'
+import { THEMES } from './look.ts'
+import { active, activeId, api, close, dressing, drop, failure, find as lookup, findRef, host, idOf, info, load, needsLogin, offline, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, drawn, openReference, set, settings, side, open as shown, signOut, tables, tabs, toast, toasts, touched, unsaved, write, type Tab } from './state.ts'
 import { TableTab } from './table.tsx'
-import { themeMenu, THEMES } from './theme.ts'
+import { Reference } from './reference.tsx'
+import { first, forget, ready } from './rows.ts'
+import { restyle } from './theme.ts'
 import { score } from './text.ts'
 
 const find = signal('')
+/** The schema in the sidebar is folded away. */
+const folded = signal(false)
 
 export function App(): JSX.Element {
   // Before the first paint, so what is known from the last visit doesn't move in a frame later.
@@ -24,13 +30,18 @@ export function App(): JSX.Element {
     const t = active.value
     write(`${host.place}:tabs`, { tabs: tabs.value, active: activeId.value }, 'sessionStorage')
     if (host.address) {
+      // The next visit asks for these before the script is here.
+      write(`${host.place}:first`, t?.kind === 'table' && !t.view ? first(t.schema, t.name) : null, 'sessionStorage')
       const u = new URL(location.href)
-      t?.kind === 'table' && !t.view ? u.searchParams.set('table', `${t.schema}.${t.name}`) : u.searchParams.delete('table')
+      const at = host.reference ? activeId.value.slice(2) : t?.kind === 'table' && !t.view ? `${t.schema}.${t.name}` : ''
+      at ? u.searchParams.set('table', at) : u.searchParams.delete('table')
       if (u.href !== location.href) history.replaceState(history.state, '', u)
       document.title = `${t ? `${label(t)} · ` : ''}${info.value.name || info.value.database}`
     }
     host.live?.publish({ tab: where(t), cell: null, pointer: null })
   })
+  useEffect(() => effect(() => { touched.value; forget() }), [])
+  useEffect(() => host.live?.onChanged(forget), [])
   useEffect(() => host.live?.onOpen((ref, by) => {
     const go = () => { const t = findRef(ref); if (t) { openTable(t.schema, t.name); toast(`${by} opened ${t.name}`) } return !!t }
     // A table made a moment ago isn't in the list yet.
@@ -42,6 +53,8 @@ export function App(): JSX.Element {
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName)
       if (mod && !e.shiftKey && e.code === 'KeyK') overlay.value = overlay.value === 'palette' ? null : 'palette'
       else if (document.querySelector('.sk dialog')) return
+      else if (mod && e.key === ',' && !host.fixed) dress()
+      else if (host.reference && e.altKey) return
       else if (mod && e.code === 'KeyB' && !typing) set({ sidebar: !settings.value.sidebar })
       else if (e.altKey && !mod && e.code === 'KeyN') api.has('query') && openSql()
       else if (e.altKey && !mod && e.code === 'KeyW') close(activeId.value)
@@ -52,7 +65,7 @@ export function App(): JSX.Element {
       } else if (e.key === '/' && !typing && !mod) {
         set({ sidebar: true })
         requestAnimationFrame(() => document.querySelector<HTMLElement>('.sk .side input')?.focus())
-      } else if (e.key === '?' && !typing && (e.target as HTMLElement)?.getAttribute?.('role') !== 'grid') overlay.value = 'keys'
+      } else if (e.key === '?' && !typing && (e.target as HTMLElement)?.getAttribute?.('role') !== 'grid') dressing.value = 'keys'
       else return
       e.preventDefault()
     }
@@ -70,24 +83,32 @@ export function App(): JSX.Element {
   const now = active.value
   return (
     <>
-      <div class={`app${settings.value.sidebar ? '' : ' closed'}`} style={{ '--side': `${settings.value.side}px` }}>
+      <div class={`app${shown.value ? '' : ' closed'}`}>
         <Side />
         <main>
           <h1 class="sr">{now ? label(now) : 'Studio'}</h1>
-          <Tabs />
+          {!host.reference && <Tabs />}
+          <div class="views">
+          {host.reference && info.value && <><div class="view" hidden={drawn.value}><Reference /></div>{drawn.value && <div class="view"><Diagram schema={schema.value} /></div>}</>}
           {tabs.value.map((t) => <Pane key={t.id} tab={t} />)}
-          {info.value && !tabs.value.length && <div class="note"><p>{tables.value.length ? 'Pick a table on the left.' : 'This database has no tables yet.'}</p>{api.has('query') && <Btn icon="terminal" onClick={() => openSql()}>Open the SQL console</Btn>}</div>}
+          {info.value && !host.reference && !tabs.value.length && <div class="note"><p>{tables.value.length ? 'Pick a table in the sidebar.' : 'This database has no tables yet.'}</p>{api.has('query') && <Btn icon="terminal" onClick={() => openSql()}>Open the SQL console</Btn>}</div>}
+          </div>
         </main>
       </div>
-      {needsLogin.value && <Dialog title="Signed out" close={() => (needsLogin.value = false)} class="again"><Login again /></Dialog>}
+      {needsLogin.value && <Dialog title="Signed out" close={() => (needsLogin.value = null)} class="again"><Login again /></Dialog>}
       {overlay.value === 'palette' && <Palette />}
-      {overlay.value === 'keys' && <Shortcuts />}
+      {dressing.value && <Customize />}
       <Import />
-      <Menu />
+      {/* A dialog stops the page behind it, so this one has the menu inside. */}
+      {!dressing.value && <Menu />}
       <Toasts />
     </>
   )
 }
+
+/** The tabs looked at last. These few are kept drawn, so going back is one frame; each one more would slow the scrolling of the one in front. */
+const warm = signal<string[]>([])
+effect(() => { const id = activeId.value; warm.value = [id, ...warm.peek().filter((x) => x !== id)].slice(0, 4) })
 
 /** A tab is made when it is first looked at, and stays while it is open, with its place and its edits. */
 function Pane({ tab }: { tab: Tab }) {
@@ -95,14 +116,18 @@ function Pane({ tab }: { tab: Tab }) {
   const on = activeId.value === tab.id
   seen.current ||= on
   if (!seen.current) return null
-  return <div class="view" hidden={!on} role="tabpanel" aria-label={label(tab)}>{tab.kind === 'table' ? <TableTab tab={tab} /> : tab.kind === 'sql' ? <SqlTab tab={tab} /> : <Diagram schema={tab.schema} />}</div>
+  return <div class={`view${on || warm.value.includes(tab.id) ? '' : ' far'}`} hidden={!on} role="tabpanel" aria-label={label(tab)}>{tab.kind === 'table' ? <TableTab tab={tab} /> : tab.kind === 'sql' ? <SqlTab tab={tab} /> : tab.kind === 'reference' ? <Reference /> : <Diagram schema={tab.schema} />}</div>
 }
 
-const label = (t: Tab) => (t.kind === 'table' ? t.name : t.kind === 'sql' ? t.title : `${t.schema} diagram`)
-const icon = (t: Tab): IconName => (t.kind === 'sql' ? 'terminal' : t.kind === 'diagram' ? 'workflow' : 'table')
+const label = (t: Tab) => (t.kind === 'table' ? t.name : t.kind === 'sql' ? t.title : t.kind === 'reference' ? 'Reference' : `${t.schema} diagram`)
+const icon = (t: Tab): IconName => (t.kind === 'sql' ? 'terminal' : t.kind === 'diagram' ? 'workflow' : t.kind === 'reference' ? 'book-open' : lookup(t.schema, t.name)?.kind === 'view' ? 'eye' : 'table')
+
+/** The least width of the sidebar, the one it starts with, and the most. */
+const WIDTH = [180, 240, 480] as const
 
 function Side() {
   const i = info.value
+  const name = i ? i.name || i.database : ''
   const list = useRef<HTMLDivElement>(null)
   const q = find.value.trim()
   const shown = tables.value.filter((t) => t.schema === schema.value)
@@ -114,7 +139,7 @@ function Side() {
     const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
     if (!d) return
     e.preventDefault()
-    const all = [...list.current!.querySelectorAll<HTMLElement>('button')]
+    const all = [...list.current!.querySelectorAll<HTMLElement>('button:not(.b)')]
     const at = all.indexOf(document.activeElement as HTMLElement)
     if (at + d < 0) return list.current!.parentElement!.querySelector('input')!.focus()
     all[at + d]?.focus()
@@ -122,56 +147,121 @@ function Side() {
   const row = (t: SchemaTable) => (
     <button key={idOf(t.schema, t.name)} type="button" data-id={idOf(t.schema, t.name)} title={t.name}
       // On press, not on release: the rows are asked for a tenth of a second earlier.
-      onMouseDown={(e) => { if (e.button === 0 && !e.shiftKey) openTable(t.schema, t.name) }} onClick={(e) => { if (!e.detail) openTable(t.schema, t.name) }}
+      onMouseDown={(e) => { if (e.button) return; if ((e.target as Element).closest('.more')) return void (e.preventDefault(), openMenu({ x: e.clientX, y: e.clientY + 8 }, () => tableMenu(t))); if (!e.shiftKey) openTable(t.schema, t.name) }} onClick={(e) => { if (!e.detail) openTable(t.schema, t.name) }}
       onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => tableMenu(t)) }}>
       <Icon name={t.kind === 'view' ? 'eye' : 'table'} /><span>{q && t.schema !== schema.value && <i>{t.schema}.</i>}{t.name}</span>{t.rows != null && <small class="num">{short(t.rows)}</small>}
+      {/* Not a button inside a button: the press is looked at above. */}
+      <Icon name="ellipsis" class="more" />
     </button>
   )
+  // One schema is open at a time, under its own name. Pressing the open one folds it.
+  const folder = (name: string) => {
+    const open = name === schema.value && !folded.value
+    return <h3 key={`:${name}`}><button type="button" aria-expanded={open} onClick={() => { folded.value = open; schemaPick.value = name }}><Icon name="chevron-right" /><span>{schemas.value.length > 1 ? name : 'Tables'}</span><small class="num">{tables.value.filter((t) => t.schema === name).length}</small></button>
+      {open && canDdl() && <Btn icon="plus" label="New table" onClick={newTable} />}
+      {open && <Btn icon="refresh-cw" label="Reload the table list" onClick={() => void reloadTables()} />}</h3>
+  }
   // The same rows until the tables change, and the open one marked by hand: with thousands of tables, opening one touches two.
-  const rows = useMemo(() => [plain.map(row), views.length > 0 && <h3>Views</h3>, views.map(row)], [tables.value, schema.value, q])
+  const rows = useMemo(() => q ? plain.map(row) : (schemas.value.length ? schemas.value : i ? [''] : []).map((s) => [folder(s), s === schema.value && !folded.value && [plain.map(row), views.map(row)]]), [tables.value, schema.value, folded.value, i, q])
   useLayoutEffect(() => {
     list.current!.querySelector('[aria-current]')?.removeAttribute('aria-current')
     list.current!.querySelector(`[data-id=${JSON.stringify(activeId.value)}]`)?.setAttribute('aria-current', 'page')
   }, [activeId.value, rows])
-  const size = (e: MouseEvent) => {
+  // While it is held only the frame moves, once for each picture on the screen. What it came to is kept when it is let go.
+  const size = (e: PointerEvent) => {
+    if (e.button) return
     e.preventDefault()
-    const x = e.clientX - settings.value.side
-    const go = (m: MouseEvent) => set({ side: Math.max(180, Math.min(480, m.clientX - x)) })
-    const up = () => { removeEventListener('mousemove', go); removeEventListener('mouseup', up) }
-    addEventListener('mousemove', go)
-    addEventListener('mouseup', up)
+    const app = (e.currentTarget as Element).closest<HTMLElement>('.app')!
+    const pane = app.querySelector<HTMLElement>('.side')!
+    const free = hold(app, 'col-resize')
+    const way = getComputedStyle(e.currentTarget as Element).left[0] === '-' ? -1 : 1
+    const from = side.value
+    const x0 = e.clientX
+    let x = x0
+    let frame = 0
+    let to = from
+    let shut = false
+    const draw = () => {
+      frame = 0
+      const w = from + (x - x0) * way
+      // Pushed well past its least width it goes away, and comes back when pulled out again.
+      shut = w < WIDTH[0] * 0.6
+      to = Math.abs(w - WIDTH[1]) < 6 ? WIDTH[1] : Math.round(Math.max(WIDTH[0], Math.min(WIDTH[2], w)))
+      pane.style.width = `${to}px`
+      app.classList.toggle('closed', shut)
+    }
+    const go = (m: PointerEvent) => { x = m.clientX; frame ||= requestAnimationFrame(draw) }
+    const up = (m: PointerEvent) => {
+      removeEventListener('pointermove', go)
+      removeEventListener('pointerup', up)
+      removeEventListener('pointercancel', up)
+      cancelAnimationFrame(frame)
+      if (m.type === 'pointerup') { x = m.clientX; draw() }
+      app.classList.remove('closed')
+      if (shut) pane.style.width = `${from}px`
+      free()
+      set(shut ? { sidebar: false } : { side: to })
+    }
+    addEventListener('pointermove', go)
+    addEventListener('pointerup', up)
+    addEventListener('pointercancel', up)
+  }
+  const sizeKey = (e: KeyboardEvent) => {
+    const d = e.key === 'ArrowRight' ? 16 : e.key === 'ArrowLeft' ? -16 : 0
+    if (!d) return
+    e.preventDefault()
+    set({ side: Math.max(WIDTH[0], Math.min(WIDTH[2], side.value + d)) })
+  }
+  // Rows of the table under the pointer are asked for before it is pressed.
+  const wait = useRef(0)
+  const near = (e: Event) => {
+    clearTimeout(wait.current)
+    const id = (e.target as Element).closest?.<HTMLElement>('button[data-id]')?.dataset.id
+    const t = id && id !== activeId.value && !host.reference ? tables.value.find((x) => idOf(x.schema, x.name) === id) : undefined
+    if (t) wait.current = window.setTimeout(() => ready(t), 45)
   }
   return (
-    <aside class="side" aria-label="Tables">
+    <aside class="side" aria-label="Tables" style={{ width: `${side.value}px` }}>
       <header>
-        {host.home ? <a href={host.home} aria-label="Stroke"><Mark /></a> : <Mark />}
+        {host.home && <a href={host.home} aria-label="Stroke"><Mark /></a>}
         <button type="button" class="db" title={i ? `${i.version}${i.host ? ` on ${i.host}` : ''}` : undefined} onClick={(e) => menuUnder(e, mainMenu)}>
-          <b>{i ? i.name || i.database : '\u00a0'}</b><Icon name="chevron-down" />
+          {!host.home && <i class="tile"><Icon name="database" /></i>}
+          <span><b>{name || '\u00a0'}</b><small>{i ? `${engine(i.version)}${i.shared ? ', shared with you' : i.host ? ` on ${i.host}` : ''}` : '\u00a0'}</small></span><Icon name="chevrons-up-down" />
         </button>
-        <Btn icon="panel-left" label="Hide the sidebar" combo="Mod+B" onClick={() => set({ sidebar: false })} />
+        <Btn icon="x" class="shut" label="Close the sidebar" onClick={() => set({ sidebar: false })} />
       </header>
-      <label class="field"><Icon name="search" /><input autocomplete="off" placeholder="Find a table" aria-label="Find a table" value={find.value} spellcheck={false} onInput={(e) => (find.value = e.currentTarget.value)}
+      <label class="field"><Icon name="search" /><input autocomplete="off" placeholder="Search tables" aria-label="Find a table" value={find.value} spellcheck={false} onInput={(e) => (find.value = e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && hits[0] && q) { openTable(hits[0].schema, hits[0].name); find.value = ''; e.currentTarget.blur() }
           else if (e.key === 'Escape') { find.value = ''; e.currentTarget.blur() }
           else if (e.key === 'ArrowDown') { e.preventDefault(); list.current!.querySelector('button')?.focus() }
         }} /><kbd>/</kbd></label>
-      {schemas.value.length > 1 && <button type="button" class="schema" onClick={(e) => menuUnder(e, () => schemas.value.map((s) => ({ label: s, hint: String(tables.value.filter((t) => t.schema === s).length), checked: s === schema.value, run: () => (schemaPick.value = s) })), schemas.value.length > 8)}><small>Schema</small><span>{schema.value}</span><Icon name="chevron-down" /></button>}
-      {i?.shared && <p class="quiet">Shared with you{i.readonly && ', read-only'}</p>}
-      <nav ref={list} onKeyDown={move}>
+      <div class="acts">
+        {host.reference && <button type="button" disabled={!i} aria-current={!drawn.value && !activeId.value ? 'page' : undefined} onClick={() => openReference()}><Icon name="book-open" /><span>Overview</span></button>}
+        {(i ? api.has('query') : !host.reference) && <button type="button" disabled={!i} onClick={() => openSql()}><Icon name="terminal" /><span>SQL console</span><kbd>{keys('Alt+N')}</kbd></button>}
+        {host.live?.text && <button type="button" onClick={openShared}><Icon name="terminal" /><span>Shared console</span></button>}
+        {(!i || api.has('schema')) && <button type="button" disabled={!i} aria-current={drawn.value ? 'page' : undefined} onClick={() => openDiagram(schema.value)}><Icon name="workflow" /><span>Diagram</span></button>}
+        {(!i || api.has('schema')) && !host.reference && <button type="button" disabled={!i} onClick={() => openReference()}><Icon name="book-open" /><span>Reference</span></button>}
+      </div>
+      <nav ref={list} onKeyDown={move} onPointerOver={near} onPointerLeave={near} onFocusCapture={near}>
         {!i && Array.from({ length: 9 }, (_, n) => <p key={n} class="ghost" style={{ width: `${40 + ((n * 29) % 45)}%` }} />)}
         {rows}
         {i && !hits.length && <p class="quiet">{q ? 'No table matches.' : 'No tables here.'}</p>}
       </nav>
       <div class="foot">
-        {(!i || api.has('query')) && <button type="button" disabled={!i} onClick={() => openSql()}><Icon name="terminal" /><span>SQL console</span><kbd>{keys('Alt+N')}</kbd></button>}
-        {host.live?.text && <button type="button" onClick={openShared}><Icon name="terminal" /><span>Shared console</span></button>}
-        {(!i || api.has('schema')) && <button type="button" disabled={!i} onClick={() => openDiagram(schema.value)}><Icon name="workflow" /><span>Diagram</span></button>}
+        {!host.fixed && <button type="button" onClick={dress} title={`Settings (${keys('Mod+,')})`} aria-label="Settings"><Icon name="settings" /><span>Settings</span></button>}
+        <span class="gap" />
+        {i?.readonly && <span class="badge"><Icon name="lock" />Read-only</span>}
+        <Btn icon="keyboard" label="Keyboard shortcuts" combo="?" onClick={() => (dressing.value = 'keys')} />
       </div>
-      <div class="size" onMouseDown={size} onDblClick={() => set({ side: 240 })} />
+      <div class="size" role="separator" aria-orientation="vertical" aria-label="Width of the sidebar" aria-valuenow={side.value} aria-valuemin={WIDTH[0]} aria-valuemax={WIDTH[2]} tabIndex={0} onPointerDown={size} onKeyDown={sizeKey} onDblClick={() => set({ side: WIDTH[1] })} />
     </aside>
   )
 }
+
+/** `PostgreSQL` of `PostgreSQL 17.2 on x86_64`. */
+const engine = (version = '') => /^[A-Za-z]+/.exec(version)?.[0] ?? ''
+const dress = () => { dressing.value = 'look' }
 
 /** Commands that change the database are written for you, not run. */
 const ddl = (text: string, title: string) => () => openSql(`${text}\n`, title)
@@ -185,6 +275,7 @@ const canDdl = () => !!api?.canEdit && api.has('query') && /postgres|mysql|sqlit
 const tableMenu = (t: SchemaTable): MenuEntry[] => [
   { label: 'Open', icon: 'table', run: () => openTable(t.schema, t.name) },
   ...(api.has('query') ? [{ label: 'Query it', icon: 'terminal' as const, run: () => openSql(`select *\nfrom ${typed(t.schema, t.name)}\nlimit 100;\n`, t.name) }] : []),
+  ...(api.has('schema') && !host.reference ? [{ label: 'Show in the reference', icon: 'book-open' as const, run: () => openReference(t) }] : []),
   { label: 'Copy name', icon: 'copy', run: () => copyText(t.name) },
   ...(api.has('save') && t.kind === 'table' ? [{ label: 'Import CSV or JSON', icon: 'upload' as const, run: () => pickFile(t.schema, t.name) }] : []),
   ...(canDdl() ? [
@@ -197,23 +288,14 @@ const tableMenu = (t: SchemaTable): MenuEntry[] => [
     { label: `Drop the ${t.kind}`, bad: true, run: ddl(`drop ${t.kind} ${typed(t.schema, t.name)};`, `Drop ${t.name}`) },
   ] : []),
 ]
-async function signOut() {
-  try {
-    await api.send('logout', {})
-    for (const k of Object.keys(sessionStorage)) if (k.startsWith(`${host.place}:`)) sessionStorage.removeItem(k)
-    location.reload()
-  } catch (e) {
-    complain('Not signed out', e)
-  }
-}
 const mainMenu = (): MenuEntry[] => [
   { title: [info.value?.version, info.value?.host].filter(Boolean).join(' on ') || 'Not connected' },
   ...(info.value?.user ? [{ title: `Signed in as ${info.value.user}` }] : []),
   { label: 'Go to anything', icon: 'search', hint: keys('Mod+K'), run: () => (overlay.value = 'palette') },
   { label: 'Reload the table list', icon: 'refresh-cw', run: () => void reloadTables() },
   ...(canDdl() ? [{ label: 'New table', icon: 'plus' as const, run: newTable }] : []),
-  { label: 'Theme', icon: 'palette', run: () => openMenu({ x: 12, y: 48 }, themeMenu) },
-  { label: 'Keyboard shortcuts', icon: 'keyboard', hint: '?', run: () => (overlay.value = 'keys') },
+  ...(host.fixed ? [] : [{ label: 'Settings', icon: 'settings' as const, hint: keys('Mod+,'), run: dress }]),
+  { label: 'Keyboard shortcuts', icon: 'keyboard', hint: '?', run: () => (dressing.value = 'keys') },
   ...(host.links ?? []).map((l) => ({ label: l.label, icon: 'arrow-up-right' as const, run: () => void open(l.href, '_blank', 'noopener') })),
   ...(info.value?.signOut ? ['-' as const, { label: 'Sign out', icon: 'log-out' as const, run: () => void signOut() }] : []),
   ...(host.leave ? ['-' as const, { label: host.leave.label, icon: 'log-out' as const, run: host.leave.run }] : []),
@@ -243,7 +325,7 @@ function Tabs() {
   ]
   return (
     <div class="tabs">
-      {!settings.value.sidebar && <Btn icon="panel-left" label="Show the sidebar" combo="Mod+B" onClick={() => set({ sidebar: true })} />}
+      <Btn icon="panel-left" label={`${shown.value ? 'Hide' : 'Show'} the sidebar`} combo="Mod+B" onClick={() => set({ sidebar: !settings.value.sidebar })} />
       <div class="strip" role="tablist" aria-label="Open tabs" ref={strip} onKeyDown={move} onMouseDownCapture={() => delete strip.current!.dataset.keys} onWheel={(e) => { if (!e.deltaX) strip.current!.scrollLeft += e.deltaY }}>
         {tabs.value.map((t) => (
           <div key={t.id} class="t" data-on={t.id === activeId.value || undefined} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id) } }} onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => menu(t)) }}>
@@ -255,6 +337,7 @@ function Tabs() {
       </div>
       {api?.has('query') && <Btn icon="plus" label="New SQL console" combo="Alt+N" onClick={() => openSql()} />}
       <span class="gap" />
+      {offline.value && <span class="badge spin" role="status"><Icon name="refresh-cw" />Reconnecting</span>}
       <People />
       <Btn icon="search" class="go" label="Go to anything" combo="Mod+K" onClick={() => (overlay.value = 'palette')} />
     </div>
@@ -299,11 +382,16 @@ function Palette() {
   const acts: Entry[] = [
     ...(api?.has('query') ? [{ label: 'New SQL console', icon: 'terminal' as const, run: () => openSql() }] : []),
     { label: `Diagram of ${schema.value}`, icon: 'workflow', run: () => openDiagram(schema.value) },
+    { label: host.reference ? 'Overview' : 'Reference', icon: 'book-open', run: () => openReference() },
     { label: 'Reload the table list', icon: 'refresh-cw', run: () => void reloadTables() },
-  ...(canDdl() ? [{ label: 'New table', icon: 'plus' as const, run: newTable }] : []),
-    { label: 'Keyboard shortcuts', icon: 'keyboard', run: () => (overlay.value = 'keys') },
+    ...(canDdl() ? [{ label: 'New table', icon: 'plus' as const, run: newTable }] : []),
+    { label: 'Keyboard shortcuts', icon: 'keyboard', run: () => (dressing.value = 'keys') },
     { label: settings.value.sidebar ? 'Hide the sidebar' : 'Show the sidebar', icon: 'panel-left', run: () => set({ sidebar: !settings.value.sidebar }) },
-    ...THEMES.map((t): Entry => ({ label: `Theme: ${t.label}`, icon: 'palette', run: () => set({ theme: t.id }) })),
+    ...(host.fixed ? [] : [
+      { label: 'Settings', icon: 'settings' as const, run: dress },
+      ...([['Light', 'light'], ['Dark', 'dark'], ['Same as the system', undefined]] as const).map(([l, mode]): Entry => ({ label: `Mode: ${l}`, icon: 'palette', run: () => restyle({ mode }) })),
+      ...Object.entries(THEMES).map(([id, t]): Entry => ({ label: `Theme: ${t.label}`, icon: 'palette', run: () => restyle({ theme: id as keyof typeof THEMES, light: {}, dark: {} }) })),
+    ]),
     ...schemas.value.filter((x) => x !== schema.value).map((x): Entry => ({ label: `Schema: ${x}`, icon: 'list-tree', run: () => (schemaPick.value = x) })),
     ...(host.leave ? [{ label: host.leave.label, icon: 'log-out' as const, run: host.leave.run }] : []),
   ]
@@ -339,47 +427,40 @@ function Palette() {
         {found.map((f, n) => <button key={n} id={`sk-f${n}`} type="button" role="option" tabIndex={-1} aria-selected={n === i} onMouseMove={() => (at.value = n)} onClick={() => { shut(); f.run() }}><Icon name={f.icon} /><span>{f.label}</span>{f.note && <small>{f.note}</small>}</button>)}
         {!found.length && <p class="quiet">Nothing matches.</p>}
       </div>
+      <div class="tips" aria-hidden="true"><span><kbd>↑↓</kbd>Move</span><span><kbd>↵</kbd>Open</span><span><kbd>Esc</kbd>Close</span></div>
     </Dialog>
   )
 }
 const entry = (t: SchemaTable, many: boolean): Entry => ({ label: t.name, note: many ? t.schema : t.kind === 'view' ? 'view' : t.rows != null ? short(t.rows) : undefined, icon: t.kind === 'view' ? 'eye' : 'table', run: () => openTable(t.schema, t.name) })
-
-const KEYS: [string, [string, string][]][] = [
-  ['Anywhere', [['Mod+K', 'Go to anything'], ['/', 'Find a table'], ['Mod+B', 'Show or hide the sidebar'], ['Alt+N', 'New SQL console'], ['Alt+W', 'Close the tab'], ['Alt+1', 'First tab, and so on to 9'], ['Alt+[', 'Tab before, and ] for the next']]],
-  ['Rows', [['↵', 'Edit the cell'], ['Space', 'Row details, or flip a true or false'], ['Mod+C', 'Copy the selection'], ['Mod+V', 'Paste into cells'], ['⌫', 'Clear to NULL'], ['Mod+⌫', 'Delete the rows'], ['Mod+Z', 'Undo an edit'], ['Mod+S', 'Save the edits'], ['Alt+↵', 'Open the row it points at'], ['Mod+F', 'Search rows']]],
-  ['SQL', [['Mod+↵', 'Run the statement or the selection'], ['Mod+Shift+↵', 'Run everything'], ['Ctrl+Space', 'Suggest'], ['Mod+/', 'Comment the line']]],
-]
-function Shortcuts() {
-  return <Dialog title="Keyboard shortcuts" class="keys" close={() => (overlay.value = null)}>
-    {KEYS.map(([t, list]) => <section key={t}><h2>{t}</h2><dl>{list.map(([k, d]) => <div key={k}><dt>{d}</dt><dd><kbd>{keys(k)}</kbd></dd></div>)}</dl></section>)}
-  </Dialog>
-}
 
 function Login({ again }: { again?: boolean }) {
   const error = useSignal('')
   const busy = useSignal(false)
   const go = async (e: SubmitEvent) => {
     e.preventDefault()
-    const password = new FormData(e.currentTarget as HTMLFormElement).get('password')
+    const given = Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement))
     busy.value = true
     try {
-      await api.send('login', { password })
-      if (again) needsLogin.value = false
+      await api.send('login', given)
+      if (again) needsLogin.value = null
       else await load()
     } catch (x) {
       error.value = (x as Error).message
-      ;(e.target as HTMLFormElement).querySelector('input')?.select()
+      ;(e.target as HTMLFormElement).querySelector<HTMLInputElement>('[type=password]')?.select()
     }
     busy.value = false
   }
+  const named = needsLogin.value?.login === 'name'
+  const wrong = { 'aria-invalid': !!error.value, 'aria-describedby': 'sk-pw-error', onInput: () => (error.value = '') }
   return (
     <form class="login" onSubmit={(e) => void go(e)}>
-      <Mark />
-      <h1>{again ? 'You are signed out' : 'Studio'}</h1>
+      <i class="tile"><Icon name={host.reference ? 'book-open' : 'database'} /></i>
+      <h1>{again ? 'You are signed out' : `Sign in${needsLogin.value?.title ? ` to ${needsLogin.value.title}` : ''}`}</h1>
+      {named && <><label for="sk-name">Name</label><input id="sk-name" class="box" name="name" autocomplete="username" autocapitalize="none" spellcheck={false} autofocus required {...wrong} /></>}
       <label for="sk-pw">Password</label>
-      <input id="sk-pw" class="box" name="password" type="password" autocomplete="current-password" autofocus required aria-invalid={!!error.value} aria-describedby="sk-pw-error" onInput={() => (error.value = '')} />
+      <input id="sk-pw" class="box" name="password" type="password" autocomplete="current-password" autofocus={!named} required {...wrong} />
       <p id="sk-pw-error" role="alert">{error.value}</p>
-      <button type="submit" class="b main" disabled={busy.value}>Open</button>
+      <button type="submit" class="b main" disabled={busy.value}>Sign in</button>
     </form>
   )
 }
@@ -392,7 +473,7 @@ function Failed() {
 }
 
 function Toasts() {
-  return <div class="toasts" role="status">{toasts.value.map((t) => <div key={t.id} class={t.bad ? 'bad' : ''}>
+  return <div class={`toasts${unsaved.value[activeId.value] ? ' up' : ''}`} role="status">{toasts.value.map((t) => <div key={t.id} class={t.bad ? 'bad' : ''}>
     <Icon name={t.bad ? 'triangle-alert' : 'check'} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
     {t.action && <Btn onClick={() => { t.action!.run(); drop(t.id) }}>{t.action.label}</Btn>}<Btn icon="x" label="Dismiss" onClick={() => drop(t.id)} /></div>)}</div>
 }

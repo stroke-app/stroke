@@ -8,7 +8,8 @@ import { createServer, type Server } from 'node:http'
 import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { after, before, describe, it } from 'node:test'
-import { createStudio } from '../src/index.ts'
+import { createReference, createStudio } from '../src/index.ts'
+import { toNodeHandler } from '../src/integrations/node.ts'
 
 const { TEST_PLAYWRIGHT: lib, TEST_CHROME: executablePath, TEST_BROWSER: kind = 'chromium' } = process.env
 const chromium = kind === 'chromium'
@@ -38,16 +39,19 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
       insert into users (name, age, bio, meta) with recursive g(n) as (select 1 union all select n + 1 from g where n < 3000) select 'user ' || n, n % 90, case when n = 3 then printf('%.3000c', 'z') when n % 2 then null else 'bio, "' || n || '"' end, '{"n":' || n || '}' from g;
       insert into posts (user_id, title) select id, 'post ' || id from users where id <= 50;
       create view adults as select * from users where age > 17;`)
-    const studio = createStudio({ db, ...options } as any)
-    const server = createServer((q, r) => studio.node(q, r)).listen(0)
+    const { reference, ...rest } = options as { reference?: boolean }
+    const studio = (reference ? createReference : createStudio)({ db, ...rest } as any)
+    const server = createServer((q, r) => toNodeHandler(studio)(q, r)).listen(0)
     servers.push(server)
     await new Promise((r) => server.once('listening', r))
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 760 }, acceptDownloads: true, ...(kind !== 'firefox' && { permissions: ['clipboard-read', ...(chromium ? ['clipboard-write'] : [])] }), ...page })
     const p = await ctx.newPage()
     p.setDefaultTimeout(4000)
     const errors: string[] = []
-    p.on('pageerror', (e: Error) => errors.push(e.message))
-    p.on('console', (m: any) => m.type() === 'error' && !/status of 4/.test(m.text()) && errors.push(m.text()))
+    // WebKit says this of a call that a reload cuts off.
+    const cut = /due to access control checks/
+    p.on('pageerror', (e: Error) => cut.test(e.message) || errors.push(e.message))
+    p.on('console', (m: any) => m.type() === 'error' && !/status of 4/.test(m.text()) && !cut.test(m.text()) && errors.push(m.text()))
     // Playwright sometimes misses the end of this in Firefox, with the page all there. The next line is what counts.
     await p.goto(`http://127.0.0.1:${(server.address() as any).port}/admin/db${path}`, { waitUntil: 'commit' }).catch(() => {})
     await p.waitForSelector('.sk *', { state: 'attached' })
@@ -146,7 +150,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     const { p, cell, shows, ready, view } = await open('?table=users')
     await ready()
     await p.route('**/api/{save,rows}', (r: any) => r.abort())
-    await (await cell(2, 'name')).dblclick()
+    await (await cell(2, 'name')).click()
     await p.keyboard.type('Kept')
     await p.keyboard.press('Enter')
     await p.keyboard.press('Control+s')
@@ -302,8 +306,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ready()
     await (await cell(3, 'bio')).click()
     await p.keyboard.press('Enter')
-    await p.waitForSelector('textarea.edit')
-    assert.equal((await p.inputValue('textarea.edit')).length, 3000)
+    await p.waitForSelector('.edit textarea')
+    assert.equal((await p.inputValue('.edit textarea')).length, 3000)
     await p.keyboard.type('!')
     await p.keyboard.press('Control+Enter')
     await p.keyboard.press('Control+s')
@@ -354,8 +358,86 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await done()
   })
 
-  it('scrolls to the end of the table', async () => {
+  it('opens a short value in a box as large as its cell', async () => {
+    const { p, cell, shows, ready, done, view } = await open('?table=users')
+    await ready()
+    const at = async (l: any) => { const b = await l.boundingBox(); return [b.x, b.y, b.width, b.height].map(Math.round) }
+    const [x, y, w, h] = await at(await cell(2, 'name'))
+    await (await cell(2, 'name')).dblclick()
+    const box = p.locator(`${view}textarea.edit`)
+    const near = (a: number[], b: number[]) => assert.ok(a.every((n, i) => Math.abs(n - b[i]!) <= 1), `${a} is not ${b}`)
+    near(await at(box), [x!, y!, w!, h!])
+    assert.deepEqual(await box.evaluate((e: any) => [e.selectionStart, e.selectionEnd]), [6, 6], 'nothing is selected, and the caret is at the end')
+    // It gets wider for what is typed, and stays where it is.
+    await p.keyboard.type(' with a much longer name than fits in here')
+    const grown = await at(box)
+    near([grown[0]!, grown[1]!, grown[3]!], [x!, y!, h!])
+    assert.ok(grown[2]! > w!)
+    await p.keyboard.press('Escape')
+    await shows(2, 'name', 'user 2')
+    await done()
+  })
+
+  it('goes through a table in pages', async () => {
+    const { db, p, cell, shows, ready, done, view, get } = await open('?table=users')
+    await ready()
+    const at = (want: string) => eventually(async () => assert.equal(await p.textContent(`${view}footer .at`), want))
+    const off = async (label: string) => p.locator(`${view}[aria-label="${label}"]`).isDisabled()
+    await at('1-100 of 3,000')
+    assert.deepEqual([await off('First page'), await off('Previous page'), await off('Next page')], [true, true, false])
+    await p.click(`${view}[aria-label="Next page"]`)
+    await at('101-200 of 3,000')
+    await shows(1, 'name', 'user 101')
+    await p.keyboard.press('Alt+PageDown')
+    await at('201-300 of 3,000')
+    await p.keyboard.press('Alt+PageUp')
+    await at('101-200 of 3,000')
+    await shows(1, 'name', 'user 101')
+    // A save reads the same page again.
+    await (await cell(1, 'name')).click()
+    await p.keyboard.type('Edited')
+    await p.keyboard.press('Enter')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector('text=Saved')
+    await at('101-200 of 3,000')
+    await shows(1, 'name', 'Edited')
+    await p.click(`${view}[aria-label="Last page"]`)
+    await at('2,901-3,000 of 3,000')
+    await p.locator(`${view}.grid`).evaluate((g: HTMLElement) => { g.scrollTop = g.scrollHeight })
+    await eventually(async () => assert.ok((await p.locator(`${view}.gw:not([hidden]) .gc`).allTextContents()).includes('user 3000')))
+    assert.deepEqual([await off('Next page'), await off('Last page')], [true, true])
+    // The last page is gone: the one before it is shown.
+    db.exec('delete from users where id > 2900')
+    await p.click(`${view}[aria-label="Reload"]`)
+    await at('2,801-2,900 of 2,900')
+    // Another size stays at the same rows, and is remembered.
+    await p.click(`${view}footer .choose`)
+    await p.click('.menu >> text="250"')
+    await at('2,751-2,900 of 2,900')
+    await p.reload()
+    await ready()
+    await at('1-250 of 2,900')
+    // A smaller page than the one with the edit: the edit is not dropped for it.
+    await p.locator(`${view}.grid`).evaluate((g: HTMLElement) => { g.scrollTop = 200 * 28 })
+    await eventually(async () => (await cell(200, 'name')).click({ timeout: 500 }))
+    await p.keyboard.type('Far down')
+    await p.keyboard.press('Enter')
+    await p.click(`${view}footer .choose`)
+    await p.click('.menu >> text="50"')
+    await p.waitForTimeout(200)
+    assert.equal(await p.textContent(`${view}.savebar b`), '1')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector(`${view}.savebar`, { state: 'detached' })
+    assert.deepEqual({ ...get('select id from users where name = \'Far down\'') }, { id: 200 })
+    await at('1-50 of 2,900')
+    await done()
+  })
+
+  it('scrolls to the end of the table when it is one long list', async () => {
     const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    await p.click(`${view}footer .choose`)
+    await p.click('.menu >> text=All, as I scroll')
     await ready()
     await eventually(async () => {
       await p.locator(`${view}.grid`).evaluate((g: HTMLElement) => { g.scrollTop = g.scrollHeight })
@@ -418,8 +500,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ed.press('Control+Enter')
     await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), '50'))
     await ed.press('Control+Shift+Enter')
-    await p.waitForSelector('.seg.small')
-    await p.click('.seg.small >> text=Result 1')
+    await p.click(`${view}.choose:has-text("Result")`)
+    await p.click('.menu >> text=1. select name')
     await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), 'user 1'))
     await ed.fill('selec 1')
     await ed.press('Control+Enter')
@@ -526,6 +608,73 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await done()
   })
 
+  it('asks for the rows of the table under the pointer, once, and keeps the keys pressed before they are here', async () => {
+    const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    const asked: string[] = []
+    p.on('request', (r: any) => { if (r.url().endsWith('/api/rows')) asked.push(r.postDataJSON().table) })
+    await p.hover('.side nav >> text=posts')
+    await eventually(async () => assert.deepEqual(asked, ['posts']))
+    await p.click('.side nav >> text=posts')
+    await ready()
+    assert.deepEqual(asked, ['posts'], 'the press uses the answer that is here')
+    await p.route('**/api/rows', async (r: any) => { await new Promise((x) => setTimeout(x, 300)); await r.continue() })
+    await p.evaluate(() => (document.querySelector('.side nav button[data-id="t:main.pairs"]') as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    // The new one: the one before it had the keys until now.
+    await eventually(async () => assert.match(await p.evaluate(() => document.activeElement?.closest('.grid')?.getAttribute('aria-label') ?? ''), /pairs/))
+    await p.keyboard.press('ArrowDown')
+    await p.keyboard.press('ArrowRight')
+    await p.waitForSelector(`${view}.gf:not([hidden])`)
+    await done()
+  })
+
+  it('makes the sidebar wider under the pointer, and puts it away when pushed in', async () => {
+    const { p, ready, done } = await open('?table=users')
+    await ready()
+    const width = () => p.evaluate(() => Math.round(document.querySelector('.side')!.getBoundingClientRect().width))
+    const drag = async (to: number) => {
+      const b = (await p.locator('.side .size').boundingBox())!
+      await p.mouse.move(b.x + b.width / 2, 300)
+      await p.mouse.down()
+      await p.mouse.move(to, 300, { steps: 5 })
+      await p.mouse.up()
+    }
+    await drag(330)
+    assert.equal(await width(), 330)
+    await drag(20)
+    assert.equal(await width(), 0)
+    await p.keyboard.press('Control+b')
+    assert.equal(await width(), 330, 'as wide as it was')
+    await p.reload()
+    await ready()
+    assert.equal(await width(), 330)
+    await done()
+  })
+
+  it('goes on selecting past the edge, and says when the server is away and when it is back', async () => {
+    const { p, ready, view, cell } = await open('?table=users')
+    await ready()
+    const b = (await (await cell(3, 'name')).boundingBox())!
+    await p.mouse.move(b.x + 10, b.y + 10)
+    await p.mouse.down()
+    const g = (await p.locator(`${view}.grid`).boundingBox())!
+    await p.mouse.move(b.x + 10, g.y + g.height + 40, { steps: 3 })
+    await eventually(async () => assert.ok(await p.evaluate((s: string) => document.querySelector(s)!.scrollTop > 200, `${view}.grid`)))
+    await p.mouse.up()
+    assert.match(await p.textContent(`${view}footer`), /cells/)
+    // The first knock gets no answer at all.
+    let lost = 0
+    await p.route('**/api/*', (r: any) => (r.request().url().endsWith('/info') && !lost++ ? undefined : r.abort()))
+    await p.click(`${view}[aria-label=Reload], ${view}[title^=Reload]`)
+    await p.waitForSelector('text=Reconnecting')
+    await eventually(() => assert.equal(lost, 1))
+    await p.unroute('**/api/*')
+    await p.waitForSelector('text=Reconnecting', { state: 'detached', timeout: 12_000 })
+    await ready()
+    assert.equal(await p.locator(`${view}.note.bad`).count(), 0)
+    await p.context().close()
+  })
+
   it('completes names in SQL', async () => {
     const { p, ready, done, view } = await open('?table=users')
     await ready()
@@ -536,6 +685,9 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     for (let i = 0; i < ' from users u'.length; i++) await p.keyboard.press('ArrowLeft')
     await p.keyboard.type('na')
     await p.waitForSelector('.complete')
+    // Its names stand right under the word they are for.
+    const [list, text] = [(await p.locator('.complete li span').first().boundingBox())!, (await p.locator(`${view}.ed textarea`).boundingBox())!]
+    assert.ok(list.y > text.y && list.y < text.y + 60 && list.x >= text.x && list.x < text.x + 200, JSON.stringify([list, text]))
     await p.keyboard.press('Tab')
     assert.equal(await ed.inputValue(), 'select u.name from users u')
     // WebKit without a window can't undo, not even typing.
@@ -599,7 +751,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
   it('shows what can not be edited, and why', async () => {
     const a = await open('?table=nokey')
     await a.ready()
-    assert.match(await a.p.textContent(`${a.view}footer`), /No primary key/)
+    assert.match(await a.p.getAttribute(`${a.view}footer .badge`, 'title'), /No primary key/)
     await (await a.cell(1, 'v')).click()
     await a.p.keyboard.press('Delete')
     await a.shows(1, 'v', 'x')
@@ -616,13 +768,165 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ready()
     await p.click('text=Structure')
     assert.match(await p.textContent('.structure'), /posts/)
-    await p.click('.foot >> text=Diagram')
+    await p.click('.acts >> text=Diagram')
     assert.equal(await p.locator(`${view}.node`).count(), 6)
-    assert.match(await p.getAttribute(`${view}.world > svg path`, 'd'), /^M[^M]+$/, 'one line, for the one foreign key')
-    await p.locator(`${view}.node`, { hasText: 'posts' }).click()
+    assert.equal(await p.locator(`${view}.world > svg > g`).count(), 1, 'one line, for the one foreign key')
+    // One press picks a table and says what it is linked to; the button on it, a second press or Enter opens it.
+    const posts = p.locator(`${view}.node`, { hasText: 'posts' })
+    await posts.click()
+    assert.match(await p.textContent(`${view}.picked`), /posts1 linked/)
+    assert.equal(await p.locator(`${view}.node.aside`).count(), 4)
+    assert.equal(await p.locator(`${view}path.on`).count(), 1)
+    await p.keyboard.press('Escape')
+    assert.equal(await p.locator(`${view}.picked`).count(), 0)
+    // It moves with the pointer and comes to rest on the grid.
+    const box = async () => (await posts.boundingBox())!
+    const a = await box()
+    await p.mouse.move(a.x + 40, a.y + 10)
+    await p.mouse.down()
+    await p.mouse.move(a.x + 103, a.y + 51, { steps: 4 })
+    await p.mouse.up()
+    await eventually(async () => assert.ok(/translate\((-?\d+)px, ?(-?\d+)px\)/.exec(await posts.getAttribute('style'))!.slice(1).every((n) => Number(n) % 8 === 0)))
+    assert.ok((await box()).x > a.x + 40)
+    await p.click(`${view}.zoom >> text=Arrange`)
+    await eventually(async () => assert.ok(Math.abs((await box()).x - a.x) < 1.5))
+    await posts.dblclick()
     await ready()
     await p.click('.side nav >> text=empty')
     await p.waitForSelector('text=No rows yet.')
+    await done()
+  })
+
+  it('explains the database in a tab', async () => {
+    const { p, ready, done, view } = await open('?table=users', { auth: false, write: true, about: 'All of `it`.', notes: { users: 'People <b>here</b>.', 'users.age': 'In **years**.' } })
+    await ready()
+    await p.click('.acts >> text=Reference')
+    assert.equal(await p.textContent(`${view}.first .text`), 'All of it.')
+    const users = `${view}[data-id="t:main.users"] `
+    // From the toolbar to a table: its name is at the top, wherever the ones above it end.
+    await p.click(`${view}.jump`)
+    await p.keyboard.type('users')
+    await p.keyboard.press('Enter')
+    const top = (id: string) => p.evaluate((id: string) => { const b = document.querySelector('.book')!; return Math.round(b.querySelector(`[data-id="${id}"]`)!.getBoundingClientRect().top - b.getBoundingClientRect().top) }, id)
+    await eventually(async () => assert.ok(Math.abs((await top('t:main.users')) - 1) <= 1, String(await top('t:main.users'))))
+    assert.equal(await p.textContent(`${users}.says > .text`), 'People <b>here</b>.')
+    const columns = (await p.locator(`${users}.columns > li`).allTextContents()) as string[]
+    assert.equal(columns.length, 7)
+    assert.deepEqual([columns[0], columns[1], columns[2], columns[6]], ['idintegerprimary key', 'nametextrequired', 'ageintnullableIn years.', 'twiceintnullablecomputed'])
+    assert.match(columns[3]!, /default 0$/)
+    assert.equal(await p.textContent(`${users}.more`), 'posts.user_id')
+    // What it runs is what it shows.
+    await p.click(`${users}>> text=Run`)
+    const rows = async () => JSON.parse(await p.textContent(`${users}.ex + .ex pre`))
+    await eventually(async () => assert.equal((await rows()).length, 10))
+    assert.deepEqual((await rows())[1], { id: 2, name: 'user 2', age: 2, vip: 0, bio: 'bio, "2"', meta: { n: 2 }, twice: 4 })
+    // Another client is kept for every table, and for the next visit.
+    await p.click(`${users}.choose`)
+    await p.click('.menu >> text=Drizzle')
+    await p.click(`${users}>> text=Insert`)
+    assert.match(await p.textContent(`${users}pre`), /\.insert\(users\)\n  \.values\(\{ name: 'Ada Lovelace' \}\)/)
+    await p.click(`${users}>> text=Open in the console`)
+    assert.match(await p.inputValue(`${view}textarea`), /^insert into users \(name\)/)
+    await p.click('.strip >> text=Reference')
+    await p.click(`${users}.more >> text=posts.user_id`)
+    await eventually(async () => assert.equal(await p.textContent(`${view}.jump`), 'posts'))
+    assert.match(await p.textContent(`${view}[data-id="t:main.posts"] pre`), /from\(posts\)/)
+    await p.hover(`${view}[data-id="t:main.posts"]`)
+    await p.click(`${view}[data-id="t:main.posts"] >> text=Open`)
+    await ready()
+    assert.equal(await p.textContent('.strip [aria-selected=true]'), 'posts')
+    await done()
+  })
+
+  it('is a page of its own as a reference', async () => {
+    const { db, p, done } = await open('?table=posts', { reference: true, auth: false, data: true, notes: { users: '<img src=x onerror=alert(1)> [a](javascript:alert(1)) [b](https://example.com/)' } })
+    db.exec('begin;' + Array.from({ length: 300 }, (_, i) => `create table t${String(i).padStart(3, '0')} (id integer primary key, ${Array.from({ length: i % 12 }, (_, n) => `c${n} text`).join(', ') || 'v text'});`).join('') + 'commit')
+    await p.reload()
+    const now = (want: string) => eventually(async () => assert.deepEqual([await p.textContent('.jump'), await p.textContent('.side nav [aria-current]')], [want, want === 'posts' ? 'posts50' : `${want}0`]))
+    await now('posts')
+    assert.equal(await p.locator('.tabs, .side >> text=SQL console').count(), 0)
+    // Far down, past sections that were never drawn, and to the last one.
+    for (const name of ['t150', 't299', 't004']) {
+      await p.click(`.side nav >> text=${name}`)
+      await now(name)
+      const gap = await p.evaluate((id: string) => { const b = document.querySelector('.book')!; return b.querySelector(`[data-id="${id}"]`)!.getBoundingClientRect().top - b.getBoundingClientRect().top }, `t:main.${name}`)
+      assert.ok(Math.abs(gap - 1) <= 1.5, `${name} is ${gap} from the top`)
+      assert.match(p.url(), new RegExp(`table=main.${name}$`))
+    }
+    const drawn = await p.locator('.book > section:has(h2)').count()
+    assert.ok(drawn < 60, `${drawn} of 300 drawn`)
+    await p.reload()
+    await now('t004')
+    // By hand the sidebar follows.
+    await p.focus('.book')
+    await p.keyboard.press('Home')
+    await eventually(async () => assert.equal(await p.textContent('.side .acts [aria-current]'), 'Overview'))
+    await p.keyboard.press('Control+KeyK')
+    await p.keyboard.type('users')
+    await p.keyboard.press('Enter')
+    await eventually(async () => assert.equal(await p.textContent('.jump'), 'users'))
+    assert.deepEqual(await p.locator('[data-id="t:main.users"] .text a').evaluateAll((a: HTMLAnchorElement[]) => a.map((x) => x.href)), ['https://example.com/'])
+    await p.click('.acts >> text=Diagram')
+    await p.waitForSelector('.diagram .node')
+    await p.click('.side nav >> text=users')
+    await eventually(async () => assert.equal(await p.locator('.book').isVisible(), true))
+    await done()
+  })
+
+  it('shows no rows in a bare reference, and signs people in by name', async () => {
+    const { p, done } = await open('?table=users', { reference: true, name: 'Shop', users: [{ name: 'ana', password: 'correct horse' }, { name: 'bo', password: 'battery staple' }] })
+    await p.waitForSelector('text=Sign in to Shop')
+    await p.keyboard.type('bo')
+    await p.keyboard.press('Tab')
+    await p.keyboard.type('correct horse')
+    await p.keyboard.press('Enter')
+    await p.waitForSelector('text=Wrong name or password.')
+    await p.keyboard.type('battery staple')
+    await p.keyboard.press('Enter')
+    await p.waitForSelector('[data-id="t:main.users"] .columns')
+    assert.equal(await p.locator('text=Run').count(), 0)
+    assert.equal(await p.locator('.side nav small, .says small').filter({ hasText: /3k|3,000/ }).count(), 0)
+    await p.click('.acts >> text=Overview')
+    await eventually(async () => assert.equal(await p.textContent('.who p'), 'boCan see the structure'))
+    // How an agent gets in, with this page's own address, and the choice stays.
+    const card = p.locator('.ex:has(h2:text("Agents"))')
+    const at = await p.evaluate(() => document.baseURI)
+    assert.equal(await card.locator('pre').innerText(), `claude mcp add --transport http shop \\\n  ${at}mcp \\\n  --header "Authorization: Bearer $SHOP_TOKEN"`)
+    assert.match(await card.innerText(), /The token is bo:password/)
+    await card.locator('.choose').click()
+    await p.click('.menu >> text=Codex')
+    await eventually(async () => assert.match(await card.locator('pre').innerText(), /^codex mcp add shop \\\n {2}--url http\S+\/mcp \\\n {2}--bearer-token-env-var SHOP_TOKEN$/))
+    // The files open for whoever is signed in.
+    for (const [f, start] of [['llms.txt', '# Shop'], ['reference.md', '# Shop'], ['reference.json', '{'], ['schema.sql', '-- Shop']] as const) {
+      assert.equal(await p.locator(`.files a:text-is("${f}")`).evaluate((a: HTMLAnchorElement) => a.href), at + f)
+      assert.ok((await p.evaluate((u: string) => fetch(u).then((r) => r.text()), at + f)).startsWith(start), f)
+    }
+    await p.click('.who >> text=Sign out')
+    await p.waitForSelector('text=Sign in to Shop')
+    await done()
+  })
+
+  it('marks the row somebody is in, and gives each table a menu', async () => {
+    const { p, cell, ready, done, view } = await open('?table=users')
+    await ready()
+    await (await cell(3, 'name')).click()
+    await eventually(async () => assert.deepEqual(await p.locator(`${view}.gw.at`).evaluateAll((a: HTMLElement[]) => a.map((x) => x.getAttribute('aria-rowindex'))), ['3']))
+    await p.keyboard.press('ArrowDown')
+    await eventually(async () => assert.deepEqual(await p.locator(`${view}.gw.at`).evaluateAll((a: HTMLElement[]) => a.map((x) => x.getAttribute('aria-rowindex'))), ['4']))
+    // At the end of the row, where the dots are once the pointer is on it.
+    const r = await p.locator('.side nav button:has-text("posts")').boundingBox()
+    await p.mouse.move(r.x + r.width - 14, r.y + r.height / 2)
+    await p.waitForTimeout(50)
+    await p.mouse.down()
+    await p.mouse.up()
+    assert.equal(await p.textContent('.strip [aria-selected=true]'), 'users', 'the menu does not open the table')
+    await p.click('.menu >> text=Show in the reference')
+    await eventually(async () => assert.equal(await p.textContent(`${view}.jump`), 'posts'))
+    // The list folds away under its name.
+    await p.click('.side nav h3 >> text=Tables')
+    assert.equal(await p.locator('.side nav > button').count(), 0)
+    await p.click('.side nav h3 >> text=Tables')
+    assert.equal(await p.locator('.side nav > button').count(), 7)
     await done()
   })
 
@@ -633,7 +937,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.click('.side .db')
     await p.click('.menu >> text=Reload the table list')
     await p.waitForSelector('.side nav >> text=t399')
-    await p.click('.foot >> text=Diagram')
+    await p.click('.acts >> text=Diagram')
     await p.waitForSelector(`${view}.node.small`)
     assert.ok((await p.locator(`${view}.node`).count()) > 400, 'all of it fits')
     for (let i = 0; i < 10; i++) await p.click(`${view}[aria-label=Larger]`)
@@ -697,6 +1001,94 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     for (const t of ['posts', 'pairs', 'users']) { await p.click(`.side nav >> text=${t}`); await ready() }
     const moved = await p.evaluate('window.moved')
     assert.ok(moved < 0.001, `moved ${moved}`)
+    await done()
+  })
+
+  it('wears what is picked in Settings, and starts with it the next time', async () => {
+    const { p, cell, ready, done, view } = await open('?table=users')
+    await ready()
+    const root = () => p.evaluate(() => { const s = getComputedStyle(document.documentElement); return { bg: s.backgroundColor, scheme: s.colorScheme, kept: JSON.parse(localStorage.getItem('stroke-studio')!).look } })
+    const high = () => p.locator(`${view}.gw[aria-rowindex="2"]`).evaluate((e: Element) => e.getBoundingClientRect().height)
+    await p.keyboard.press('Control+,')
+    await p.click('.modes >> text=Dark')
+    await p.click('.themes >> text=Midnight')
+    assert.deepEqual(await root(), { bg: 'rgb(13, 18, 32)', scheme: 'dark', kept: { mode: 'dark', theme: 'midnight' } })
+    await p.fill('.dress [aria-label^="Background, as"]', '#102030')
+    assert.equal((await root()).bg, 'rgb(16, 32, 48)')
+    // Rows get lower, and a click still lands on the row under it.
+    await p.click('.dress nav >> text=Rows and layout')
+    await p.click('.dress .choose[aria-label^="Row height"]')
+    await p.click('.menu >> text=Compact')
+    await eventually(async () => assert.equal(await high(), 24))
+    await p.keyboard.press('Escape')
+    await p.waitForSelector('.dress', { state: 'detached' })
+    await (await cell(9, 'name')).click()
+    const middle = (l: any) => l.evaluate((e: Element) => { const b = e.getBoundingClientRect(); return [Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)] })
+    const [x, y] = await middle(await cell(9, 'name'))
+    await eventually(async () => { const [a, b] = await middle(p.locator(`${view}.gf`)); assert.ok(Math.abs(a - x) < 3 && Math.abs(b - y) < 3, `${a},${b} is not on ${x},${y}`) })
+
+    // Before the studio's own script has run.
+    let go = () => {}
+    const held = new Promise<void>((r) => { go = r })
+    await p.route(/studio-\w+\.js/, async (r: any) => { await held; await r.continue() })
+    await p.reload({ waitUntil: 'commit' })
+    await p.waitForSelector('#app', { state: 'attached' })
+    assert.equal(await p.locator('#app *').count(), 0)
+    assert.equal(await p.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), 'rgb(16, 32, 48)')
+    go()
+    await ready()
+    await eventually(async () => assert.equal(await high(), 24))
+
+    // As text: a wrong one changes nothing, a good one is worn whole, and CSS that loads something isn't.
+    await p.keyboard.press('Control+,')
+    await p.click('.dress nav >> text=CSS and sharing')
+    await p.fill('#sk-look', '{"theme":')
+    await p.waitForSelector("text=this isn't JSON")
+    assert.equal((await root()).bg, 'rgb(16, 32, 48)')
+    await p.fill('#sk-look', '{"theme":"paper","mode":"light","css":"--row: 40px; .gh b { color: rgb(1, 2, 3) }"}')
+    assert.equal((await root()).bg, 'rgb(251, 248, 241)')
+    await eventually(async () => assert.equal(await high(), 40))
+    const head = () => p.locator(`${view}.gh b`).first().evaluate((e: Element) => getComputedStyle(e).color)
+    assert.equal(await head(), 'rgb(1, 2, 3)')
+    await p.fill('[aria-label="Your own CSS"]', '.gh b { color: rgb(1, 2, 3); background: url(/x) }')
+    assert.notEqual(await head(), 'rgb(1, 2, 3)')
+    await p.click('.dress >> text=Reset')
+    assert.deepEqual((await root()).kept, {})
+    assert.equal(await p.evaluate(() => document.documentElement.style.cssText), '')
+    await done()
+  })
+
+  it('brings its own typefaces', async () => {
+    const { p, ready, done } = await open('?table=users')
+    const seen: any[] = []
+    p.on('response', (r: any) => r.url().endsWith('.woff2') && seen.push(r))
+    await p.reload()
+    await ready()
+    await eventually(async () => assert.deepEqual(await p.evaluate(() => [...document.fonts].map((f) => `${f.family} ${f.status}`).sort()), ['Adwaita Mono loaded', 'Adwaita Sans loaded']))
+    for (const r of seen) assert.deepEqual([r.status(), r.headers()['content-type'], /immutable/.test(r.headers()['cache-control'])], [200, 'font/woff2', true])
+    assert.match(await p.evaluate(() => getComputedStyle(document.querySelector('.side')!).fontFamily), /^-apple-system, BlinkMacSystemFont, "Adwaita Sans"/)
+    await done()
+  })
+
+  it('starts with the look the app gives it, and can keep to it', async () => {
+    const mine = await open('?table=users', { auth: false, theme: { theme: 'grove', mode: 'dark', light: { accent: '#aa0000' }, css: '"><img src=x>' } })
+    await mine.ready()
+    const bg = (p: any) => p.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)
+    assert.equal(await bg(mine.p), 'rgb(13, 20, 16)')
+    await mine.p.keyboard.press('Control+,')
+    await mine.p.click('.themes >> text=Rose')
+    assert.equal(await bg(mine.p), 'rgb(22, 15, 18)', 'the person comes first')
+    await mine.p.click('.dress >> text=Reset')
+    assert.equal(await bg(mine.p), 'rgb(13, 20, 16)', 'and goes back to what the app gave')
+    await mine.done()
+
+    const { p, ready, done } = await open('?table=users', { auth: false, theme: 'dark', customize: false })
+    await ready()
+    assert.equal(await bg(p), 'rgb(12, 12, 13)')
+    // Only the shortcuts are left.
+    assert.equal(await p.locator('[aria-label=Settings]').count(), 0)
+    await p.click('[aria-label="Keyboard shortcuts"]')
+    await eventually(async () => assert.deepEqual(await p.locator('.dress nav button').allTextContents(), ['Keyboard shortcuts']))
     await done()
   })
 })

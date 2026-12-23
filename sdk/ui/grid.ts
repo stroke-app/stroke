@@ -4,8 +4,11 @@
  * only the text that changed, so 10 rows and 100,000 rows scroll the same.
  * Rows and columns off screen don't exist.
  */
+import { effect } from '@preact/signals'
 import type { Cell, Sort } from '../src/protocol.ts'
 import type { CellRef } from './live.ts'
+import { hold } from './parts.tsx'
+import { worn } from './theme.ts'
 
 export interface GridColumn {
   name: string
@@ -14,6 +17,7 @@ export interface GridColumn {
   /** Points at another table. */
   ref?: boolean
   readonly?: boolean
+  comment?: string
 }
 export interface Pos { r: number; c: number }
 export interface Range { r0: number; r1: number; c0: number; c1: number }
@@ -45,8 +49,8 @@ export interface GridEvents {
   pointer?(p: (Pos & { fx: number; fy: number }) | null): void
 }
 
-const ROW = 28
-const HEAD = 32
+const HEAD = 30
+/** The least room for row numbers. */
 const GUTTER = 52
 /** Rows and columns kept past each edge, so a fast scroll shows text and not gaps. */
 const EXTRA_ROWS = 8
@@ -58,6 +62,13 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent?:
   return e
 }
 
+/** Writes in the text that is there. To take it out and put another in costs the browser several times as much. */
+const put = (e: Element, text: string) => {
+  const t = e.firstChild as Text | null
+  if (!t) e.append(text)
+  else if (t.data !== text) t.data = text
+}
+
 export const show = (v: Cell | undefined): string => (v === null || v === undefined ? 'NULL' : typeof v === 'string' ? v : String(v))
 const isNumber = (v: Cell | undefined) => typeof v === 'number' || (typeof v === 'string' && v.length < 40 && /^-?\d+(\.\d+)?$/.test(v))
 
@@ -65,6 +76,9 @@ interface Row {
   root: HTMLDivElement
   num: HTMLDivElement
   cells: HTMLDivElement[]
+  /** Where each cell is and how wide, so that only what changed is written. */
+  x: number[]
+  w: number[]
   at: number
 }
 
@@ -77,9 +91,20 @@ export class Grid {
   private focusBox: HTMLDivElement
   private rangeBox: HTMLDivElement
   private refBtn: HTMLButtonElement
+  private lit?: HTMLElement
   private marks: HTMLDivElement
+  /** The row numbers. One element that stays at the left edge, and not one for each row: the browser places each of those again in every frame. */
+  private side: HTMLDivElement
   private observer: ResizeObserver
   private height = 0
+  /** How high a row is, and how wide a letter: both change with the look. */
+  private row = 0
+  private letter = 0
+  private pen = document.createElement('canvas').getContext('2d')!
+  private gutter = GUTTER
+  /** Columns somebody gave a width. */
+  private sized = new Set<number>()
+  private unlook: () => void
   private place = [0, 0] as [number, number]
   private width = 0
 
@@ -88,7 +113,8 @@ export class Grid {
   order: number[] = []
   widths: number[] = []
   private left: number[] = []
-  private numeric: boolean[] = []
+  /** Columns of numbers, which stand at the right. */
+  numeric: boolean[] = []
   private sorts: Sort[] = []
   private src: GridSource = { count: () => 0, cell: () => null }
   private on: GridEvents
@@ -117,6 +143,8 @@ export class Grid {
     this.refBtn.setAttribute('aria-label', 'Open the row this points at')
     this.refBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 7h10v10M7 17 17 7"/></svg>'
     this.marks = el('div', 'gm', this.body)
+    this.side = el('div', 'gs', this.body)
+    this.side.setAttribute('aria-hidden', 'true')
     this.root.addEventListener('scroll', () => {
       if (this.root.clientHeight) this.place = [this.root.scrollTop, this.root.scrollLeft]
       this.queue()
@@ -137,7 +165,7 @@ export class Grid {
         if (!p) return
         const b = this.box(p)
         const o = this.body.getBoundingClientRect()
-        on.pointer!({ ...p, fx: (e.clientX - o.left - b.x) / b.w, fy: (e.clientY - o.top - b.y) / ROW })
+        on.pointer!({ ...p, fx: (e.clientX - o.left - b.x) / b.w, fy: (e.clientY - o.top - b.y) / this.row })
       })
       this.root.addEventListener('mouseleave', () => on.pointer!(null))
     }
@@ -149,30 +177,55 @@ export class Grid {
       this.now()
     })
     this.observer.observe(this.root)
+    this.unlook = effect(() => {
+      worn.value
+      const { pen } = this
+      const style = getComputedStyle(this.root)
+      pen.font = `${style.fontSize} ${style.fontFamily}`
+      const letter = pen.measureText('0'.repeat(20)).width / 20 || 7.2
+      const row = Math.max(16, Math.round(parseFloat(style.getPropertyValue('--row'))) || 30)
+      if (row === this.row && letter === this.letter) return
+      const top = this.root.scrollTop / (this.row || row)
+      this.row = row
+      const was = this.letter
+      this.letter = letter
+      if (was) {
+        // Columns keep the width somebody gave them, at the new size.
+        this.widths = this.widths.map((w) => Math.round((w * letter) / was))
+        this.layout()
+        this.refresh()
+        this.root.scrollTop = top * row
+        this.now()
+      }
+    })
   }
 
   destroy(): void {
     this.observer.disconnect()
+    this.unlook()
     document.removeEventListener('copy', this.copyEvent)
     document.removeEventListener('paste', this.pasteEvent)
     cancelAnimationFrame(this.frame)
     this.root.remove()
   }
 
-  /** Other columns, or another query: measure again and start at the top. */
-  setData(columns: GridColumn[], src: GridSource, keepPlace = false): void {
+  /** Other columns, or another query: measure again and start at the top. With `grow`, columns only get wider, for the next page of the same rows. */
+  setData(columns: GridColumn[], src: GridSource, keepPlace = false, grow = false): void {
     const same = columns.length === this.columns.length && columns.every((c, i) => c.name === this.columns[i]!.name)
     const measured = this.src.count() > 0
+    const waited = !this.columns.length && src.count() > 0
     this.columns = columns
     this.src = src
     if (!same) this.order = columns.map((_, i) => i)
-    if (!same || (!measured && src.count())) this.measure()
+    if (!same) this.sized.clear()
+    if (!same || grow || (!measured && src.count())) this.measure(same && grow)
     if (!keepPlace) {
       this.root.scrollTop = 0
       if (!same) this.root.scrollLeft = 0
       this.focus = this.anchor = null
     }
     this.refresh()
+    if (waited && this.early.length) this.late()
   }
 
   setSort(s: Sort[]): void {
@@ -193,11 +246,20 @@ export class Grid {
     this.dirty = true
     const n = this.src.count()
     if (this.focus && this.focus.r >= n) this.focus = this.anchor = null
-    this.body.style.height = `${n * ROW}px`
+    this.body.style.height = `${n * this.row}px`
+    // Wider for long row numbers.
+    const gutter = Math.max(GUTTER, Math.ceil((n ? this.name(n - 1).length : 0) * this.letter + 14))
+    if (gutter !== this.gutter) {
+      this.gutter = gutter
+      this.root.style.setProperty('--gutter', `${gutter}px`)
+      this.layout()
+    }
     this.root.setAttribute('aria-rowcount', String(n))
     this.root.setAttribute('aria-colcount', String(this.order.length))
     this.now()
   }
+
+  private name = (r: number) => this.src.label?.(r) ?? String(r + 1)
 
   private queue() {
     this.frame ||= requestAnimationFrame(() => this.now())
@@ -209,29 +271,36 @@ export class Grid {
     this.draw()
   }
 
-  private measure() {
+  /** How wide a text is. Digits are all as wide as a zero here, which a canvas doesn't know. */
+  private wide(text: string): number {
+    return this.pen.measureText(text.replace(/\d/g, '0')).width
+  }
+
+  private measure(grow = false) {
     const rows = Math.min(50, this.src.count())
+    const [widths, numeric] = grow ? [this.widths, this.numeric] : [[], []]
     this.numeric = []
     this.widths = this.columns.map((c, i) => {
-      let chars = 0
+      let most = 0
       let numbers = rows > 0
       let any = false
       for (let r = 0; r < rows; r++) {
         const v = this.src.cell(r, i)
         if (v === null || v === undefined) continue
         any = true
-        chars = Math.max(chars, Math.min(44, show(v).length))
+        most = Math.max(most, this.wide(show(v).slice(0, 60)))
         if (numbers && !isNumber(v)) numbers = false
       }
-      this.numeric[i] = numbers && any && !/char|text|uuid/.test(c.type)
-      const head = c.name.length * 7.2 + Math.min(12, c.type.length) * 6 + (c.key ? 16 : 0) + 42
-      return Math.round(Math.max(76, Math.min(360, Math.max(head, chars * 7.4 + 22))))
+      this.numeric[i] = grow && !any ? !!numeric[i] : numbers && any && !/char|text|uuid/.test(c.type)
+      if (this.sized.has(i) && widths[i]) return widths[i]
+      const head = this.wide(c.name) * 1.04 + Math.min(110, this.wide(c.type)) + (c.key ? 16 : 0) + 42
+      return Math.ceil(Math.max(widths[i] ?? 76, Math.min(50 * this.letter, Math.max(head, most * 1.02 + 24))))
     })
     this.layout()
   }
 
   private layout() {
-    let x = GUTTER
+    let x = this.gutter
     this.left = this.order.map((c) => {
       const l = x
       x += this.widths[c]!
@@ -250,7 +319,7 @@ export class Grid {
     const cols = this.order.length
     // Columns on screen, by their left edges.
     let c0 = 0
-    while (c0 < cols - 1 && this.left[c0 + 1]! < scrollLeft + GUTTER) c0++
+    while (c0 < cols - 1 && this.left[c0 + 1]! < scrollLeft + this.gutter) c0++
     let c1 = c0
     while (c1 < cols - 1 && this.left[c1 + 1]! < scrollLeft + this.width) c1++
     if (c0 !== this.c0 || c1 !== this.c1 || this.dirty) {
@@ -259,14 +328,15 @@ export class Grid {
       this.dirty = true
       this.drawHead()
     }
-    const r0 = Math.max(0, Math.floor(scrollTop / ROW) - EXTRA_ROWS)
-    const r1 = Math.min(n - 1, Math.ceil((scrollTop + this.height) / ROW) + EXTRA_ROWS)
-    const want = Math.ceil(this.height / ROW) + EXTRA_ROWS * 2 + 2
+    const r0 = Math.max(0, Math.floor(scrollTop / this.row) - EXTRA_ROWS)
+    const r1 = Math.min(n - 1, Math.ceil((scrollTop + this.height) / this.row) + EXTRA_ROWS)
+    const want = Math.ceil(this.height / this.row) + EXTRA_ROWS * 2 + 2
     while (this.rows.length < want) {
       const root = el('div', 'gw', this.body)
       root.setAttribute('role', 'row')
-      root.hidden = true
-      this.rows.push({ root, num: el('div', 'gn', root), cells: [], at: -1 })
+      const num = el('div', 'gn', this.side)
+      root.hidden = num.hidden = true
+      this.rows.push({ root, num, cells: [], x: [], w: [], at: -1 })
     }
     // A row keeps its element while it is on screen: row 7 is always slot 7.
     for (let r = r0; r <= r1; r++) {
@@ -275,13 +345,13 @@ export class Grid {
     }
     for (const s of this.rows) {
       if (s.at >= 0 && (s.at < r0 || s.at > r1)) {
-        s.root.hidden = true
+        s.root.hidden = s.num.hidden = true
         s.at = -1
       }
     }
     this.dirty = false
     this.drawFocus()
-    if (this.on.more && (n - r1) * ROW < this.height * 3) queueMicrotask(this.on.more)
+    if (this.on.more && (n - r1) * this.row < this.height * 3) queueMicrotask(this.on.more)
   }
 
   private drawHead() {
@@ -298,7 +368,7 @@ export class Grid {
       d.style.left = `${this.left[i]}px`
       d.style.width = `${this.widths[at]}px`
       d.dataset.h = String(i)
-      d.title = c.type ? `${c.name}  ${c.type}` : c.name
+      d.title = `${c.name}${c.type ? `  ${c.type}` : ''}${c.comment ? `\n${c.comment}` : ''}`
       if (c.key) el('i', 'pk', d).innerHTML = '<svg viewBox="0 0 24 24"><path d="M2.6 17.4A2 2 0 0 0 2 18.8V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.2a2 2 0 0 0 1.4-.6l.8-.8a6.5 6.5 0 1 0-4-4z"/></svg>'
       el('b', '', d).textContent = c.name
       if (c.type) el('small', '', d).textContent = c.type
@@ -313,10 +383,11 @@ export class Grid {
 
   private drawRow(row: Row, r: number) {
     row.at = r
-    row.root.hidden = false
-    row.root.style.transform = `translateY(${r * ROW}px)`
+    row.root.hidden = row.num.hidden = false
+    row.root.style.transform = row.num.style.transform = `translateY(${r * this.row}px)`
     row.root.setAttribute('aria-rowindex', String(r + 1))
-    row.num.textContent = this.src.label?.(r) ?? String(r + 1)
+    const name = this.name(r)
+    put(row.num, name)
     const state = this.src.state
     let changed = ''
     let i = 0
@@ -332,19 +403,21 @@ export class Grid {
       const st = state ? state(r, at) : ''
       if (st) changed = st.includes('n') ? 'n' : st.includes('x') ? 'x' : changed
       const text = v === undefined ? (st.includes('n') ? (this.src.blank?.(at) ?? '') : '') : v === null ? 'NULL' : v === '' ? '' : show(v).slice(0, 400).replace(/\s*\n\s*/g, ' ↵ ')
-      if (c.textContent !== text) c.textContent = text
+      put(c, text)
       const cls = `gc${v === null || v === undefined ? ' nil' : ''}${this.numeric[at] ? ' num' : ''}${this.columns[at]!.ref && v != null ? ' ref' : ''}${text === 'required' && v === undefined ? ' need' : ''}${st ? ` s-${st.split('').join(' s-')}` : ''}`
       if (c.className !== cls) c.className = cls
       c.hidden = false
-      c.style.left = `${this.left[k]}px`
-      c.style.width = `${this.widths[at]}px`
+      const [x, w] = [this.left[k]!, this.widths[at]!]
+      if (row.x[i] !== x) c.style.left = `${(row.x[i] = x)}px`
+      if (row.w[i] !== w) c.style.width = `${(row.w[i] = w)}px`
     }
     for (; i < row.cells.length; i++) row.cells[i]!.hidden = true
-    row.root.className = `gw${r % 2 ? ' odd' : ''}${changed ? ` r-${changed}` : ''}`
+    const cls = `gw${r % 2 ? ' odd' : ''}${changed ? ` r-${changed}` : ''}`
+    if (row.root.className !== cls) { row.root.className = cls; row.num.className = `gn${r % 2 ? ' odd' : ''}` }
   }
 
   private box(p: Pos) {
-    return { x: this.left[p.c]!, y: p.r * ROW, w: this.widths[this.order[p.c]!]!, h: ROW }
+    return { x: this.left[p.c]!, y: p.r * this.row, w: this.widths[this.order[p.c]!]!, h: this.row }
   }
 
   get range(): Range | null {
@@ -361,6 +434,22 @@ export class Grid {
     this.rangeBox.hidden = !g || (g.r0 === g.r1 && g.c0 === g.c1)
     const ref = f && this.on.follow && this.columns[this.order[f.c]!]?.ref && this.src.cell(f.r, this.order[f.c]!) != null
     this.refBtn.hidden = !ref
+    const many = !!g && !this.rangeBox.hidden
+    for (const s of this.rows) {
+      const at = !!f && s.at === f.r
+      s.root.classList.toggle('at', at && !many)
+      s.num.classList.toggle('at', at)
+      const within = many && s.at >= g.r0 && s.at <= g.r1
+      s.root.classList.toggle('in', within)
+      s.num.classList.toggle('in', within)
+    }
+    const lit = f ? this.rows.find((s) => s.at === f.r)?.cells[f.c - this.c0] : undefined
+    if (lit !== this.lit) {
+      this.lit?.removeAttribute('aria-selected')
+      lit?.setAttribute('aria-selected', 'true')
+      this.lit = lit
+    }
+    for (const h of this.head.children as Iterable<HTMLElement>) h.classList.toggle('in', !!g && Number(h.dataset.h) >= g.c0 && Number(h.dataset.h) <= g.c1)
     if (!f || !g) return
     const place = (e: HTMLElement, x: number, y: number, w: number, h: number) => {
       e.style.transform = `translate(${x}px,${y}px)`
@@ -369,8 +458,8 @@ export class Grid {
     }
     const b = this.box(f)
     place(this.focusBox, b.x, b.y, b.w, b.h)
-    if (ref) this.refBtn.style.transform = `translate(${b.x + b.w - 24}px,${b.y + 4}px)`
-    if (!this.rangeBox.hidden) place(this.rangeBox, this.left[g.c0]!, g.r0 * ROW, this.left[g.c1 + 1]! - this.left[g.c0]!, (g.r1 - g.r0 + 1) * ROW)
+    if (ref) this.refBtn.style.transform = `translate(${this.numeric[this.order[f.c]!] ? b.x + 5 : b.x + b.w - 23}px,${b.y + (this.row - 18) / 2}px)`
+    if (!this.rangeBox.hidden) place(this.rangeBox, this.left[g.c0]!, g.r0 * this.row, this.left[g.c1 + 1]! - this.left[g.c0]!, (g.r1 - g.r0 + 1) * this.row)
   }
 
   /** Moves the focus, and with `extend` the other end of the selection stays. */
@@ -389,9 +478,9 @@ export class Grid {
     const { root } = this
     const room = this.height - HEAD
     if (b.y < root.scrollTop) root.scrollTop = b.y
-    else if (b.y + ROW > root.scrollTop + room) root.scrollTop = b.y + ROW - room
-    if (b.x - GUTTER < root.scrollLeft) root.scrollLeft = b.x - GUTTER
-    else if (b.x + b.w > root.scrollLeft + this.width) root.scrollLeft = Math.min(b.x - GUTTER, b.x + b.w - this.width)
+    else if (b.y + this.row > root.scrollTop + room) root.scrollTop = b.y + this.row - room
+    if (b.x - this.gutter < root.scrollLeft) root.scrollLeft = b.x - this.gutter
+    else if (b.x + b.w > root.scrollLeft + this.width) root.scrollLeft = Math.min(b.x - this.gutter, b.x + b.w - this.width)
   }
 
   selectRows(a: number, b: number): void {
@@ -404,16 +493,24 @@ export class Grid {
 
   private at(e: MouseEvent): Pos | null {
     const b = this.body.getBoundingClientRect()
-    const r = Math.floor((e.clientY - b.top) / ROW)
+    const r = Math.floor((e.clientY - b.top) / this.row)
     const x = e.clientX - b.left
-    if (r < 0 || r >= this.src.count() || x < GUTTER) return null
+    if (r < 0 || r >= this.src.count() || x < this.gutter) return null
     let c = this.order.length - 1
     while (c > 0 && this.left[c]! > x) c--
     return x < this.left[this.order.length]! ? { r, c } : null
   }
 
+  /** The cell nearest to a place on the screen. */
+  private under(x: number, y: number): Pos {
+    const b = this.body.getBoundingClientRect()
+    let c = this.order.length - 1
+    while (c > 0 && this.left[c]! > x - b.left) c--
+    return { r: Math.max(0, Math.min(this.src.count() - 1, Math.floor((y - b.top) / this.row))), c }
+  }
+
   /** On the row numbers, which stay at the left edge. */
-  private inGutter = (e: MouseEvent) => e.clientX - this.root.getBoundingClientRect().left < GUTTER
+  private inGutter = (e: MouseEvent) => e.clientX - this.root.getBoundingClientRect().left < this.gutter
 
   private down = (e: MouseEvent) => {
     const t = e.target as HTMLElement
@@ -430,7 +527,7 @@ export class Grid {
     if (h) return this.on.sort?.(this.order[Number(h.dataset.h)]!, e.shiftKey)
     if (t.closest('.gh')) return this.src.count() ? this.selectRows(0, this.src.count() - 1) : undefined
     const gutter = this.inGutter(e)
-    const row = (m: MouseEvent) => Math.max(0, Math.min(this.src.count() - 1, Math.floor((m.clientY - this.body.getBoundingClientRect().top) / ROW)))
+    const row = (m: MouseEvent) => Math.max(0, Math.min(this.src.count() - 1, Math.floor((m.clientY - this.body.getBoundingClientRect().top) / this.row)))
     const p = gutter ? null : this.at(e)
     if (!gutter && !p) return this.go(null)
     if (p && e.altKey && this.on.follow) {
@@ -440,13 +537,34 @@ export class Grid {
     const from = gutter ? (e.shiftKey && this.anchor ? this.anchor.r : row(e)) : 0
     if (gutter) this.selectRows(from, row(e))
     else this.go(p, e.shiftKey, true)
-    // Hold and drag selects a block, or whole rows from the numbers.
-    const move = (m: MouseEvent) => {
-      if (gutter) return this.selectRows(from, row(m))
-      const q = this.at(m)
-      if (q && (q.r !== this.focus?.r || q.c !== this.focus.c)) this.go(q, true)
+    // Hold and drag selects a block, or whole rows from the numbers. Past an edge
+    // the rows go by under it, faster the further out the pointer is.
+    let m = e
+    let frame = 0
+    let was = performance.now()
+    const step = (now: number) => {
+      const b = this.root.getBoundingClientRect()
+      const past = (v: number, lo: number, hi: number) => (v < lo ? v - lo : v > hi ? v - hi : 0)
+      const dy = past(m.clientY, b.top + HEAD, b.top + this.height)
+      const dx = gutter ? 0 : past(m.clientX, b.left + this.gutter, b.left + this.width)
+      const t = Math.min(50, now - was) / 1000
+      was = now
+      if (dy) this.root.scrollTop += Math.sign(dy) * Math.min(2400, 120 + Math.abs(dy) * 14) * t
+      if (dx) this.root.scrollLeft += Math.sign(dx) * Math.min(1800, 120 + Math.abs(dx) * 10) * t
+      const x = Math.max(b.left + (gutter ? 0 : this.gutter), Math.min(b.left + this.width - 1, m.clientX))
+      const y = Math.max(b.top + HEAD, Math.min(b.top + this.height - 1, m.clientY))
+      const q = this.under(x, y)
+      if (gutter) { if (q.r !== this.focus?.r) this.selectRows(from, q.r) }
+      else if (this.focus && (q.r !== this.focus.r || q.c !== this.focus.c)) this.go(q, true, false)
+      frame = dx || dy ? requestAnimationFrame(step) : 0
+    }
+    const move = (n: MouseEvent) => {
+      m = n
+      if (!frame) { was = performance.now(); frame = requestAnimationFrame(step) }
     }
     const up = () => {
+      // The last place it was, when it is let go before the next frame.
+      if (frame) { cancelAnimationFrame(frame); step(was); cancelAnimationFrame(frame) }
       removeEventListener('mousemove', move)
       removeEventListener('mouseup', up)
     }
@@ -463,9 +581,10 @@ export class Grid {
 
   /** As wide as what is loaded needs. */
   fit(c: number): void {
-    let chars = 0
-    for (let r = 0; r < Math.min(2000, this.src.count()); r++) chars = Math.max(chars, show(this.src.cell(r, c)).length)
-    this.widths[c] = Math.round(Math.max(60, Math.min(900, Math.max(this.columns[c]!.name.length * 7.2 + 40, chars * 7.4 + 22))))
+    let most = 0
+    for (let r = 0; r < Math.min(2000, this.src.count()); r++) most = Math.max(most, this.wide(show(this.src.cell(r, c)).slice(0, 200)))
+    this.sized.add(c)
+    this.widths[c] = Math.round(Math.max(60, Math.min(900, Math.max(this.wide(this.columns[c]!.name) * 1.04 + 40, most * 1.02 + 24))))
     this.layout()
     this.queue()
   }
@@ -483,7 +602,7 @@ export class Grid {
     e.preventDefault()
     const h = (e.target as HTMLElement).closest<HTMLElement>('[data-h]')
     if (h) return this.on.menu({ x: e.clientX, y: e.clientY }, null, this.order[Number(h.dataset.h)]!)
-    const p = this.inGutter(e) ? { r: Math.floor((e.clientY - this.body.getBoundingClientRect().top) / ROW), c: 0 } : this.at(e)
+    const p = this.inGutter(e) ? { r: Math.floor((e.clientY - this.body.getBoundingClientRect().top) / this.row), c: 0 } : this.at(e)
     if (!p || p.r >= this.src.count()) return
     const g = this.range
     const inside = g && p.r >= g.r0 && p.r <= g.r1 && p.c >= g.c0 && p.c <= g.c1
@@ -496,6 +615,8 @@ export class Grid {
     const c = this.order[i]!
     const x0 = e.clientX
     const w0 = this.widths[c]!
+    this.sized.add(c)
+    const free = hold(this.root, 'col-resize')
     const move = (m: MouseEvent) => {
       this.widths[c] = Math.max(48, w0 + m.clientX - x0)
       this.layout()
@@ -504,15 +625,26 @@ export class Grid {
     const up = () => {
       removeEventListener('mousemove', move)
       removeEventListener('mouseup', up)
-      document.documentElement.classList.remove('sizing')
+      free()
     }
-    document.documentElement.classList.add('sizing')
     addEventListener('mousemove', move)
     addEventListener('mouseup', up)
   }
 
+  /** Keys pressed while the rows are on their way. They count once the rows are here, if that is soon. */
+  private early: KeyboardEvent[] = []
+  private late() {
+    const keys = this.early
+    this.early = []
+    for (const k of keys) if (performance.now() - k.timeStamp < 1500) this.root.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, code: k.code, shiftKey: k.shiftKey, bubbles: true }))
+  }
+
   private key = (e: KeyboardEvent) => {
     if (e.target !== this.root) return
+    if (!this.columns.length && /^(Arrow(Up|Down|Left|Right)|Enter|Home|End|Page(Up|Down))$/.test(e.key) && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      this.early = [...this.early.slice(-15), e]
+      return e.preventDefault()
+    }
     const f = this.focus
     if (this.on.key?.(e, f)) return e.preventDefault()
     const mod = e.metaKey || e.ctrlKey
@@ -521,7 +653,7 @@ export class Grid {
       if (n) this.selectRows(0, n - 1)
       return e.preventDefault()
     }
-    const jump = Math.max(1, Math.floor((this.height - HEAD) / ROW) - 1)
+    const jump = Math.max(1, Math.floor((this.height - HEAD) / this.row) - 1)
     const last = this.order.length - 1
     const steps: Record<string, [number, number] | undefined> = {
       ArrowDown: mod ? [n, 0] : [1, 0], ArrowUp: mod ? [-n, 0] : [-1, 0], ArrowRight: mod ? [0, last] : [0, 1], ArrowLeft: mod ? [0, -last] : [0, -1],
@@ -619,11 +751,11 @@ export class Grid {
           d.classList.add('typing')
         }
         // One name at a time: the pointer's own tag is enough on the same cell.
-        if (m.typing !== null || m.pointer?.r !== m.cell.r || m.pointer.c !== m.cell.c) flag(b.x, m.cell.r ? b.y - 15 : b.y + ROW, 'gt', m.typing !== null ? `${m.name} is typing` : m.name)
+        if (m.typing !== null || m.pointer?.r !== m.cell.r || m.pointer.c !== m.cell.c) flag(b.x, m.cell.r ? b.y - 15 : b.y + this.row, 'gt', m.typing !== null ? `${m.name} is typing` : m.name)
       }
       if (m.pointer) {
         const b = this.box(m.pointer)
-        flag(b.x + b.w * m.pointer.fx, b.y + ROW * m.pointer.fy, 'gy', m.name)
+        flag(b.x + b.w * m.pointer.fx, b.y + this.row * m.pointer.fy, 'gy', m.name)
       }
     }
   }

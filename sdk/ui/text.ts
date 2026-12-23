@@ -1,9 +1,7 @@
 /** Small text rules more than one view needs. */
 import type { Cell, Column } from '../src/protocol.ts'
 
-/** A type as people write it, not as the catalog spells it. */
-export const tidy = (t: string): string =>
-  t.replace('timestamp with time zone', 'timestamptz').replace('timestamp without time zone', 'timestamp').replace('time without time zone', 'time').replace('character varying', 'varchar').replace(/^character\b/, 'char').replace('double precision', 'float8').replace(/^(enum|set)\(.*/i, '$1').toLowerCase()
+export { tidy } from '../src/markdown.ts'
 export const isBool = (c?: Column): boolean => /^bool|^tinyint\(1\)/i.test(c?.type ?? '')
 export const isText = (c?: Column): boolean => /char|text|clob|json|xml|^$/i.test(c?.type ?? '')
 export const truthy = (v: Cell | undefined): boolean => v === true || v === 1 || v === '1' || v === 'true' || v === 't'

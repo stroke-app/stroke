@@ -6,14 +6,16 @@ import type { QueryResult } from '../src/protocol.ts'
 import { kindOf, splitSql } from '../src/sql.ts'
 import { ApiError } from './api.ts'
 import { Chart, plots } from './chart.tsx'
-import { Editor, dialect, type EditorHandle } from './editor.tsx'
-import { copyText, download, FORMATS, writer, type Format } from './export.ts'
+import { coloured, dialect, Editor, type EditorHandle } from './editor.tsx'
+import { copyText, download, FORMATS, typed, writer, type Format } from './export.ts'
 import { Grid, show } from './grid.ts'
-import { Btn, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
-import { activeId, api, complain, host, info, learnAll, read, reloadTables, tabs, toast, touched, write, type Tab } from './state.ts'
+import type { IconName } from './icons.ts'
+import { Btn, Choose, hold, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
+import { activeId, api, complain, host, info, learnAll, read, reloadTables, schema, tables, tabs, toast, touched, write, type Tab } from './state.ts'
 import { pretty, tidy } from './text.ts'
+import { openValue } from './value.ts'
 
-interface Kept { sql: string; name?: string }
+interface Kept { sql: string; name?: string; at?: number }
 const history = signal<Kept[]>([])
 const saved: Signal<Kept[]> = signal([])
 export function loadQueries(): void {
@@ -22,7 +24,7 @@ export function loadQueries(): void {
 }
 export const savedQueries: Signal<Kept[]> = saved
 const remember = (sql: string) => {
-  history.value = [{ sql }, ...history.value.filter((h) => h.sql !== sql)].slice(0, 100)
+  history.value = [{ sql, at: Date.now() }, ...history.value.filter((h) => h.sql !== sql)].slice(0, 100)
   write(`${host.place}:history`, history.value)
 }
 
@@ -36,7 +38,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
   const chart = useSignal(false)
   const busy = useSignal(false)
   const stop = useRef<AbortController | null>(null)
-  const split = useSignal(read(`${host.store}:split`, 40))
+  const split = useSignal(read(`${host.store}:split`, 36))
   const root = useRef<HTMLDivElement>(null)
 
   async function run(all: boolean, wrap = '') {
@@ -107,8 +109,17 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
   const drag = (e: MouseEvent) => {
     e.preventDefault()
     const b = root.current!.getBoundingClientRect()
-    const move = (m: MouseEvent) => { split.value = Math.max(12, Math.min(85, ((m.clientY - b.top) / b.height) * 100)) }
+    const free = hold(root.current!, 'row-resize')
+    const pane = root.current!.querySelector<HTMLElement>('.editor')!
+    let y = e.clientY
+    let frame = 0
+    const draw = () => { frame = 0; pane.style.height = `${at()}%` }
+    const at = () => Math.max(12, Math.min(85, ((y - b.top) / b.height) * 100))
+    const move = (m: MouseEvent) => { y = m.clientY; frame ||= requestAnimationFrame(draw) }
     const up = () => {
+      cancelAnimationFrame(frame)
+      free()
+      split.value = at()
       removeEventListener('mousemove', move)
       removeEventListener('mouseup', up)
       write(`${host.store}:split`, split.value)
@@ -120,72 +131,96 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
   const bad = r?.error?.info.position ? r.from + r.error.info.position - 1 : -1
   const code = info.value?.engine ?? ''
 
+  const result = r?.result?.columns.length ? r.result : undefined
+  const runs = keys('Mod+Enter').replace('Enter', '↵')
+
   return (
-    <div class="tab sql" ref={root}>
+    <div class={`tab sql${ran.value.length ? '' : ' new'}`} ref={root}>
       <div class="tools">
-        <Btn class="main" icon="play" disabled={busy.value} title={`Run the selection, or the statement the cursor is in (${keys('Mod+Enter').replace('Enter', '↵')})`} onClick={() => void run(false)}>Run</Btn>
-        <Btn disabled={busy.value} title={`${keys('Mod+Shift+Enter').replace('Enter', '↵')}`} onClick={() => void run(true)}>Run all</Btn>
-        {/postgres|mysql|sqlite|cockroach|duckdb/.test(code) && <Btn disabled={busy.value} title="How the database would run it" onClick={() => void run(false, /sqlite/.test(code) ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN ')}>Explain</Btn>}
-        {busy.value && <Btn icon="x" onClick={() => { stop.current?.abort(); busy.value = false }}>Stop</Btn>}
+        {busy.value ? <Btn class="main run" icon="square" onClick={() => { stop.current?.abort(); busy.value = false }}>Stop</Btn>
+          : <Btn class="main run" icon="play" title="Run the selection, or the statement the cursor is in" onClick={() => void run(false)}>Run <kbd>{runs}</kbd></Btn>}
+        <Btn class="line" disabled={busy.value} title={keys('Mod+Shift+Enter').replace('Enter', '↵')} onClick={() => void run(true)}>Run all</Btn>
+        {/postgres|mysql|sqlite|cockroach|duckdb/.test(code) && <Btn class="line" disabled={busy.value} title="How the database would run it" onClick={() => void run(false, /sqlite/.test(code) ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN ')}>Explain</Btn>}
         <span class="gap" />
         <Btn icon="bookmark" label="Save this query" onClick={keep} />
         <Btn icon="history" label="Saved and earlier queries" onClick={(e) => menuUnder(e, older, true)} />
       </div>
-      <div class="editor" style={{ height: `${split.value}%` }}>
-        <Editor initial={read(store, tab.text ?? '', 'sessionStorage')} bad={bad} shared={tab.shared ? host.live?.text : undefined} handle={(h) => (ed.current = h)} onRun={(all) => void run(all)}
-          onText={(t) => { if (!tab.shared) write(store, t, 'sessionStorage') }} />
-      </div>
-      <div class="grip" role="separator" aria-orientation="horizontal" onMouseDown={drag} />
+      <div class="editor" style={{ height: `${split.value}%` }}><Editor initial={read(store, tab.text ?? '', 'sessionStorage')} bad={bad} shared={tab.shared ? host.live?.text : undefined} handle={(h) => (ed.current = h)} onRun={(all) => void run(all)}
+        onText={(t) => { if (!tab.shared) write(store, t, 'sessionStorage') }} /></div>
+      <div class="grip" role="separator" aria-orientation="horizontal" onMouseDown={drag} onDblClick={() => { split.value = 36; write(`${host.store}:split`, 36) }} />
       <div class={`results${busy.value ? ' busy' : ''}`}>
-        {ran.value.length > 1 && <div class="seg small" role="tablist" aria-label="Results">{ran.value.map((x, i) => <button key={i} type="button" role="tab" aria-selected={i === pick.value} title={line(x.sql)} onClick={() => (pick.value = i)}>{x.error ? 'Error' : `Result ${i + 1}`}</button>)}</div>}
-        {!r ? <div class="note"><p>Results show here. {keys('Mod+Enter').replace('Enter', '↵')} runs the statement the cursor is in.</p></div>
+        {!r ? <Start put={put} run={(k) => { put(k); void run(true) }} />
           : r.error ? <div class="note bad"><Icon name="triangle-alert" /><pre>{r.error.message}</pre>
             {r.error.info.detail && <p>{r.error.info.detail}</p>}{r.error.info.hint && <p>{r.error.info.hint}</p>}
             {bad >= 0 && <Btn onClick={() => ed.current!.show(bad)}>Go to line {ed.current!.text().slice(0, bad).split('\n').length}</Btn>}</div>
-          : r.result!.columns.length ? <Results key={pick.value} r={r.result!} name={tab.title} chart={chart} />
+          : result ? <Results key={pick.value} r={result} chart={chart} />
           : <div class="note"><p>{r.result!.command ?? 'Done'}{r.result!.rowCount != null && `, ${plural(r.result!.rowCount, 'row')} changed`}</p></div>}
       </div>
       <footer>
-        {r?.result && <span class="num">{r.result.columns.length > 0 && <>{r.result.more && 'First '}{plural(r.result.rows.length, 'row')} · </>}{r.result.durationMs < 1000 ? `${r.result.durationMs} ms` : `${(r.result.durationMs / 1000).toFixed(1)} s`}</span>}
-        {busy.value && !r && <span>Running</span>}
-        {r?.result && plots(r.result) && <div class="as" role="tablist" aria-label="Result as">{([['Table', false], ['Chart', true]] as const).map(([l, v]) => <button key={l} type="button" role="tab" aria-selected={chart.value === v} onClick={() => (chart.value = v)}>{l}</button>)}</div>}
-        {info.value?.readonly && <span class="why"><Icon name="lock" /> Read-only</span>}
+        {ran.value.length > 1 && <Choose label="Result" now={pick.value} set={(i) => (pick.value = i)} of={ran.value.map((x, i) => [`${i + 1}. ${line(x.sql)}`, i] as const)}>{`${r?.error ? 'Error' : 'Result'} ${pick.value + 1} of ${ran.value.length}`}</Choose>}
+        {r?.result && <span class="num">{result && <>{result.more && 'First '}{plural(result.rows.length, 'row')} · </>}{r.result.durationMs < 1000 ? `${r.result.durationMs} ms` : `${(r.result.durationMs / 1000).toFixed(1)} s`}</span>}
+        {busy.value ? <span>Running</span> : !r && <span>{runs} runs the statement the cursor is in</span>}
+        {info.value?.readonly && <span class="badge"><Icon name="lock" />Read-only</span>}
+        <span class="gap" />
+        {result && plots(result) && <div class="seg" role="tablist" aria-label="Result as">{([['Table', false], ['Chart', true]] as const).map(([l, v]) => <button key={l} type="button" role="tab" aria-selected={chart.value === v} onClick={() => (chart.value = v)}>{l}</button>)}</div>}
+        {result && <Btn icon="download" label="Export the result" onClick={(e) => menuUnder(e, () => FORMATS.map((f) => ({ label: f.label, run: () => { const x = out(result, f.id, result.rows); download(`${tab.title}.${x.w.ext}`, [x.text], x.w.type) } })))} />}
       </footer>
     </div>
   )
 }
 
-function Results({ r, name, chart }: { r: QueryResult; name: string; chart: Signal<boolean> }) {
+/** `5 min ago`. */
+const ago = (at?: number) => {
+  const m = at ? Math.round((Date.now() - at) / 60_000) : -1
+  return m < 0 ? '' : m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`
+}
+
+/** Before anything ran: what was run before, and a few queries made from the tables there are. */
+function Start({ put, run }: { put: (k: Kept) => void; run: (k: Kept) => void }) {
+  const own = tables.value.filter((t) => t.schema === schema.value && t.kind === 'table')
+  const big = own.toSorted((a, b) => (b.rows ?? 0) - (a.rows ?? 0))[0]
+  const from = own.find((t) => t.foreignKeys.length === 1 && t.foreignKeys[0]!.columns.length === 1)
+  const fk = from?.foreignKeys[0]
+  const made: Kept[] = [
+    ...(own[0] ? [{ name: 'Look at the rows', sql: `select *\nfrom ${typed(own[0].schema, own[0].name)}\nlimit 100;` }] : []),
+    ...(big ? [{ name: 'Count them', sql: `select count(*)\nfrom ${typed(big.schema, big.name)};` }] : []),
+    ...(from && fk ? [{ name: 'Join two tables', sql: `select *\nfrom ${typed(from.schema, from.name)} a\njoin ${typed(fk.refSchema || from.schema, fk.refTable)} b on b.${typed('', fk.refColumns[0]!)} = a.${typed('', fk.columns[0]!)}\nlimit 100;` }] : []),
+  ]
+  const part = (title: string, icon: IconName, list: Kept[]) => list.length > 0 && <>
+    <h2>{title}</h2>
+    {list.map((k) => <div key={k.sql}>
+      <button type="button" onClick={() => put(k)}><Icon name={icon} /><code dangerouslySetInnerHTML={{ __html: coloured(k.sql.replace(/\s+/g, ' ').slice(0, 200)) }} /><small>{icon === 'history' ? ago(k.at) : k.name}</small></button>
+      <Btn icon="play" title="Put it in and run it" onClick={() => run(k)}>Run</Btn>
+    </div>)}
+  </>
+  return <div class="start">
+    {part('Saved', 'bookmark', saved.value.slice(0, 4))}
+    {part('Recent', 'history', history.value.slice(0, 5))}
+    {part('To begin with', 'terminal', made)}
+  </div>
+}
+
+const out = (r: QueryResult, f: Format, rows: QueryResult['rows'], cols = r.columns.map((_, i) => i)) => {
+  const w = writer(f, cols.map((c) => r.columns[c]!), cols.map((c) => tidy(r.types?.[c] ?? '')), 'result')
+  return { w, text: w.head + w.rows(rows.map((x) => cols.map((c) => x[c]!)), true) + w.foot }
+}
+
+function Results({ r, chart }: { r: QueryResult; chart: Signal<boolean> }) {
   const can = plots(r)
   const holder = useRef<HTMLDivElement>(null)
   const grid = useRef<Grid | null>(null)
   const types = r.types?.map(tidy) ?? []
-  const out = (f: Format, rows: QueryResult['rows'], cols: number[]) => {
-    const w = writer(f, cols.map((c) => r.columns[c]!), cols.map((c) => types[c] ?? ''), 'result')
-    return { w, text: w.head + w.rows(rows.map((x) => cols.map((c) => x[c]!)), true) + w.foot }
-  }
-  const all = r.columns.map((_, i) => i)
   useEffect(() => {
     const g = new Grid(holder.current!, {
-      edit: (p, box) => {
+      edit: (p, at) => {
         const v = r.rows[p.r]![p.c]
-        const area = document.createElement('textarea')
-        area.autocomplete = 'off'
-        area.className = 'edit long'
-        area.readOnly = true
-        area.value = v == null ? '' : pretty(show(v), types[p.c])
-        const w = Math.max(box.width, 380)
-        Object.assign(area.style, { left: `${Math.min(box.x, Math.max(52, g.root.scrollLeft + g.root.clientWidth - w - 8))}px`, top: `${Math.min(box.y, Math.max(0, g.root.scrollTop + g.root.clientHeight - 230))}px`, width: `${w}px`, height: '190px' })
-        area.addEventListener('blur', () => area.remove())
-        area.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); g.root.focus({ preventScroll: true }) } })
-        g.layer.append(area)
-        area.focus({ preventScroll: true })
+        openValue({ grid: g, at, name: r.columns[p.c]!, type: types[p.c] ?? '', text: v == null ? '' : pretty(show(v), types[p.c]), label: `${r.columns[p.c]}, row ${p.r + 1}`, locked: true, placeholder: v == null ? 'NULL' : '', done: () => g.root.focus({ preventScroll: true }) })
       },
       menu: (at, p, h) => openMenu(at, () => (h !== undefined ? [{ label: 'Copy name', icon: 'copy', run: () => copyText(r.columns[h]!) }, { label: 'Fit to the text', run: () => g.fit(h) }] : [
         { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => copyText(g.text()) },
         ...FORMATS.map((f) => ({ label: `Copy as ${f.label}`, run: () => {
           const s = g.range!
-          copyText(out(f.id, r.rows.slice(s.r0, s.r1 + 1), all.slice(s.c0, s.c1 + 1)).text)
+          copyText(out(r, f.id, r.rows.slice(s.r0, s.r1 + 1), Array.from({ length: s.c1 - s.c0 + 1 }, (_, i) => s.c0 + i)).text)
         } })),
         ...(p ? ['-' as const, { label: 'Show the whole value', hint: '↵', run: () => g.startEdit(p) }] : []),
       ])),
@@ -199,6 +234,5 @@ function Results({ r, name, chart }: { r: QueryResult; name: string; chart: Sign
   return <div class="pane"><div class="holder" ref={holder} />
     {chart.value && can && <Chart key={r.columns.join()} r={r} can={can} />}
     {!r.rows.length && <div class="note"><p>No rows.</p></div>}
-    <Btn class="float" icon="download" label="Export the result" onClick={(e) => menuUnder(e, () => FORMATS.map((f) => ({ label: f.label, run: () => { const x = out(f.id, r.rows, all); download(`${name}.${x.w.ext}`, [x.text], x.w.type) } })))} />
   </div>
 }

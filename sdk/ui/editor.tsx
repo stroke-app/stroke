@@ -4,12 +4,13 @@
  * text drawn behind it.
  */
 import { useSignal } from '@preact/signals'
-import type { JSX } from 'preact'
+import type { ComponentChildren, JSX } from 'preact'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
 import type { Dialect } from '../src/protocol.ts'
 import { splitSql, type Statement } from '../src/sql.ts'
 import type { Cursor, SharedText } from './live.ts'
-import { isMac } from './parts.tsx'
+import type { IconName } from './icons.ts'
+import { Icon, isMac, short } from './parts.tsx'
 import { info, schema, tables } from './state.ts'
 import { score, tidy } from './text.ts'
 
@@ -57,7 +58,13 @@ export const dialect = (): Dialect => {
   return /mysql|maria|clickhouse|bigquery/.test(e) ? 'mysql' : /sqlite|libsql|d1/.test(e) ? 'sqlite' : 'postgres'
 }
 
-interface Option { text: string; note: string; from: number }
+type Kind = 'table' | 'view' | 'key' | 'column' | 'word' | 'function'
+interface Option { text: string; note: string; from: number; kind: Kind }
+const LOOKS: Record<Kind, IconName> = { table: 'table', view: 'eye', key: 'key-round', column: 'columns-3', word: 'type', function: 'braces' }
+/** What may come right after a table in FROM or JOIN. */
+const AFTER = 'as join left right full inner cross on where group order having limit union'.split(' ')
+/** Coloured, for places that only show it. */
+export const coloured = (sql: string): string => paint(sql, -1).join('').trimEnd()
 
 /** What could come next at `at`. */
 function complete(text: string, at: number, asked: boolean): Option[] {
@@ -75,6 +82,14 @@ function complete(text: string, at: number, asked: boolean): Option[] {
   const owner = /([\w$\u0080-\uffff]+|"[^"]+"|`[^`]+`)\.$/.exec(before.slice(0, before.length - word.length))?.[1]?.replace(/["`]/g, '')
   if (!word && !owner && !asked) return []
   if (/^\d/.test(word)) return []
+  const lead = before.slice(0, before.length - word.length)
+  // After AS comes a name that nobody knows yet, unless it is the type in a cast.
+  if (/\bas\s+$/i.test(lead) && !/\bcast\s*\([^)]*$/i.test(lead)) return []
+  if (word && /\b(from|join)\s+[\w$."`]+\s+$/i.test(lead)) {
+    const big = word === word.toUpperCase()
+    const next = AFTER.filter((k) => k.startsWith(word.toLowerCase()) && k !== word.toLowerCase())
+    return next.map((k) => ({ text: big ? k.toUpperCase() : k, note: '', kind: 'word', from: at - word.length }))
+  }
   const here = now?.text ?? text
   const known = tables.value
   const alias = new Map<string, (typeof known)[number]>()
@@ -87,31 +102,44 @@ function complete(text: string, at: number, asked: boolean): Option[] {
   }
   const from = at - word.length
   const found: (Option & { n: number })[] = []
-  const add = (t: string, note: string, plus: number) => {
+  // Letters scattered through a name only count once there are enough of them to mean it.
+  const add = (t: string, note: string, plus: number, kind: Kind) => {
     const n = score(t, word)
-    if (n) found.push({ text: t, note, from, n: n + plus })
+    if (n && (!word || n > 200 || word.length > 2)) found.push({ text: t, note, from, kind, n: n + plus })
   }
   // Names the database would fold or refuse have to be quoted.
   const q = (n: string) => (/^[a-z_][a-z0-9_]*$/.test(n) && !KW.has(n) ? n : dialect() === 'mysql' ? (/^\w+$/.test(n) ? n : `\`${n}\``) : `"${n}"`)
   if (owner) {
     const t = alias.get(owner.toLowerCase())
-    if (t) for (const c of t.columns) add(q(c.name), tidy(c.type), 0)
-    else for (const x of known) if (x.schema === owner) add(q(x.name), x.kind, 0)
+    if (t) for (const c of t.columns) add(q(c.name), tidy(c.type), 0, c.primaryKey ? 'key' : 'column')
+    else for (const x of known) if (x.schema === owner) add(q(x.name), x.rows != null ? short(x.rows) : '', 0, x.kind)
   } else {
     const wantsTable = /\b(from|join|update|into|table)\s+$/i.test(before.slice(0, before.length - word.length))
     if (!wantsTable) {
       const seen = new Set<string>()
-      for (const t of new Set(alias.values())) for (const c of t.columns) if (!seen.has(c.name)) { seen.add(c.name); add(q(c.name), t.name, 300) }
+      for (const t of new Set(alias.values())) for (const c of t.columns) if (!seen.has(c.name)) { seen.add(c.name); add(q(c.name), t.name, 300, c.primaryKey ? 'key' : 'column') }
     }
-    for (const t of known) add(t.schema === schema.value || t.schema === 'public' ? q(t.name) : `${q(t.schema)}.${q(t.name)}`, t.kind, wantsTable ? 400 : 150)
+    for (const t of known) add(t.schema === schema.value || t.schema === 'public' ? q(t.name) : `${q(t.schema)}.${q(t.name)}`, t.rows != null ? short(t.rows) : t.kind === 'view' ? 'view' : '', wantsTable ? 400 : 150, t.kind)
     if (!wantsTable && word) {
       const upper = word === word.toUpperCase() && /[A-Z]/.test(word)
-      for (const k of KEYWORDS) if (k.startsWith(word.toLowerCase())) add(upper ? k.toUpperCase() : k, '', 200)
-      for (const k of FUNCTIONS) if (k.startsWith(word.toLowerCase())) add(k, 'function', 100)
+      for (const k of KEYWORDS) if (k.startsWith(word.toLowerCase())) add(upper ? k.toUpperCase() : k, '', 200, 'word')
+      for (const k of FUNCTIONS) if (k.startsWith(word.toLowerCase())) add(k, '', 100, 'function')
     }
   }
-  const out = found.sort((a, b) => b.n - a.n || a.text.localeCompare(b.text)).slice(0, 40)
-  return out.length === 1 && out[0]!.text === word ? [] : out
+  const out = found.sort((a, b) => b.n - a.n || (word ? a.text.localeCompare(b.text) : 0)).slice(0, 40)
+  // A word that is whole needs no help, unless a longer one starts with it.
+  const whole = out.some((o) => o.kind === 'word' && o.text.toLowerCase() === word.toLowerCase())
+  const left = whole ? out.filter((o) => o.text.length > word.length && o.text.toLowerCase().startsWith(word.toLowerCase())) : out
+  return left.length === 1 && left[0]!.text === word ? [] : left
+}
+
+/** A name with the letters that were typed standing out. */
+function lit(name: string, typed: string): ComponentChildren {
+  if (!typed) return name
+  const i = name.toLowerCase().indexOf(typed.toLowerCase())
+  if (i >= 0) return <>{name.slice(0, i)}<u>{name.slice(i, i + typed.length)}</u>{name.slice(i + typed.length)}</>
+  let k = 0
+  return [...name].map((c) => (c.toLowerCase() === typed[k]?.toLowerCase() ? (k++, <u>{c}</u>) : c))
 }
 
 export interface EditorHandle {
@@ -177,8 +205,8 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
     if (!options.length) return (pop.value = null)
     const lines = e.value.slice(0, options[0]!.from).split('\n')
     const o = e.getBoundingClientRect()
-    const y = o.top + 12 + lines.length * 20
-    pop.value = { options, i: 0, x: Math.max(6, Math.min(innerWidth - 330, o.left + 12 + lines.at(-1)!.length * width() - 8)), y: y + 236 > innerHeight ? y - 20 - Math.min(228, options.length * 26 + 8) : y + 2 }
+    const y = o.top + 10 + lines.length * 19
+    pop.value = { options, i: 0, x: Math.max(6, Math.min(innerWidth - 390, o.left + 4 + lines.at(-1)!.length * width() - 30)), y: y + 232 > innerHeight ? y - 24 - Math.min(224, options.length * 24 + 8) : y + 4 }
   }
   const insert = (from: number, to: number, s: string) => {
     const e = ta.current!
@@ -219,7 +247,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
       const e = ta.current!
       e.focus()
       e.setSelectionRange(n, n)
-      box.current!.scrollTop = Math.max(0, (e.value.slice(0, n).split('\n').length - 4) * 20)
+      box.current!.scrollTop = Math.max(0, (e.value.slice(0, n).split('\n').length - 4) * 19)
     },
   }), [])
 
@@ -244,7 +272,7 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
   /** Where a place in the text is on the page. */
   const spot = (n: number) => {
     const before = text.value.slice(0, n).split('\n')
-    return { left: `${4 + before.at(-1)!.length * width()}px`, top: `${12 + (before.length - 1) * 20}px` }
+    return { left: `${4 + before.at(-1)!.length * width()}px`, top: `${10 + (before.length - 1) * 19}px` }
   }
 
   return (
@@ -283,10 +311,10 @@ export function Editor({ initial, onText, onRun, bad, handle, shared }: { initia
             e.preventDefault()
           }} />
         {others.value.map((o) => <span key={o.id} class={!text.value.slice(0, o.to).includes('\n') ? 'caret top' : 'caret'} style={{ ...spot(o.to), color: o.color }}><b style={{ background: o.color }}>{o.name}</b></span>)}
-        {!text.value && <p class="hint">select * from {tables.value[0]?.name ?? 'table'}</p>}
+        {!text.value && <p class="hint">select * from {(tables.value.find((t) => t.schema === schema.value) ?? tables.value[0])?.name ?? 'table'}</p>}
       </div>
       {pop.value && <ul id="sk-complete" class="menu complete" role="listbox" ref={list} style={{ left: `${pop.value.x}px`, top: `${pop.value.y}px` }}>
-        {pop.value.options.map((o, i) => <li key={o.text + o.note} role="option" aria-selected={i === pop.value!.i} onMouseDown={(e) => { e.preventDefault(); take(o) }}><span>{o.text}</span><small>{o.note}</small></li>)}
+        {pop.value.options.map((o, i) => <li key={o.text + o.note} role="option" aria-selected={i === pop.value!.i} onMouseDown={(e) => { e.preventDefault(); take(o) }}><Icon name={LOOKS[o.kind]} class={o.kind === 'key' ? 'pk' : ''} /><span>{lit(o.text, text.value.slice(o.from, at.value))}</span>{o.note && <small>{o.note}</small>}</li>)}
       </ul>}
     </div>
   )
