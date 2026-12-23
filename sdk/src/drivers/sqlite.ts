@@ -195,7 +195,7 @@ export function d1(db: any): Driver {
       // A batch is one transaction, and only an error undoes it. So each change is
       // followed by a statement that fails when it changed anything but its row.
       try {
-        const done = await db.batch(steps.flatMap((s) => [prep(s), db.prepare(`SELECT CASE changes() WHEN ${Number(s.expect)} THEN 1 ELSE json('{') END`)]))
+        const done = await db.batch(steps.flatMap((s) => [prep(s), db.prepare(`SELECT CASE changes() WHEN ${Number(s.expect)} THEN 1 ${s.orNone ? 'WHEN 0 THEN 1 ' : ''}ELSE json('{') END`)]))
         return steps.map((_, i) => ({ columns: [], types: [], rows: [], changed: done[i * 2].meta?.changes ?? null }))
       } catch (e) {
         if (/malformed JSON/.test(String(e))) throw new ExpectError(1, 0)

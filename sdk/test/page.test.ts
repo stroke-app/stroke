@@ -213,6 +213,39 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await done()
   })
 
+  it('keeps an edit whose row a save has sorted out of sight', async () => {
+    const { p, cell, ready, done, get, db, view } = await open('?table=users')
+    await ready()
+    db.exec('update users set age = id')
+    await p.locator(`${view}.gh .gc`, { hasText: 'age' }).click()
+    await eventually(async () => assert.equal(await (await cell(1, 'age')).textContent(), '1'))
+    let letGo = () => {}
+    const wait = new Promise<void>((x) => (letGo = x))
+    await p.route('**/api/rows', async (r: any) => { await wait; await r.continue().catch(() => {}) })
+    await (await cell(2, 'age')).dblclick()
+    await p.keyboard.press('Control+a')
+    await p.keyboard.type('1500')
+    const reading = p.waitForRequest('**/api/rows')
+    await p.keyboard.press('Control+s')
+    await reading
+    // Row 2 is saved and will be far down. Its name is typed before the new list is here.
+    await (await cell(2, 'name')).dblclick()
+    await p.keyboard.press('Control+a')
+    await p.keyboard.type('still here')
+    const read = p.waitForResponse('**/api/rows')
+    letGo()
+    await read
+    await p.waitForTimeout(100)
+    await p.keyboard.press('Enter')
+    assert.equal(await p.textContent(`${view}.savebar b`), '1')
+    await p.keyboard.press('Control+s')
+    await p.waitForSelector(`${view}.savebar`, { state: 'detached' })
+    assert.deepEqual({ ...get('select name, age from users where id = 2') }, { name: 'still here', age: 1500 })
+    // Nothing is being edited any more, so the list is the new one.
+    await eventually(async () => assert.equal(await (await cell(2, 'id')).textContent(), '3'))
+    await done()
+  })
+
   it('has nothing to edit in an empty list', async () => {
     const { p, ready, done, view } = await open('?table=users')
     await ready()

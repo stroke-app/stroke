@@ -50,7 +50,7 @@ export function Structure({ schema, name }: { schema: string; name: string }): J
         </table>
       </section>
       {(s.value?.indexes.length ?? 0) > 0 && <section>
-        <header><h2>{plural(s.value!.indexes.length, 'index').replace('indexs', 'indexes')}</h2></header>
+        <header><h2>{s.value!.indexes.length} index{s.value!.indexes.length === 1 ? '' : 'es'}</h2></header>
         <table>
           <thead><tr><th>Name</th><th>Columns</th><th>Kind</th></tr></thead>
           <tbody>{s.value!.indexes.map((i) => <tr key={i.name}><td class="mono">{i.name}</td><td class="mono dim">{i.columns.join(', ')}</td><td class="dim">{i.primary ? 'primary key' : i.unique ? 'unique' : ''}</td></tr>)}</tbody>

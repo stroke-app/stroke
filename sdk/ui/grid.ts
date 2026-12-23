@@ -173,8 +173,6 @@ export class Grid {
       this.focus = this.anchor = null
     }
     this.refresh()
-    // Now and not in the next frame: a click in between would land on a row that isn't the one on screen.
-    this.now()
   }
 
   setSort(s: Sort[]): void {
@@ -190,7 +188,7 @@ export class Grid {
     this.refresh()
   }
 
-  /** Rows were added or changed: draw what is on screen again. */
+  /** Rows were added or changed: draw what is on screen again. Now and not in the next frame, or a click in between would land on a row that isn't the one on screen. */
   refresh(): void {
     this.dirty = true
     const n = this.src.count()
@@ -198,7 +196,7 @@ export class Grid {
     this.body.style.height = `${n * ROW}px`
     this.root.setAttribute('aria-rowcount', String(n))
     this.root.setAttribute('aria-colcount', String(this.order.length))
-    this.queue()
+    this.now()
   }
 
   private queue() {
@@ -283,7 +281,7 @@ export class Grid {
     }
     this.dirty = false
     this.drawFocus()
-    if (this.on.more && (n - r1) * ROW < this.height * 3) this.on.more()
+    if (this.on.more && (n - r1) * ROW < this.height * 3) queueMicrotask(this.on.more)
   }
 
   private drawHead() {

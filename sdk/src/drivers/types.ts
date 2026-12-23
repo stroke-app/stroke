@@ -5,6 +5,8 @@ export interface Step {
   params?: unknown[]
   /** The rows this must change. Anything else undoes the whole run. */
   expect?: number
+  /** None is fine too. A row to delete that is gone already is no reason to undo the rest. */
+  orNone?: boolean
   /** Read this many rows and leave the rest in the database. */
   max?: number
 }
@@ -80,7 +82,7 @@ export class ExpectError extends Error {
 }
 
 export function checkStep(step: Step, changed: number | null): void {
-  if (step.expect !== undefined && changed !== step.expect) throw new ExpectError(step.expect, changed ?? 0)
+  if (step.expect !== undefined && changed !== step.expect && !(step.orNone && changed === 0)) throw new ExpectError(step.expect, changed ?? 0)
 }
 
 const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'))

@@ -106,7 +106,7 @@ What else holds:
 
 - Read-only is the default, and the database enforces it: PostgreSQL and MySQL run each read in a `READ ONLY` transaction, SQLite with `query_only` on. A function that writes fails too. D1 has no such mode, so there the text of the statement decides.
 - A statement nobody waits for stops in the database. Pressing Stop, closing the page or typing on in the search is enough, on PostgreSQL, MySQL and MariaDB. The app's own queries on the same pool are left alone.
-- A save is one transaction. If one row in it is gone, or the database refuses one, nothing is saved. An import of more than 1,000 rows goes in 1,000 at a time.
+- A save is one transaction. If a row you edited is gone, or the database refuses one, nothing is saved. An import of more than 1,000 rows goes in 1,000 at a time.
 - Other sites can't call it from someone's browser, ten wrong passwords in a minute stop further tries until the minute is over, and the page runs under a strict content security policy.
 
 ## Options

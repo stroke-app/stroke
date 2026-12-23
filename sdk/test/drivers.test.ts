@@ -200,8 +200,12 @@ for (const [name, [kind, make]] of Object.entries(makers)) {
       assert.equal(col(added, 'pic'), '\\x00ff')
 
       await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { note: 'half' } }, { op: 'update', ...T, key: { id: 2 }, set: { email: 'new@x.io' } }] }))
-      await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { note: 'half' } }, { op: 'delete', ...T, key: { id: 99999 } }] }), /gone/)
+      await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { note: 'half' } }, { op: 'update', ...T, key: { id: 99999 }, set: { note: 'x' } }] }), /gone/)
       assert.equal(col(await call('rows', { ...T, limit: 1, offset: 1 }), 'note'), null)
+      // Gone already, as after a save whose answer got lost: the rest is saved.
+      await call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { note: 'kept' } }, { op: 'delete', ...T, key: { id: 99999 } }] })
+      assert.equal(col(await call('rows', { ...T, limit: 1, offset: 1 }), 'note'), 'kept')
+      await call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { note: null } }] })
       if (kind !== 'sqlite') await assert.rejects(call('save', { changes: [{ op: 'update', ...T, key: { id: 2 }, set: { email: 'far too long to fit in here' } }] }), /too long/i)
       await assert.rejects(call('save', { changes: [{ op: 'delete', ...T, key: {} }] }), /primary key/)
       await assert.rejects(call('save', { changes: [{ op: 'delete', schema, table: 'nokey', key: { v: 1 } }] }), /no primary key/)

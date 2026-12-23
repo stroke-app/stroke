@@ -7,7 +7,7 @@ import { copy, copyText, download, FORMATS, tableRef, writer, type Format } from
 import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './grid.ts'
 import type { CellRef } from './live.ts'
 import { Btn, Dialog, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
-import { Rows } from './rows.ts'
+import { LOST, Rows } from './rows.ts'
 import { api, activeId, complain, host, info, openTable, set, settings, toast, touched, write, read, type Tab } from './state.ts'
 import { loadFile, pickFile } from './import.tsx'
 import { Structure } from './structure.tsx'
@@ -43,8 +43,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   const live = host.live
 
   const reload = (keep = false) => {
-    if (m.changes.value && !confirm(`Drop ${plural(m.changes.value, 'change')} that isn't saved?`)) return false
-    m.discard()
+    if (!keepEdits()) return false
     void m.reload(keep)
     return true
   }
@@ -57,8 +56,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
         const column = m.names[c]!
         const was = m.sort.value.find((s) => s.column === column)
         const next = !was ? { column, dir: 'asc' as const } : was.dir === 'asc' ? { column, dir: 'desc' as const } : null
-        if (m.changes.value && !confirm(`Drop ${plural(m.changes.value, 'change')} that isn't saved?`)) return
-        m.discard()
+        if (!keepEdits()) return
         // Shift adds a second column to sort by.
         m.sort.value = add ? [...m.sort.value.filter((s) => s.column !== column), ...(next ? [next] : [])] : next ? [next] : []
         void m.reload()
@@ -122,7 +120,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     if (kept.length) g.setHidden((hidden.value = new Set(kept.map((n) => m.names.indexOf(n)).filter((i) => i >= 0))))
     g.setSort(m.sort.peek())
   }), [m])
-  useSignalEffect(() => { m.tick.value; grid.current?.refresh() })
+  useEffect(() => effect(() => { m.tick.value; grid.current?.refresh() }), [m])
   // Rows changed elsewhere, or could not be read: read them again once this is in front, unless there are edits to keep.
   const seen = useRef(touched.peek())
   useSignalEffect(() => {
@@ -207,7 +205,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     if (!m.editable && !(m.rows.length && key === undefined)) return void toast(m.why)
     let v: Cell | undefined
     const now = m.hold(p.r)
-    const put = (x: Cell) => { const r = now(); r < 0 ? complain('Not kept', 'That row is no longer in this list.') : m.put([[r, c, x]]) }
+    const put = (x: Cell) => { const r = now(); r < 0 ? complain('Not kept', LOST) : m.put([[r, c, x]]) }
     try {
       v = await m.whole(p.r, c)
     } catch (e) {
@@ -240,6 +238,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const y = Math.min(box.y, Math.max(0, g.root.scrollTop + g.root.clientHeight - 32 - h - 8))
     Object.assign(area.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` })
     let open = true
+    m.type(now())
     const finish = (keep: boolean, dr = 0, dc = 0) => {
       if (!open) return
       open = false
@@ -247,6 +246,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       area.remove()
       live?.publish({ editing: null })
       if (keep && !locked && (t !== text || key !== undefined)) put(value(c, t))
+      m.type(null)
       g.root.focus({ preventScroll: true })
       if (dr || dc) g.go({ r: p.r + dr, c: p.c + dc })
     }
@@ -513,7 +513,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       <div class="split" hidden={view.value !== 'rows'}>
         <div class="pane">
           <div class="holder" ref={holder} onDragOver={(e) => { if (can) e.preventDefault() }} onDrop={(e) => { const f = e.dataTransfer?.files[0]; if (!can || !f) return; e.preventDefault(); void loadFile(f, m.schema, m.name) }} />
-          {m.error.value ? <div class="note bad"><Icon name="triangle-alert" /><pre>{m.error.value}</pre><Btn onClick={() => void m.reload()}>Try again</Btn></div>
+          {m.error.value ? <div class="note bad"><Icon name="triangle-alert" /><pre>{m.error.value}</pre><Btn onClick={() => void m.reload(true)}>Try again</Btn></div>
             : !m.loading.value && !m.count_() && <div class="note"><p>{m.filters.value.length || m.search.value || m.where.value ? 'Nothing matches.' : 'No rows yet.'}</p>{m.filters.value.length > 0 && <Btn onClick={() => { m.filters.value = []; void m.reload() }}>Clear the filters</Btn>}</div>}
           {n > 0 && <div class="savebar" role="status">
             <span><b>{n}</b> {n === 1 ? 'change' : 'changes'}</span>
@@ -611,14 +611,13 @@ function Field({ m, r, c, name }: { m: Rows; r: number; c: number; name: string 
   // Drawn again while someone types in it: what they typed stays.
   const typing = box.current && box.current === document.activeElement
   const now = useRef(() => r)
-  const put = (x: Cell) => { if (now.current() >= 0) m.put([[now.current(), c, x]]) }
   return (
     <label class={`f${st.includes('e') ? ' edited' : ''}`}>
       <span><b class="mono">{name}</b><small>{tidy(col?.type ?? '')}</small>
         {st.includes('c') && <button type="button" class="link" onClick={() => void m.whole(r, c).then(() => m.tick.value++, (e) => complain('Not loaded', e))}>Load all of it</button>}
         {!locked && col?.nullable && v !== null && <button type="button" class="link" onClick={() => m.put([[r, c, null]])}>Set NULL</button>}</span>
       <textarea ref={box} class="box mono" autocomplete="off" rows={lines} spellcheck={false} value={typing ? box.current!.value : text} readOnly={locked || st.includes('c')} placeholder={v === undefined ? (col?.default ? `default: ${col.default}` : blank(col)) : v === null ? 'NULL' : ''}
-        onFocus={() => (now.current = m.hold(r))} onChange={(e) => { const t = e.currentTarget.value; if (t !== text) put(t === '' && col?.nullable && !isText(col) ? null : t) }} />
+        onFocus={() => { now.current = m.hold(r); m.type(r) }} onBlur={() => m.type(null)} onChange={(e) => { const t = e.currentTarget.value; if (t !== text) m.put([[now.current(), c, t === '' && col?.nullable && !isText(col) ? null : t]]) }} />
     </label>
   )
 }

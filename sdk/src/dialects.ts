@@ -258,7 +258,7 @@ export function update(d: Dialect, t: Table, key: Values, set: Values, plain?: b
 
 export function remove(d: Dialect, t: Table, key: Values, plain?: boolean): Step {
   const p = new Params(d, plain)
-  return { sql: `DELETE FROM ${from(d, t)} WHERE ${byKey(d, t, key, p)}`, params: p.list, expect: 1 }
+  return { sql: `DELETE FROM ${from(d, t)} WHERE ${byKey(d, t, key, p)}`, params: p.list, expect: 1, orNone: true }
 }
 
 type Rows = unknown[][]
