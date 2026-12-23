@@ -85,7 +85,7 @@
     "./package.json": "./package.json"
   },
   "bin": {
-    "stroke-studio": "./dist/init.js"
+    "stroke-studio": "dist/init.js"
   },
   "types": "./dist/index.d.ts",
   "files": [

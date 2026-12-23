@@ -1073,7 +1073,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     p.on('response', (r: any) => r.url().endsWith('.woff2') && seen.push(r))
     await p.reload()
     await ready()
-    await eventually(async () => assert.deepEqual(await p.evaluate(() => [...document.fonts].map((f) => `${f.family} ${f.status}`).sort()), ['Adwaita Mono loaded', 'Adwaita Sans loaded']))
+    await eventually(async () => assert.deepEqual(await p.evaluate(() => [...document.fonts].map((f) => `${f.family.replaceAll('"', '')} ${f.status}`).sort()), ['Adwaita Mono loaded', 'Adwaita Sans loaded']))
     for (const r of seen) assert.deepEqual([r.status(), r.headers()['content-type'], /immutable/.test(r.headers()['cache-control'])], [200, 'font/woff2', true])
     assert.match(await p.evaluate(() => getComputedStyle(document.querySelector('.side')!).fontFamily), /^-apple-system, BlinkMacSystemFont, "Adwaita Sans"/)
     await done()
