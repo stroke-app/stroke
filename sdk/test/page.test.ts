@@ -680,7 +680,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.unroute('**/api/*')
     await p.waitForSelector('text=Reconnecting', { state: 'detached', timeout: 12_000 })
     await ready()
-    assert.equal(await p.locator(`${view}.note.bad`).count(), 0)
+    // Cached cells stay visible until the retry returns and clears the error.
+    await p.locator(`${view}.note.bad`).waitFor({ state: 'detached', timeout: 3000 })
     await p.context().close()
   })
 
