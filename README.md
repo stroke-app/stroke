@@ -1,10 +1,7 @@
 <div align="center">
 
 <a href="https://stroke.click">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://stroke.click/icon-dark.png">
-    <img src="https://stroke.click/icon.png" alt="Stroke" width="88" height="88">
-  </picture>
+  <img src="src-tauri/icons/128x128.png" alt="Stroke" width="88" height="88">
 </a>
 
 # Stroke
