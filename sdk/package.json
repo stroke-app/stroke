@@ -1,6 +1,6 @@
 {
   "name": "stroke-studio",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A database studio on a route of your own backend. Works with Next.js, Hono, Express, Fastify, SvelteKit, Nuxt, Astro, Bun, Deno and Cloudflare Workers, and with the database client you already have.",
   "keywords": [
     "database",
