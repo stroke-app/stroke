@@ -1,4 +1,5 @@
 /** Serves the studio page. The files are built from `ui/` and packed, compressed, into `ui.ts` and `fonts.ts`. */
+import { MARK } from './mark.ts'
 import { css, fontNames, js, jsName, styleHash } from './ui.ts'
 
 /** The page and its script are the same for everyone, so they are unpacked once. */
@@ -30,8 +31,8 @@ async function csp() {
   ].join('; ')
 }
 
-/** Stroke's cube for the tab. Its own dark edge keeps it readable on a light tab and a dark one. */
-const ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#0b0b0b" d="M12 1l10 5.8v10.4L12 23 2 17.2V6.8z"/><path fill="#fff" d="M3.7 8.1 12 12.9v8.1l-8.3-4.8z"/><path fill="#b0b0b0" d="M20.3 8.1 12 12.9v8.1l8.3-4.8z"/></svg>')}`
+/** Keep the small tab icon self-contained, including on offline installations. */
+const ICON = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="116" fill="#151515"/><path fill="white" d="${MARK}"/></svg>`)}`
 
 /** The page for one look, packed once. */
 interface Sheet { html: string; gzip: Uint8Array | null; tag: string }

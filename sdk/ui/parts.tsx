@@ -2,6 +2,7 @@
 import { signal, type Signal } from '@preact/signals'
 import type { ComponentChildren, JSX } from 'preact'
 import { useLayoutEffect, useRef } from 'preact/hooks'
+import { MARK } from '../src/mark.ts'
 import { ICONS, type IconName } from './icons.ts'
 
 export const isMac: boolean = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -14,8 +15,8 @@ export function Icon({ name, class: cls = '' }: { name: IconName; class?: string
 
 export function Mark(): JSX.Element {
   return (
-    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 1.5 21.5 7 12 12.5 2.5 7z" opacity=".95" /><path d="M2.5 7v10.5L12 23V12.5z" opacity=".62" /><path d="M21.5 7v10.5L12 23V12.5z" opacity=".38" />
+    <svg class="mark" viewBox="0 0 512 512" aria-hidden="true">
+      <path d={MARK} />
     </svg>
   )
 }
