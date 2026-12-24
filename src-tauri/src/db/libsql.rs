@@ -107,7 +107,7 @@ impl TypedValue {
             "integer" => self.value.as_ref()
                 .and_then(|v| v.as_str())
                 .and_then(|s| s.parse::<i64>().ok())
-                .map(Value::from)
+                .map(super::pg_wire::int_json)
                 .unwrap_or(Value::Null),
             "real" => self.value.as_ref()
                 .and_then(|v| v.as_str())
@@ -250,6 +250,13 @@ async fn query_with(config: &LibSqlConfig, sql: &str, params: Vec<Value>, rollba
 
 #[cfg(test)]
 mod url_tests {
+    #[test]
+    fn integers_past_js_precision_stay_text() {
+        let v = |s: &str| super::TypedValue { kind: "integer".into(), value: Some(serde_json::json!(s)), base64: None }.to_json();
+        assert_eq!(v("9007199254740993"), serde_json::json!("9007199254740993"));
+        assert_eq!(v("42"), serde_json::json!(42));
+    }
+
     #[test]
     fn local_libsql_urls_speak_plain_http() {
         use super::libsql_http_url as u;

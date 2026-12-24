@@ -693,6 +693,16 @@ pub async fn connect_couchdb_db(state: Db<'_>, tunnel_state: State<'_, TunnelSta
     crate::db::connection::connect_couchdb(state, tunnel_state, config).await
 }
 
+/// Documents on their way to the page and back: see `db::long_json`.
+fn to_page(mut v: serde_json::Value) -> serde_json::Value {
+    crate::db::long_json::wrap(&mut v);
+    v
+}
+fn from_page(mut v: serde_json::Value) -> serde_json::Value {
+    crate::db::long_json::unwrap(&mut v);
+    v
+}
+
 /// One CouchDB HTTP call (path allowlisted) on the active connection.
 #[tauri::command]
 pub async fn couchdb_request(
@@ -705,7 +715,8 @@ pub async fn couchdb_request(
         ActiveConnection::Doc(crate::db::docdb::DocConn::Couch(cfg)) => cfg,
         _ => return Err("Not connected to CouchDB".into()),
     };
-    crate::db::couchdb::request(&cfg, &method, &path, body.as_ref()).await
+    let body = body.map(from_page);
+    crate::db::couchdb::request(&cfg, &method, &path, body.as_ref()).await.map(to_page)
 }
 
 // ── Elasticsearch / OpenSearch ────────────────────────────────────────────────
@@ -734,7 +745,8 @@ pub async fn elastic_request(
         ActiveConnection::Doc(crate::db::docdb::DocConn::Elastic(cfg)) => cfg,
         _ => return Err("Not connected to Elasticsearch or OpenSearch".into()),
     };
-    crate::db::elastic::request(&cfg, &method, &path, body.as_ref()).await
+    let body = body.map(from_page);
+    crate::db::elastic::request(&cfg, &method, &path, body.as_ref()).await.map(to_page)
 }
 
 /// Import a file into an index (the preview reuses `mongo_import_preview`).
@@ -1029,12 +1041,12 @@ pub async fn neo4j_describe(state: Db<'_>, label: String) -> Result<serde_json::
 
 #[tauri::command]
 pub async fn neo4j_page(state: Db<'_>, label: String, filter: Option<String>, skip: i64, limit: i64) -> Result<serde_json::Value, String> {
-    crate::db::neo4j::page(&require_neo4j(&state)?, &label, filter.as_deref().unwrap_or(""), skip, limit).await
+    crate::db::neo4j::page(&require_neo4j(&state)?, &label, filter.as_deref().unwrap_or(""), skip, limit).await.map(to_page)
 }
 
 #[tauri::command]
 pub async fn neo4j_save(state: Db<'_>, label: String, doc: serde_json::Value) -> Result<serde_json::Value, String> {
-    crate::db::neo4j::save(&require_neo4j(&state)?, &label, &doc).await
+    crate::db::neo4j::save(&require_neo4j(&state)?, &label, &from_page(doc)).await.map(to_page)
 }
 
 #[tauri::command]
@@ -1154,7 +1166,9 @@ pub async fn cassandra_page(
     size: Option<i32>,
 ) -> Result<crate::db::cassandra::JsonPage, String> {
     let s = require_cassandra(&state)?;
-    crate::db::cassandra::page(&s, &table, &filter, cursor, size.unwrap_or(100)).await
+    let mut page = crate::db::cassandra::page(&s, &table, &filter, cursor, size.unwrap_or(100)).await?;
+    page.rows.iter_mut().for_each(crate::db::long_json::wrap);
+    Ok(page)
 }
 
 #[tauri::command]
@@ -1165,13 +1179,13 @@ pub async fn cassandra_save(
     prev: Option<serde_json::Value>,
 ) -> Result<(), String> {
     let s = require_cassandra(&state)?;
-    crate::db::cassandra::save(&s, &table, &row, prev.as_ref()).await
+    crate::db::cassandra::save(&s, &table, &from_page(row), prev.map(from_page).as_ref()).await
 }
 
 #[tauri::command]
 pub async fn cassandra_delete(state: Db<'_>, table: String, row: serde_json::Value) -> Result<(), String> {
     let s = require_cassandra(&state)?;
-    crate::db::cassandra::delete(&s, &table, &row).await
+    crate::db::cassandra::delete(&s, &table, &from_page(row)).await
 }
 
 // ── DuckDB ────────────────────────────────────────────────────────────────────

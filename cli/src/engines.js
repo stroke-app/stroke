@@ -279,11 +279,13 @@ export async function openPostgres(uri, { readOnly = false } = {}) {
  */
 export async function openMysql(uri, { readOnly = false } = {}) {
   const mysql = await import('mysql2/promise')
-  const pool = mysql.createPool({ uri: uri.replace(/^(mariadb|mysql2):/i, 'mysql:'), connectionLimit: 4, dateStrings: true, supportBigNumbers: true, bigNumberStrings: true, connectTimeout: 15_000 })
+  // What the address says beats an option given here, so this one has to come out of it.
+  const one = uri.replace(/^(mariadb|mysql2):/i, 'mysql:').replace(/([?&])multipleStatements=[^&]*&?/gi, '$1')
+  const pool = mysql.createPool({ uri: one, connectionLimit: 4, dateStrings: true, supportBigNumbers: true, bigNumberStrings: true, connectTimeout: 15_000 })
   await (await pool.getConnection()).release()
   /**
    * Every query this engine runs. Read-only (a shared studio): one statement
-   * per call (mysql2 keeps multipleStatements off) inside its own
+   * per call (multipleStatements is off, whatever the address says) inside its own
    * `START TRANSACTION READ ONLY`, always rolled back.
    * @param {any} cfg @param {unknown[]} [values]
    */
@@ -569,6 +571,24 @@ export function openEngine(engine, uri, opts = {}) {
   if (engine === 'postgres') return openPostgres(uri, opts)
   if (engine === 'mysql') return openMysql(uri, opts)
   return openSqlite(uri, opts)
+}
+
+/**
+ * The same database for the newer studio page. It opens its connections when
+ * the page first asks, so nothing is spent on people who use the old one.
+ * @param {'postgres' | 'mysql' | 'sqlite'} engine
+ * @param {string} uri
+ * @param {{ write?: boolean }} [opts]
+ * @returns {Promise<import('stroke-studio').Studio>}
+ */
+export async function openStudio(engine, uri, { write = false } = {}) {
+  const { createStudio } = await import('stroke-studio')
+  if (engine !== 'sqlite') return createStudio({ db: uri, auth: false, write })
+  const { DatabaseSync } = await import('node:sqlite')
+  // As above: read-only at the file, which no statement can undo.
+  const db = new DatabaseSync(uri, { readOnly: !write })
+  const studio = createStudio({ db, auth: false, write })
+  return { ...studio, close: async () => db.close() }
 }
 
 const READ_ONLY = 'This shared studio is read-only.'

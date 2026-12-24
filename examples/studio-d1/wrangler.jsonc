@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "studio-demo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "routes": [{ "pattern": "demo.stroke.click", "custom_domain": true }],
+  "workers_dev": false,
+  "d1_databases": [{ "binding": "DB", "database_name": "studio-demo", "database_id": "952795fd-29b8-4a61-85d1-963c6115dfb8" }],
+  "durable_objects": { "bindings": [{ "name": "BUDGET", "class_name": "Budget" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Budget"] }],
+  "ratelimits": [{ "name": "CALLS", "namespace_id": "7301", "simple": { "limit": 200, "period": 60 } }]
+}

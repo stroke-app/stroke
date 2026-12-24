@@ -1,10 +1,7 @@
 <div align="center">
 
 <a href="https://stroke.click">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://stroke.click/icon-dark.png">
-    <img src="https://stroke.click/icon.png" alt="Stroke" width="88" height="88">
-  </picture>
+  <img src="src-tauri/icons/128x128.png" alt="Stroke" width="88" height="88">
 </a>
 
 # Stroke
@@ -96,6 +93,7 @@ Stroke also finds databases already running on your machine (Docker containers, 
 **AI and agents**
 - An AI chat that runs queries and draws charts: the free tier, your own key, local models (Ollama, LM Studio) or GitHub Copilot
 - A built-in **MCP server**, so Claude Code, Codex, Cursor and other agents query the same databases, held to the access level you set per connection. Destructive statements always ask first
+- A **skill** for coding agents: `npx skills add https://stroke.click` teaches yours to open, share and query a database with Stroke, and to put the studio in your app
 
 **Everywhere**
 - A command palette on `Cmd/Ctrl+K`, split panes, themes and extensions

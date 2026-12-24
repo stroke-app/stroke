@@ -6,6 +6,7 @@
   import Info from '@lucide/svelte/icons/info'
   import OctagonX from '@lucide/svelte/icons/octagon-x'
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
+  import Star from '@lucide/svelte/icons/star'
   import X from '@lucide/svelte/icons/x'
   import LoaderCircle from '@lucide/svelte/icons/loader-circle'
   import { toast } from './toast.svelte.js'
@@ -77,9 +78,17 @@
   })
 
   const base =
-    'group/toast pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-lg border border-border/50 bg-popover px-3 py-2.5 text-popover-foreground elevate-2-rim'
+    'pointer-events-auto relative flex w-full items-start gap-2.5 overflow-hidden rounded-lg border border-border/50 bg-popover py-3 ps-3.5 pe-2.5 text-popover-foreground elevate-2-rim'
 
-  const iconWrap = 'flex h-[1.15rem] shrink-0 items-center justify-center'
+  // One title line high, so the icon, the close button and a button beside the
+  // text all sit on the centre of the first line at any text size.
+  const line = 'flex h-lh shrink-0 items-center text-ui-sm leading-snug'
+
+  const actionClass =
+    'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground/[0.08] px-2.5 text-ui-xs font-medium text-foreground outline-none hover:bg-foreground/[0.14] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring'
+
+  /** A button fits beside a short message only; a long one keeps the full width. @param {import('./toast.svelte.js').Toast} t */
+  const below = (t) => !!t.code || t.progress != null || Math.max(t.title.length, t.description.length) + (t.action?.label.length ?? 0) > 32
 
   const iconClass = {
     success: 'text-success',
@@ -93,7 +102,7 @@
   function hostInsetStyle(pos, off) {
     const [y, x] = pos.split('-')
     /** @type {Record<string, string>} */
-    const style = { width: 'min(19rem, calc(100vw - 1.5rem))' }
+    const style = { width: 'min(22rem, calc(100vw - 1.5rem))' }
 
     const apply = (/** @type {Record<string, string | number>} */ o) => {
       // Only the corner's own two edges: an offset object may carry all four
@@ -131,6 +140,12 @@
   const flyY = $derived(String(position).startsWith('bottom') ? 16 : -16)
 </script>
 
+{#snippet actionButton(/** @type {import('./toast.svelte.js').Toast} */ t)}
+  <button type="button" class={actionClass} onclick={() => { t.action?.onClick(); toast.dismiss(t.id) }}>
+    {#if t.action?.icon === 'star'}<Star class="size-3 shrink-0 fill-warning text-warning" aria-hidden="true" />{/if}{t.action?.label}
+  </button>
+{/snippet}
+
 <section
   class="studio-toast-root pointer-events-none fixed z-[9999] flex flex-col gap-2.5"
   style={hostStyle}
@@ -139,7 +154,8 @@
   onmouseleave={toast.resumeAll}
 >
   {#if showClearAll}
-    <div class={cn('flex shrink-0 items-center gap-1.5', String(position).endsWith('left') ? 'mr-auto' : 'ml-auto', String(position).startsWith('bottom') && 'order-last')} transition:fly={{ y: -8, duration: reduced ? 0 : 160 }}>
+    <!-- At the far end of the stack, so showing up moves no card. -->
+    <div class={cn('flex shrink-0 items-center gap-1.5', String(position).endsWith('left') ? 'mr-auto' : 'ml-auto', !String(position).startsWith('bottom') && 'order-last')} transition:fly={{ y: -8, duration: reduced ? 0 : 160 }}>
       {#if queued > 0}
         <!-- Says the stack is capped, rather than leaving the other 215 to look
              like they were dropped. -->
@@ -158,7 +174,7 @@
   {/if}
 
   {#each visible as t, i (t.id)}
-    {@const actionBelow = !!t.action && (!!t.code || (t.description?.length ?? 0) > 60)}
+    {@const actionBelow = !!t.action && below(t)}
     <div
       class={base}
       style="font-family: var(--font-sans); font-size: var(--app-font-size);"
@@ -168,34 +184,22 @@
       animate:flip={{ duration: clearing || reduced ? 0 : 200 }}
     >
       {#if t.type !== 'message'}
-        <span class="{iconWrap} {iconClass[t.type]}" aria-hidden="true">
-          {#if t.type === 'success'}
-            <CircleCheck class="size-4 shrink-0" strokeWidth={2} />
-          {:else if t.type === 'error'}
-            <OctagonX class="size-4 shrink-0" strokeWidth={2} />
-          {:else if t.type === 'info'}
-            <Info class="size-4 shrink-0" strokeWidth={2} />
-          {:else if t.type === 'warning'}
-            <TriangleAlert class="size-4 shrink-0" strokeWidth={2} />
-          {:else if t.type === 'loading'}
-            <LoaderCircle class="size-4 shrink-0 animate-spin" strokeWidth={2} />
-          {/if}
+        <span class={cn(line, iconClass[t.type])} aria-hidden="true">
+          {#if t.type === 'success'}<CircleCheck class="size-3.5 shrink-0" strokeWidth={2} />
+          {:else if t.type === 'error'}<OctagonX class="size-3.5 shrink-0" strokeWidth={2} />
+          {:else if t.type === 'info'}<Info class="size-3.5 shrink-0" strokeWidth={2} />
+          {:else if t.type === 'warning'}<TriangleAlert class="size-3.5 shrink-0" strokeWidth={2} />
+          {:else if t.type === 'loading'}<LoaderCircle class="size-3.5 shrink-0 animate-spin" strokeWidth={2} />{/if}
         </span>
       {/if}
 
-      <div class="flex min-w-0 flex-1 flex-col {t.action && !actionBelow ? 'pr-2' : 'pr-5'}">
-        <div
-          class="text-ui-sm font-medium leading-snug text-foreground"
-        >
-          {t.title}
-        </div>
+      <div class="flex min-w-0 flex-1 flex-col [overflow-wrap:anywhere]">
+        <div class="text-ui-sm font-medium leading-snug text-foreground">{t.title}</div>
         {#if t.description}
           {#if t.code}
             <pre class="app-scroll mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-ui-2xs leading-relaxed text-muted-foreground">{t.description}</pre>
           {:else}
-            <div class="mt-0.5 text-ui-xs leading-snug text-muted-foreground">
-              {t.description}
-            </div>
+            <div class="mt-0.5 text-pretty text-ui-xs leading-snug text-muted-foreground">{t.description}</div>
           {/if}
         {/if}
         {#if t.progress != null}
@@ -208,39 +212,23 @@
             {/if}
           </div>
         {/if}
-        {#if actionBelow && t.action}
-          <!-- A long message keeps the toast's width: beside it, the button
-               squeezed the text into a column a few words wide. -->
-          <button
-            type="button"
-            class="mt-2 self-start rounded-md bg-muted/70 px-2.5 py-1 text-ui-xs font-medium text-foreground transition-colors hover:bg-accent"
-            onclick={() => { t.action?.onClick(); toast.dismiss(t.id) }}
-          >
-            {t.action.label}
-          </button>
-        {/if}
+        {#if actionBelow}<div class="mt-2.5 flex">{@render actionButton(t)}</div>{/if}
       </div>
-      {#if t.action && !actionBelow}
-        <!-- Beside the message, not under it: a third line made an Undo toast
-             a card, and the eye had to drop to find the button. Clear of the
-             close button that shows on hover in the top corner. -->
+      <!-- Beside a short message, on the middle of the card. -->
+      {#if t.action && !actionBelow}<div class="-my-1 flex shrink-0 self-center">{@render actionButton(t)}</div>{/if}
+
+      <!-- Always there: shown on hover only, nobody without a mouse over the
+           card knew it could be closed. -->
+      <span class={cn(line, t.action && !actionBelow && 'h-auto self-center')}>
         <button
           type="button"
-          class="mr-6 shrink-0 self-center rounded-md bg-muted/70 px-2.5 py-1 text-ui-xs font-medium text-foreground transition-colors hover:bg-accent"
-          onclick={() => { t.action?.onClick(); toast.dismiss(t.id) }}
+          aria-label="Close"
+          class="-my-1 flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          onclick={() => toast.dismiss(t.id)}
         >
-          {t.action.label}
+          <X class="size-3 shrink-0" strokeWidth={2} />
         </button>
-      {/if}
-
-      <button
-        type="button"
-        aria-label="Close"
-        class="absolute right-2 top-2 z-10 flex size-6 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-[opacity,background-color,color,transform] duration-200 hover:bg-foreground/[0.06] hover:text-foreground active:scale-95 group-hover/toast:opacity-100 dark:hover:bg-white/[0.08]"
-        onclick={() => toast.dismiss(t.id)}
-      >
-        <X class="size-3 shrink-0" strokeWidth={2.25} />
-      </button>
+      </span>
     </div>
   {/each}
 </section>

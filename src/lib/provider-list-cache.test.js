@@ -3,6 +3,7 @@ import {
   readProviderList,
   writeProviderList,
   clearProviderLists,
+  knownSignIn,
   _resetProviderListCache,
 } from './provider-list-cache.js'
 
@@ -30,6 +31,17 @@ describe('provider list cache', () => {
     expect(readProviderList('cloudflare:accounts')).toBeUndefined()
     expect(readProviderList('cloudflare:dbs:a')).toBeUndefined()
     expect(readProviderList('provider:neon')).toEqual([{ db_ref: 'p1' }])
+  })
+
+  it('knows which providers were signed in', () => {
+    expect(knownSignIn('neon')).toBe(false)
+    expect(knownSignIn('d1')).toBe(false)
+    writeProviderList('provider:neon', [])
+    writeProviderList('cloudflare:accounts', { email: 'me@example.com', accounts: [] })
+    expect(knownSignIn('neon')).toBe(true)
+    expect(knownSignIn('d1')).toBe(true)
+    clearProviderLists('cloudflare:')
+    expect(knownSignIn('d1')).toBe(false)
   })
 
   it('treats corrupt storage as empty', () => {

@@ -46,6 +46,15 @@ export function writeProviderList(key, value) {
   save()
 }
 
+/**
+ * Whether a provider was signed in when its list was last read. For the dot on
+ * the provider tiles: a read of this cache, no request.
+ * @param {string} provider
+ */
+export function knownSignIn(provider) {
+  return readProviderList(provider === 'd1' ? 'cloudflare:accounts' : `provider:${provider}`) !== undefined
+}
+
 /** Drop every entry whose key starts with `prefix` (a sign-out). */
 export function clearProviderLists(/** @type {string} */ prefix) {
   const mem = load()

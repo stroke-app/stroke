@@ -13,16 +13,16 @@ import { invoke } from '@tauri-apps/api/core'
 
 /**
  * UI metadata. `mode: 'token'` providers paste a credential instead of OAuth.
- * `signIn` is the quiet line under the sign-in prompt: what kind of flow it is.
+ * `signIn` is the quiet line under the sign-in prompt, for a flow that isn't the usual one.
  */
 export const PROVIDERS = [
-  { id: 'neon',        name: 'Neon',            mode: 'oauth', engine: 'postgres', blurb: 'Serverless Postgres, one-click connect', signIn: 'Secure PKCE flow' },
-  { id: 'supabase',    name: 'Supabase',        mode: 'oauth', engine: 'postgres', blurb: 'Postgres platform, asks for your DB password once', signIn: 'Secure PKCE flow' },
-  { id: 'planetscale', name: 'PlanetScale',     mode: 'oauth', engine: 'mysql',    blurb: 'Serverless MySQL, mints fresh credentials on connect', signIn: 'Standard OAuth flow' },
-  { id: 'prisma',      name: 'Prisma Postgres', mode: 'oauth', engine: 'postgres', blurb: 'Serverless Postgres, sign in with Prisma', signIn: 'Secure PKCE flow' },
+  { id: 'neon',        name: 'Neon',            mode: 'oauth', engine: 'postgres', blurb: 'Serverless Postgres, one-click connect' },
+  { id: 'supabase',    name: 'Supabase',        mode: 'oauth', engine: 'postgres', blurb: 'Postgres platform, asks for your DB password once' },
+  { id: 'planetscale', name: 'PlanetScale',     mode: 'oauth', engine: 'mysql',    blurb: 'Serverless MySQL, mints fresh credentials on connect' },
+  { id: 'prisma',      name: 'Prisma Postgres', mode: 'oauth', engine: 'postgres', blurb: 'Serverless Postgres, sign in with Prisma' },
   { id: 'tidb',        name: 'TiDB Cloud',      mode: 'oauth', engine: 'mysql',    blurb: 'Serverless MySQL, creates a SQL user on connect', signIn: 'Confirm a one-time code in the browser' },
   { id: 'turso',       name: 'Turso',           mode: 'oauth', engine: 'libsql',   blurb: 'Edge SQLite, creates a database token on connect', signIn: 'Same sign-in as the Turso CLI' },
-  { id: 'railway',     name: 'Railway',         mode: 'oauth', engine: 'postgres', blurb: 'Postgres, MySQL and Redis services on Railway', signIn: 'Secure PKCE flow' },
+  { id: 'railway',     name: 'Railway',         mode: 'oauth', engine: 'postgres', blurb: 'Postgres, MySQL and Redis services on Railway' },
   { id: 'nile',        name: 'Nile',            mode: 'oauth', engine: 'postgres', blurb: 'Multi-tenant Postgres, creates credentials on connect', signIn: 'Same sign-in as the Nile CLI' },
   {
     id: 'upstash', name: 'Upstash', mode: 'token', engine: 'redis',
@@ -63,7 +63,7 @@ export const PROVIDERS = [
       join: (/** @type {Record<string, string>} */ v) => v.apiKey.trim(),
     },
   },
-  { id: 'convex',      name: 'Convex',          mode: 'oauth', engine: 'convex',   blurb: 'Reactive backend database, creates a deploy key on connect', signIn: 'Secure PKCE flow' },
+  { id: 'convex',      name: 'Convex',          mode: 'oauth', engine: 'convex',   blurb: 'Reactive backend database, creates a deploy key on connect' },
   {
     id: 'posthog', name: 'PostHog', mode: 'token', engine: 'posthog',
     blurb: 'Product analytics, queried with HogQL. Read-only',

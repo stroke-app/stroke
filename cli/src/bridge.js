@@ -16,21 +16,24 @@ import crypto from 'node:crypto'
 
 export const STUDIO_ORIGIN = 'https://stroke.click'
 /** Bumped with the package; the page reads `features` to know what it may offer. */
-export const BRIDGE_VERSION = '0.3.0'
+export const BRIDGE_VERSION = '0.4.0'
 export const FEATURES = ['structure', 'where', 'edit', 'rowCounts']
-const MAX_BODY = 1 << 20
+/** @typedef {import('stroke-studio').Studio} Studio */
+
+const MAX_BODY = 4 << 20
 
 /**
  * @param {{
  *   engine: import('./engines.js').Engine,
  *   name: string,
+ *   studio?: Studio,
  *   origins?: string[],
  *   port?: number,
  *   token?: string,
  * }} o
  * @returns {Promise<{ port: number, token: string, close(): Promise<void>, server: http.Server }>}
  */
-export async function startBridge({ engine, name, origins = [STUDIO_ORIGIN], port = 0, token = crypto.randomBytes(24).toString('base64url') }) {
+export async function startBridge({ engine, name, studio, origins = [STUDIO_ORIGIN], port = 0, token = crypto.randomBytes(24).toString('base64url') }) {
   const want = Buffer.from(token)
   /** @param {string | undefined} got */
   const tokenOk = (got) => {
@@ -38,7 +41,7 @@ export async function startBridge({ engine, name, origins = [STUDIO_ORIGIN], por
     return b.length === want.length && crypto.timingSafeEqual(b, want)
   }
 
-  const routes = makeRoutes({ engine, name })
+  const routes = makeRoutes({ engine, name, studio })
 
   /** @type {number} */
   let boundPort = 0
@@ -70,9 +73,13 @@ export async function startBridge({ engine, name, origins = [STUDIO_ORIGIN], por
     if (!route) return send(res, 404, { error: 'Not found' })
     try {
       const body = await readJson(req)
-      send(res, 200, await route(body))
+      // The page went away, or its Stop was pressed.
+      const gone = new AbortController()
+      res.on('close', () => res.writableEnded || gone.abort())
+      send(res, 200, await route(body, gone.signal))
     } catch (e) {
-      send(res, 400, { error: e instanceof Error ? e.message : String(e) })
+      const { code, position, hint, detail } = /** @type {any} */ (e ?? {})
+      send(res, 400, { error: e instanceof Error ? e.message : String(e), code, position: Number(position) || undefined, hint, detail })
     }
   })
 
@@ -97,11 +104,15 @@ export async function startBridge({ engine, name, origins = [STUDIO_ORIGIN], por
  * both answer from this. A shared studio that isn't allowed to write gets no
  * edit routes, and its SQL console takes reading statements only (the engine
  * it is given runs those read-only as well).
- * @param {{ engine: import('./engines.js').Engine, name: string, shared?: boolean, write?: boolean }} o
- * @returns {Record<string, (body: any) => Promise<unknown>>}
+ *
+ * `studio` answers the newer page (search, filters, saving many edits at once,
+ * the diagram) under `/studio/<name>`. The paths without it stay as they were:
+ * the desktop app and the phone app call those.
+ * @param {{ engine: import('./engines.js').Engine, name: string, studio?: Studio, shared?: boolean, write?: boolean }} o
+ * @returns {Record<string, (body: any, signal?: AbortSignal) => Promise<unknown>>}
  */
-export function makeRoutes({ engine, name, shared = false, write = true }) {
-  /** @type {Record<string, (body: any) => Promise<unknown>>} */
+export function makeRoutes({ engine, name, studio, shared = false, write = true }) {
+  /** @type {Record<string, (body: any, signal?: AbortSignal) => Promise<unknown>>} */
   const routes = {
     '/info': async () => ({
       ...(await engine.info()),
@@ -109,6 +120,7 @@ export function makeRoutes({ engine, name, shared = false, write = true }) {
       bridge: BRIDGE_VERSION,
       features: write ? FEATURES : [...FEATURES.filter((f) => f !== 'edit'), 'readonly'],
       ...(shared ? { shared: true, readonly: !write } : {}),
+      ...(studio ? { studio: { .../** @type {any} */ (await studio.call('info', {}, { write })), name, shared } } : {}),
     }),
     '/tables': () => engine.tables(),
     '/columns': (b) => engine.columns(str(b.schema), str(b.table)),
@@ -143,6 +155,9 @@ export function makeRoutes({ engine, name, shared = false, write = true }) {
       if (!isReadingSql(str(b.sql))) throw new Error('This shared studio is read-only: run SELECT, WITH, EXPLAIN or SHOW.')
       return query(b)
     }
+  }
+  if (studio) {
+    for (const call of ['schema', 'indexes', 'structure', 'rows', 'count', 'cell', 'query', ...(write ? ['save'] : [])]) routes[`/studio/${call}`] = (b, signal) => studio.call(call, b, { write, signal })
   }
   return routes
 }

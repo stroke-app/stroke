@@ -10,7 +10,7 @@
 // messages; anything for a human goes to stderr.
 
 import readline from 'node:readline'
-import { openEngine } from './engines.js'
+import { openEngine, openStudio } from './engines.js'
 import { makeRoutes, isReadingSql, STUDIO_ORIGIN } from './bridge.js'
 import { newShare, shareUrl, startRelayHost, joinPresenceHost } from './relay.js'
 
@@ -77,6 +77,8 @@ const TOOLS = [
 export async function runMcp({ uri, engine: engineId, name, write = false, studio = `${STUDIO_ORIGIN}/studio`, input = process.stdin, output = process.stdout, log = (m) => console.error(m) }) {
   // Read-only unless --write: the engine itself refuses writes.
   const db = await openEngine(engineId, uri, { readOnly: !write })
+  /** @type {import('stroke-studio').Studio | null} */
+  let page = null
   /** @type {{ share: ReturnType<typeof newShare>, relay: { close(): void }, presence: Awaited<ReturnType<typeof joinPresenceHost>> } | null} */
   let shared = null
   let agentName = 'AI agent'
@@ -87,9 +89,10 @@ export async function runMcp({ uri, engine: engineId, name, write = false, studi
   async function ensureShare() {
     if (shared) return shared
     const share = newShare()
+    page = await openStudio(engineId, uri, { write })
     const base = new URL(studio).origin
     const relay = await startRelayHost({
-      routes: makeRoutes({ engine: db, name, shared: true, write }),
+      routes: makeRoutes({ engine: db, studio: page, name, shared: true, write }),
       ...share,
       base,
       onStatus: (s, d) => log(`strokedb: sharing ${s}${d ? ` (${d})` : ''}`),
@@ -222,5 +225,6 @@ export async function runMcp({ uri, engine: engineId, name, write = false, studi
   await Promise.allSettled(pending)
   shared?.presence.close()
   shared?.relay.close()
+  await page?.close().catch(() => {})
   await db.close().catch(() => {})
 }

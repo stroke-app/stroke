@@ -422,7 +422,100 @@ grid of bordered cards. The AI landing puts the composer directly under the
 headline in one centred column (max ~44rem), with at most four suggestion rows
 below it.
 
+### The connect page (`ConnectPage.svelte`, `ConnectCard.svelte`, `ConnectHome.svelte`, `ConnectionModal.svelte`)
+
+This page is what the window shows when nothing is connected, and the same page
+opens as a dialog over an open connection. One centred card, `max-w-[42rem]`.
+Top to bottom: the logo in shades of the page, the card
+(field `h-15 text-ui-lg` with no frame of its own, list, bar), a strip tucked
+under it, and four source tiles (Connections, Docker, This machine, Providers)
+that are the list's tabs.
+
+- Corners are 28px: the bar's pills are `h-8 rounded-full` and sit 12px in.
+- Nothing on the page moves. The window sets the card's height and its contents
+  never do. The logo and the card's top edge are at the same place on the list,
+  the form and the provider pages, and longer content scrolls inside the card.
+- `ConnectPage.svelte` holds the backdrop, the logo and the sizes, and stays mounted
+  while the card inside it changes. When each page mounted its own, the card was
+  painted once at the wrong size.
+- One highlighted row or tile at a time. The pointer, the arrows and focus all move
+  the same one, so there is no separate `hover:` background.
+- The card's edge is a gradient, bright along the top and bottom and fading round
+  the corners. It is a background under a clear border, not a mask, which redraws
+  the card on every keystroke. `lit-sheet` in `app.css` gives the same look to the
+  small dialogs that open from here.
+- The light behind the card is `--primary` in the dark themes and white in the
+  light ones, where blue over cream or grey turns to mud. The light themes have no
+  accent on the edge or the logo either. It is one light in one colour, and never
+  the engine's: red behind Redis reads as an error.
+- The light and the dots are drawn once into a canvas (`connect-backdrop.js`), and
+  again only for another size or theme. On Linux that canvas becomes the page's
+  background image, because a window-sized layer costs 7ms a keystroke without a
+  GPU. What the pointer lights (dots, the card's edge) is one 300px canvas that
+  moves with it. The card itself is never repainted for it. This is the same on
+  every OS, and off when Motion is reduced. Only the lift on typing is left out on
+  Linux.
+- The dark themes get no shadow. Without a GPU a large blur is redrawn on every
+  keystroke and doubled the frame time.
+- Rows are `h-10 rounded-lg`: engine mark in its own tint, name, `Engine · where`,
+  time. The highlighted row is `bg-foreground/[0.09]`. Row actions
+  replace the time on hover so nothing shifts.
+- Mod+1 to Mod+4 switch between the four tiles, and the last one used is open the
+  next time.
+- The field keeps the cursor. A click on a tile, a row or a workspace gives it
+  back, and typing anywhere on the page goes to it.
+- One filled button, which says what Enter does to the highlighted row (Connect,
+  Set up, Sign in, Go back). "New connection" lists every engine.
+- Arrow keys and Tab walk the rows; left and right go on to the next tab. Past the
+  last row Tab goes round the page's buttons (`tab-stops.js`), which WebKit on macOS
+  leaves out by itself. Escape clears the field, then closes.
+
+- Engines and providers are cards (`EngineCard.svelte`): `h-14` with a second line
+  that says what a provider runs, `h-11` for a plain engine. A green dot means
+  signed in. Cards are a flat fill with no border, and the highlighted one is a
+  lighter fill. No coloured edge, no glow.
+- The first-run tour (`Onboarding.svelte`) is this page: the same backdrop and card
+  at the same place, so its last step becomes the connect page without a move.
+
+The form and the provider pages are the same card without the tiles.
+
+- A provider page is one list (`ProviderDatabases.svelte`, D1 included): a line with
+  the account, sign out, refresh and New database, then a row per database. A click
+  connects. From eight databases it has a search field, which stays in place while
+  the rows scroll. Read-only is on the bar.
+- A refresh keeps the order of the rows on screen and adds new databases at the end.
+  Whether there is a search field is decided when the rows first show.
+- Whatever arrives late goes after what is already on screen (the account menu
+  after the email, the organization field last), and rows load as placeholders of
+  the same height.
+- Back leaves the step first (new database, password, waiting for the browser),
+  then the page. The cursor returns to the row last picked.
+
+- The header is the engine, which is also the picker for another one.
+- The fields that say where the database is come first, then the name. SSL,
+  tunnel, read-only, parameters and colour are under "More options", whose row
+  lists the ones that are on.
+- An option that is on or off is a `switchRow`, never a loose checkbox.
+- The strip under the card says what happened: where it will connect, testing, it
+  works, or what failed and the fix. A failure on the form is not also a toast.
+  The cursor goes to the field that has to change, and the driver's own words are
+  under "Details".
+- Back and Escape both ask before dropping edits.
+- The buttons come from `connect-pills.js`.
+
+### Reduced motion
+
+Reduced motion sets `transition: none` on everything, never a tiny duration. A
+duration on `*` animates every property, and each change is painted once with its
+old value. Check anything that moves or highlights with Settings, Appearance,
+Motion on Reduced as well as Full, on a recording of every frame. A screenshot of
+the finished state does not show a flash.
+
 ## 10b. Deleting: undo, not confirm
+
+A toast (`ui/sonner`) puts its icon, title and close button on one line's centre.
+Its button goes beside a short message and under a long one. The stack keeps 8px
+from the title bar or the status bar at every zoom.
 
 A delete that can be put back goes at once and offers **Undo** in the toast:
 `offerUndo('<Thing> deleted', name, restore)` from `src/lib/undo-toast.js`

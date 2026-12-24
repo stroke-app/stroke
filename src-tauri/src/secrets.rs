@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 
@@ -233,7 +234,7 @@ fn clear_vault(store: &dyn CredStore) -> Result<(), String> {
 
 // ── Fallback file ────────────────────────────────────────────────────────────
 
-fn write_file(path: &Path, map: &Map) -> Result<(), String> {
+fn write_file<T: serde::Serialize>(path: &Path, map: &T) -> Result<(), String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -264,6 +265,7 @@ fn write_file(path: &Path, map: &Map) -> Result<(), String> {
 // present, always wins - which also rescues installs where the old code left a
 // stale credential in front of a newer file.
 
+#[cfg(test)]
 fn load_from(path: &Path, store: &dyn CredStore) -> Map {
     read_durable(path, store).unwrap_or_default()
 }
@@ -318,12 +320,68 @@ fn apply(map: &mut Map, changes: &Changes) {
 /// or Stroke Nightly, which share the vault) saved since this one started is
 /// kept. Returns the merged map. On `Err` nothing was written.
 fn commit(path: &Path, store: &dyn CredStore, changes: &Changes) -> Result<Map, String> {
-    let mut map = read_durable(path, store)?;
+    let mut map = read_current(path, store)?;
     if !changes.is_empty() {
         apply(&mut map, changes);
         persist_to(path, store, &map)?;
     }
     Ok(map)
+}
+
+// ── No keychain service at all ───────────────────────────────────────────────
+//
+// Plenty of Linux setups run no Secret Service (a bare window manager, a
+// container, a KeePassXC that is not started yet). Every read fails there, and
+// since a failed read must never be written back as an empty vault, nothing was
+// ever saved: passwords and sign-ins were gone after each restart. The changes
+// themselves are safe to keep, though. They go to `secrets-pending.json` as a
+// list of changes, never as a whole vault, and are applied to the real vault
+// the first time a keychain answers.
+
+/// True when the error says that no keychain service exists here, as opposed to
+/// one that is locked, denied, or slow to start.
+fn no_keychain_service(err: &str) -> bool {
+    [
+        // dbus-daemon, then dbus-broker.
+        "org.freedesktop.secrets was not provided by any .service files",
+        "org.freedesktop.secrets is not activatable",
+        // No session bus to ask.
+        "Unable to autolaunch a dbus-daemon",
+    ]
+    .iter()
+    .any(|m| err.contains(m))
+}
+
+fn pending_path(path: &Path) -> std::path::PathBuf {
+    path.with_file_name("secrets-pending.json")
+}
+
+fn read_pending(path: &Path) -> Option<Changes> {
+    let raw = std::fs::read_to_string(pending_path(path)).ok()?;
+    serde_json::from_str::<Changes>(&raw).ok().filter(|c| !c.is_empty())
+}
+
+/// `read_durable`, with the changes saved while there was no keychain folded in
+/// and written back. They stay on disk until that write succeeds.
+fn read_current(path: &Path, store: &dyn CredStore) -> Result<Map, String> {
+    let mut map = read_durable(path, store)?;
+    if let Some(changes) = read_pending(path) {
+        apply(&mut map, &changes);
+        persist_to(path, store, &map)?;
+        let p = pending_path(path);
+        if std::fs::remove_file(&p).is_err() {
+            // Left in place it would undo later changes on the next read.
+            write_file(&p, &Changes::new())?;
+        }
+    }
+    Ok(map)
+}
+
+/// Keep `changes` on disk until a keychain exists. Newer changes win.
+fn save_pending(path: &Path, changes: &Changes) -> Result<(), String> {
+    let mut all = read_pending(path).unwrap_or_default();
+    all.extend(changes.iter().map(|(k, v)| (k.clone(), v.clone())));
+    write_file(&pending_path(path), &all)
 }
 
 fn persist_to(path: &Path, store: &dyn CredStore, map: &Map) -> Result<(), String> {
@@ -342,38 +400,76 @@ fn persist_to(path: &Path, store: &dyn CredStore, map: &Map) -> Result<(), Strin
     Ok(())
 }
 
+// Set once a full round of retries has failed in this run. The retries are for
+// a Secret Service that is still starting; callers after that ask once.
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
+
+/// Present when the last launch found no keychain service. That launch waited
+/// out the retries; the next one asks once instead of holding the window back
+/// for 1.5 seconds again. Any answer from a keychain removes it.
+fn absent_marker(path: &Path) -> std::path::PathBuf {
+    path.with_file_name("no-keychain")
+}
+
 /// The durable vault, retried briefly when the keychain refuses: right after
 /// login, or after an update relaunches the app, the Secret Service can answer
 /// with an error for a moment while it unlocks.
-fn load_durable(app: &tauri::AppHandle) -> Result<Map, String> {
-    let path = legacy_path(app);
-    let mut last = String::new();
-    for attempt in 0..4 {
-        match read_durable(&path, &Keychain) {
-            Ok(map) => return Ok(map),
-            Err(e) => {
-                last = e;
-                if attempt < 3 {
-                    std::thread::sleep(std::time::Duration::from_millis(250 * (attempt + 1)));
-                }
+fn load_durable(
+    path: &Path,
+    store: &dyn CredStore,
+    gave_up: &AtomicBool,
+    sleep: impl Fn(std::time::Duration),
+) -> Result<Map, String> {
+    let marker = absent_marker(path);
+    let mut attempt = 0;
+    loop {
+        let err = match read_current(path, store) {
+            Ok(map) => {
+                gave_up.store(false, Ordering::Relaxed);
+                let _ = std::fs::remove_file(&marker);
+                return Ok(map);
             }
+            Err(e) => e,
+        };
+        let absent = no_keychain_service(&err);
+        if attempt == 3 || gave_up.load(Ordering::Relaxed) || (absent && marker.exists()) {
+            if !gave_up.swap(true, Ordering::Relaxed) {
+                log::warn!("secrets: keychain unreadable: {err}");
+            }
+            if absent && !marker.exists() {
+                let _ = write_file(&marker, &true);
+            }
+            return Err(err);
         }
+        attempt += 1;
+        sleep(std::time::Duration::from_millis(250 * attempt));
     }
-    log::warn!("secrets: keychain unreadable after retries: {last}");
-    Err(last)
 }
 
 /// The vault, or `Err` when the keychain could not be read. A failed read is
 /// not cached: it used to be stored as an empty vault for the rest of the run,
 /// which read as "signed out" and put up the sign-in screen after an update.
+/// With no keychain service, the answer is what was saved without one, and it
+/// is not cached either, so a service that starts later is still picked up.
 pub(crate) fn try_read_all(app: &tauri::AppHandle) -> Result<Map, String> {
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(map) = guard.as_ref() {
         return Ok(map.clone());
     }
-    let map = load_durable(app)?;
-    *guard = Some(map.clone());
-    Ok(map)
+    let path = legacy_path(app);
+    match load_durable(&path, &Keychain, &GAVE_UP, std::thread::sleep) {
+        Ok(map) => {
+            *guard = Some(map.clone());
+            Ok(map)
+        }
+        Err(e) if no_keychain_service(&e) => {
+            let changes = read_pending(&path).ok_or(e)?;
+            let mut map = Map::new();
+            apply(&mut map, &changes);
+            Ok(map)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub(crate) fn read_all(app: &tauri::AppHandle) -> Map {
@@ -397,6 +493,7 @@ fn set_cache(map: &Map) {
 /// to Cloudflare was undone the next time the other saved anything, and both
 /// showed "Not connected" after a restart. When the store can't be read the
 /// change stays in this session only, rather than overwriting what is there.
+/// When there is no store at all, it is also saved to be applied to one later.
 pub(crate) fn update<R>(app: &tauri::AppHandle, f: impl FnOnce(&mut Map) -> R) -> Result<R, String> {
     let _guard = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let before = read_all(app);
@@ -411,7 +508,13 @@ pub(crate) fn update<R>(app: &tauri::AppHandle, f: impl FnOnce(&mut Map) -> R) -
             set_cache(&merged);
         }
         Err(e) => {
-            log::warn!("secrets: keychain unreadable, keeping the change for this session: {e}");
+            if no_keychain_service(&e) {
+                if let Err(e) = save_pending(&legacy_path(app), changes) {
+                    log::warn!("secrets: no keychain, and the change could not be saved: {e}");
+                }
+            } else {
+                log::warn!("secrets: keychain unreadable, keeping the change for this session: {e}");
+            }
             set_cache(&after);
         }
     }
@@ -423,7 +526,7 @@ pub(crate) fn update<R>(app: &tauri::AppHandle, f: impl FnOnce(&mut Map) -> R) -
 /// and the cached one is then rejected. Falls back to the cache.
 pub(crate) fn read_fresh(app: &tauri::AppHandle) -> Map {
     let _guard = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    match read_durable(&legacy_path(app), &Keychain) {
+    match read_current(&legacy_path(app), &Keychain) {
         Ok(mut map) => {
             if let Some(changes) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 apply(&mut map, changes);
@@ -818,6 +921,91 @@ mod tests {
         assert!(commit(&path, &store, &changes).is_err());
         assert_eq!(store.0.slots.borrow()[KEYCHAIN_ACCOUNT], r#"{"__cf_access_token__":"cf"}"#);
         assert!(!path.exists());
+    }
+
+    const NO_SERVICE: &str = "Platform secure storage failure: DBus error: The name org.freedesktop.secrets was not provided by any .service files";
+
+    /// A keychain that answers every read with `err` while `down` is set.
+    struct Flaky {
+        inner: MemStore,
+        down: RefCell<Option<&'static str>>,
+        reads: RefCell<usize>,
+    }
+    impl Flaky {
+        fn new(err: &'static str) -> Self {
+            Self { inner: MemStore::new(1 << 20), down: RefCell::new(Some(err)), reads: RefCell::new(0) }
+        }
+    }
+    impl CredStore for Flaky {
+        fn get(&self, a: &str) -> Result<Option<String>, String> {
+            *self.reads.borrow_mut() += 1;
+            match *self.down.borrow() {
+                Some(e) => Err(e.into()),
+                None => self.inner.get(a),
+            }
+        }
+        fn set(&self, a: &str, v: &str) -> Result<(), String> {
+            match *self.down.borrow() {
+                Some(e) => Err(e.into()),
+                None => self.inner.set(a, v),
+            }
+        }
+        fn delete(&self, a: &str) -> Result<(), String> { self.inner.delete(a) }
+        fn max_utf16(&self) -> usize { self.inner.max_utf16() }
+    }
+
+    /// Attempts and total milliseconds slept for one load.
+    fn load(path: &Path, store: &Flaky, gave_up: &AtomicBool) -> (Result<Map, String>, usize, u128) {
+        *store.reads.borrow_mut() = 0;
+        let slept = RefCell::new(0);
+        let r = load_durable(path, store, gave_up, |d| *slept.borrow_mut() += d.as_millis());
+        let n = *store.reads.borrow();
+        (r, n, slept.into_inner())
+    }
+
+    #[test]
+    fn a_machine_with_no_keychain_service_waits_once_not_on_every_launch() {
+        let store = Flaky::new(NO_SERVICE);
+        let path = tmp_path("absent");
+        let run = AtomicBool::new(false);
+        let (r, reads, slept) = load(&path, &store, &run);
+        assert!(r.is_err());
+        assert_eq!((reads, slept), (4, 1500));
+        // Later callers in the same run ask once.
+        assert_eq!((load(&path, &store, &run).1, load(&path, &store, &run).2), (1, 0));
+        // So does the next launch.
+        assert_eq!((load(&path, &store, &AtomicBool::new(false)).1), 1);
+        // A keychain that turns up is used, and gets its retries back.
+        *store.down.borrow_mut() = None;
+        assert!(load(&path, &store, &AtomicBool::new(false)).0.is_ok());
+        *store.down.borrow_mut() = Some(NO_SERVICE);
+        assert_eq!(load(&path, &store, &AtomicBool::new(false)).2, 1500);
+    }
+
+    #[test]
+    fn a_locked_keychain_is_retried_on_every_launch() {
+        let store = Flaky::new("Couldn't access platform secure storage: locked");
+        let path = tmp_path("locked-retry");
+        assert_eq!(load(&path, &store, &AtomicBool::new(false)).2, 1500);
+        assert_eq!(load(&path, &store, &AtomicBool::new(false)).2, 1500);
+    }
+
+    #[test]
+    fn changes_made_without_a_keychain_reach_the_vault_once_there_is_one() {
+        let store = Flaky::new(NO_SERVICE);
+        store.inner.set(KEYCHAIN_ACCOUNT, r#"{"__cf_access_token__":"cf","openai":"old","stale":"x"}"#).unwrap();
+        let path = tmp_path("pending");
+        let first = Changes::from([("openai".to_string(), Some("a".to_string())), ("stale".to_string(), None)]);
+        assert!(commit(&path, &store, &first).is_err());
+        save_pending(&path, &first).unwrap();
+        save_pending(&path, &Changes::from([("openai".to_string(), Some("b".to_string()))])).unwrap();
+        assert!(!path.exists(), "a partial vault must never sit in the fallback file");
+
+        *store.down.borrow_mut() = None;
+        let want = Map::from([("__cf_access_token__".to_string(), "cf".to_string()), ("openai".to_string(), "b".to_string())]);
+        assert_eq!(read_current(&path, &store).unwrap(), want);
+        assert_eq!(read_vault(&store).unwrap(), Some(want));
+        assert!(!pending_path(&path).exists());
     }
 
     #[test]

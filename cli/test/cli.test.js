@@ -202,6 +202,61 @@ test('share: read-only routes drop edits and keep reading SQL only', async () =>
   assert.equal(typeof rw['/update'], 'function')
 })
 
+test('the newer page gets its own calls, and the old ones stay as they were', async () => {
+  const { makeRoutes } = await import('../src/bridge.js')
+  const { openStudio } = await import('../src/engines.js')
+  const { DatabaseSync } = await import('node:sqlite')
+  const file = path.join(tmp(), 'a.db')
+  const made = new DatabaseSync(file)
+  made.exec("create table t(id integer primary key, name text); insert into t(name) values ('Ada'), ('Grace'), ('Edsger')")
+  made.close()
+  const engine = await openSqlite(file)
+  const page = await openStudio('sqlite', file, { write: true })
+  const rw = /** @type {Record<string, (b: any) => Promise<any>>} */ (makeRoutes({ engine, studio: page, name: 'mine' }))
+  const info = await rw['/info']({})
+  assert.equal(info.features.includes('edit'), true)
+  assert.equal(info.studio.name, 'mine')
+  assert.ok(info.studio.features.includes('save'))
+  const t = { schema: 'main', table: 't' }
+  assert.deepEqual((await rw['/studio/rows']({ ...t, limit: 10, search: 'grace' })).rows, [[2, 'Grace']])
+  await rw['/studio/save']({ changes: [{ op: 'update', ...t, key: { id: 1 }, set: { name: 'Ada L' } }, { op: 'delete', ...t, key: { id: 3 } }] })
+  assert.deepEqual((await rw['/rows']({ ...t, limit: 10 })).rows, [[1, 'Ada L'], [2, 'Grace']])
+
+  const reader = await openStudio('sqlite', file)
+  const ro = /** @type {typeof rw} */ (makeRoutes({ engine, studio: reader, name: 'mine', shared: true, write: false }))
+  assert.equal(ro['/studio/save'], undefined)
+  // What `info` says the studio can do has to be there, or the page shows a part that never fills.
+  for (const routes of [rw, ro]) {
+    const { studio } = /** @type {any} */ (await routes['/info']({}))
+    const calls = studio.features.filter((/** @type {string} */ f) => !['filters', 'where', 'readonly'].includes(f))
+    assert.ok(calls.includes('indexes'))
+    for (const call of calls) assert.equal(typeof routes[`/studio/${call}`], 'function', call)
+  }
+  assert.equal((await ro['/info']({})).studio.readonly, true)
+  await assert.rejects(() => ro['/studio/query']({ sql: 'delete from t' }), /read-only/)
+  await reader.close()
+  await page.close()
+  await engine.close()
+})
+
+test('a page that goes away stops what it asked for', async () => {
+  const { startBridge } = await import('../src/bridge.js')
+  /** @type {AbortSignal | undefined} */
+  let signal
+  const stopped = new Promise((resolve) => {
+    const studio = /** @type {any} */ ({ call: (_n, _b, by) => new Promise((_, no) => by.signal.addEventListener('abort', () => { signal = by.signal; no(new Error('gone')); resolve(true) })) })
+    void startBridge({ engine: /** @type {any} */ ({}), studio, name: 'x', origins: ['http://a.test'] }).then(async (b) => {
+      const page = new AbortController()
+      setTimeout(() => page.abort(), 150)
+      await fetch(`http://127.0.0.1:${b.port}/studio/query`, { method: 'POST', headers: { origin: 'http://a.test', authorization: b.token, 'content-type': 'application/json' }, body: '{"sql":"select 1"}', signal: page.signal }).catch(() => {})
+      await stopped
+      await b.close()
+    })
+  })
+  assert.equal(await stopped, true)
+  assert.equal(signal?.aborted, true)
+})
+
 test('share: sealed calls round-trip with the link key and fail with another', async () => {
   const { newShare, importKey, seal, open, shareUrl } = await import('../src/relay.js')
   const a = newShare()

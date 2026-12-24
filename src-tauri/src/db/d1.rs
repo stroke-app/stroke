@@ -28,6 +28,15 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
+/// Open the HTTPS connection ahead of a connect, so the click doesn't pay for it.
+pub async fn warm() {
+    let _ = client()
+        .head("https://api.cloudflare.com/")
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await;
+}
+
 // ── Response types ─────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]

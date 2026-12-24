@@ -1114,6 +1114,8 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   /** Pre-baked 256-byte telemetry bitmask for the Semantic Scrubber track. */
   const _scrubberBuckets = new Uint8Array(SCRUBBER_BUCKETS)
   let _scrubberHasMarks = false
+  /** The overlay has something on it, so the next pass has to clear it. */
+  let _hudDrawn = false
   let _hudAlpha = 0
   let _hudFadeRaf = 0
   let _hudFadeLast = 0
@@ -1645,21 +1647,21 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   // Rebuild the 256-bucket Semantic Scrubber telemetry off the scroll hot path.
   $effect(() => {
-    void rows; void dataVersion; void _editedRowSet; void selected
-    void _searchMatcher; void landmarks; void windowed; void _landmarkCol
-    const activeLandmarks = landmarks?.length >= 2 ? landmarks : _residentLandmarks
+    void dataVersion
+    // Loaded windows and group boundaries are not asked for: the overlay does
+    // not draw them, and probing the rows for them ran on every window that landed.
     const res = buildScrubberBuckets({
       totalRows: rows.length,
       editedRowSet: _editedRowSet,
       selectedRows: selected,
       rows,
       searchMatcher: _searchMatcher,
-      landmarks: activeLandmarks,
-      windowed,
       out: _scrubberBuckets,
     })
     _scrubberHasMarks = res.hasMarks
-    drawHud()
+    // drawHud reads the scroll offset. Tracked, that made every scroll frame
+    // rebuild the marks and draw the overlay a second time.
+    untrack(drawHud)
   })
 
   function scrubberEnabled() {
@@ -1674,13 +1676,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const rate = want > _hudAlpha ? dt / 70 : dt / 180
     if (want > _hudAlpha) _hudAlpha = Math.min(1, _hudAlpha + rate)
     else _hudAlpha = Math.max(0, _hudAlpha - rate)
-    drawHud()
+    // While the grid scrolls, draw() paints the overlay each frame already.
+    if (!_scrollLoopId) drawHud()
     if (Math.abs(_hudAlpha - want) > 0.01) {
       _hudFadeRaf = requestAnimationFrame(stepHudFade)
     } else {
       _hudAlpha = want
       _hudFadeLast = 0
-      drawHud()
+      if (!_scrollLoopId) drawHud()
     }
   }
 
@@ -1696,10 +1699,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     const W = _viewportWidth
     const H = _viewportHeight
     if (W <= 0 || H <= 0) return
+    // Nothing on it and nothing to put on it: leave the canvas alone, or the
+    // compositor re-uploads a full-size empty layer on every scroll frame.
+    const enabled = scrubberEnabled()
+    const draws = enabled && (_scrubberHasMarks || _warp.isWarping() || _hudAlpha > 0.01)
+    if (!draws && !_hudDrawn) return
     // The whole bitmap, not just the viewport: it can be taller (see
     // syncCanvasSurface), and a dock closing would uncover an old HUD there.
     hctx.clearRect(0, 0, W, Math.max(H, hudCanvasEl.height / _surfaceDpr))
-    if (!scrubberEnabled()) return
+    _hudDrawn = draws
+    if (!draws) return
 
     const maxScroll = Math.max(1, contentHeight - H)
     const scrollFraction = Math.max(0, Math.min(1, _scrollTop / maxScroll))
@@ -1742,6 +1751,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       hudY,
       hudAlpha: _hudAlpha,
       zoom: canvasZoom,
+      dpr: _surfaceDpr,
       fontCell: _fonts.cell,
       fontMeta: _fonts.type,
       colors: _hudColors,
@@ -7008,6 +7018,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         )
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
+        // Copied, not laid over: with a Glass panel both pictures are mostly
+        // clear, and every scrolled frame showed through the next one.
+        if (isSeeThrough(cPanel)) ctx.clearRect(0, dstTop, ctx.canvas.width, keepDev)
         ctx.drawImage(
           scratch.canvas,
           0, 0, ctx.canvas.width, keepDev,
@@ -7043,6 +7056,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         scratch.ctx.drawImage(ctx.canvas, srcX, 0, keepDev, devH, 0, 0, keepDev, devH)
         ctx.save()
         ctx.setTransform(1, 0, 0, 1, 0, 0)
+        if (isSeeThrough(cPanel)) ctx.clearRect(dstX, 0, keepDev, devH)
         ctx.drawImage(scratch.canvas, 0, 0, keepDev, devH, dstX, 0, keepDev, devH)
         ctx.restore()
       }
@@ -8139,6 +8153,16 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
   /** Panel colours seen so far, and whether each lets what is beneath show. */
   const _seeThrough = new Map()
+  /** @param {string} color */
+  function isSeeThrough(color) {
+    let clear = _seeThrough.get(color)
+    if (clear === undefined) {
+      const m = color.match(/\/\s*([\d.]+)(%?)\s*\)$/) ?? color.match(/^rgba\([^)]*,\s*([\d.]+)\s*\)$/)
+      clear = !!m && (m[2] === '%' ? Number(m[1]) / 100 : Number(m[1])) < 1
+      _seeThrough.set(color, clear)
+    }
+    return clear
+  }
   /**
    * Paint the panel colour over a rect, as the grid's way of erasing it.
    *
@@ -8151,13 +8175,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
    * @param {number} x @param {number} y @param {number} w @param {number} h
    */
   function fillPanel(ctx, color, x, y, w, h) {
-    let clear = _seeThrough.get(color)
-    if (clear === undefined) {
-      const m = color.match(/\/\s*([\d.]+)(%?)\s*\)$/) ?? color.match(/^rgba\([^)]*,\s*([\d.]+)\s*\)$/)
-      clear = !!m && (m[2] === '%' ? Number(m[1]) / 100 : Number(m[1])) < 1
-      _seeThrough.set(color, clear)
-    }
-    if (clear) ctx.clearRect(x, y, w, h)
+    if (isSeeThrough(color)) ctx.clearRect(x, y, w, h)
     ctx.fillStyle = color
     ctx.fillRect(x, y, w, h)
   }

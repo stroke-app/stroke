@@ -62,6 +62,7 @@ import PhArchive from 'phosphor-svelte/lib/Archive'
 import PhCloud from 'phosphor-svelte/lib/Cloud'
 import PhCommand from 'phosphor-svelte/lib/Command'
 import PhHardDrives from 'phosphor-svelte/lib/HardDrives'
+import PhLaptop from 'phosphor-svelte/lib/Laptop'
 import PhMoon from 'phosphor-svelte/lib/Moon'
 import PhSun from 'phosphor-svelte/lib/Sun'
 import PhInfo from 'phosphor-svelte/lib/Info'
@@ -157,6 +158,7 @@ export const PHOSPHOR_MAP = {
   'cloud': PhCloud,
   'command': PhCommand,
   'hard-drive': PhHardDrives,
+  laptop: PhLaptop,
   'moon': PhMoon,
   'sun': PhSun,
   'info': PhInfo,

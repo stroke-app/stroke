@@ -1,18 +1,14 @@
 <script>
   import { onMount } from 'svelte'
   import Check from '@lucide/svelte/icons/check'
-  import Loader2 from '@lucide/svelte/icons/loader-2'
-  import LogOut from '@lucide/svelte/icons/log-out'
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle'
-  import ChevronDown from '@lucide/svelte/icons/chevron-down'
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw'
   import ArrowRight from '@lucide/svelte/icons/arrow-right'
-  import Plus from '@lucide/svelte/icons/plus'
   import DbIcon from './DbIcon.svelte'
-  import SearchableMenu from './SearchableMenu.svelte'
+  import ProviderDatabases from './ProviderDatabases.svelte'
   import ProviderCreateDatabase from './ProviderCreateDatabase.svelte'
   import { createSpec } from '$lib/provider-create.js'
   import ProviderAuthPanel from './ProviderAuthPanel.svelte'
+  import { PILL, SUBMIT_PILL } from './connect-pills.js'
   import { Button } from '$lib/components/ui/button/index.js'
   import ConfirmDialog from './ConfirmDialog.svelte'
   import { cfStartOAuth, cfOAuthStatus, cfLogout, cfGetValidToken, cfRead, cfSessionEnded } from '$lib/cloudflare.js'
@@ -25,21 +21,34 @@
   let {
     /**
      * Called when user has selected an account + database.
-     * @type {(info: {accountId: string, databaseId: string, databaseName: string, token: string}) => void}
+     * @type {(info: {accountId: string, databaseId: string, databaseName: string, token: string}) => void | Promise<void>}
      */
     onselect = () => {},
     /** Called when user logs out. */
     ondisconnect = () => {},
+    /** The step on screen, for the line under the card. */
+    onphase = (/** @type {string} */ _phase) => {},
     // Seeds from a saved connection picked in the dialog's sidebar, so its
     // account and database show as already selected instead of the picker
     // restarting on the first account. Selection only - see `seedFromSaved`.
     initialAccountId = '',
     initialDatabaseId = '',
-    initialDatabaseName = '',
   } = $props()
 
-  /** @type {'idle' | 'authorizing' | 'fetching' | 'selecting' | 'error'} */
-  let phase = $state('idle')
+  /** @type {'checking' | 'idle' | 'authorizing' | 'fetching' | 'selecting' | 'error'} */
+  let phase = $state('checking')
+  /** The create form is open in place of the list. */
+  let creatingDb = $state(false)
+  /** @type {ReturnType<typeof ProviderCreateDatabase> | null} */
+  let createEl = $state(null)
+
+  /** Back from a step inside this page. False when there is none, and Back leaves it. */
+  export function stepBack() {
+    if (phase === 'authorizing') { cancelAuth(); return true }
+    if (creatingDb && phase === 'selecting') return createEl?.stepBack() ?? false
+    return false
+  }
+  $effect(() => onphase(creatingDb && phase === 'selecting' ? 'creating' : phase))
   let email = $state('')
   let errorMsg = $state('')
 
@@ -56,14 +65,13 @@
   /** The refresh button is fetching the list again; the picker stays usable. */
   let refreshing = $state(false)
 
-  // `value` is the uuid because that is what selection needs; SearchableMenu makes
-  // the label searchable on its own.
-  const dbItems = $derived(databases.map((d) => ({ value: d.uuid, label: d.name })))
-  // Falls back to the saved connection's name so a sidebar pick reads as selected
-  // straight away, before (or even without) the account's database list arriving.
-  const selectedDbName = $derived(
-    databases.find((d) => d.uuid === selectedDbUuid)?.name || initialDatabaseName || '',
-  )
+  const dbItems = $derived(databases.map((d) => ({
+    value: d.uuid,
+    label: d.name,
+    meta: d.num_tables ? `${d.num_tables} table${d.num_tables === 1 ? '' : 's'}` : '',
+  })))
+  /** The picked database is being connected. */
+  let connecting = $state(false)
 
   // Show a saved connection's database as the current selection. Deliberately
   // does not call `onselect` - that is what connects, and picking a row in the
@@ -167,8 +175,10 @@
         email = status.email ?? ''
         phase = 'fetching'
         await loadAccounts()
+        return
       }
-    } catch { /* stay idle */ }
+    } catch { /* not signed in */ }
+    if (phase === 'checking') phase = 'idle'
   })
 
   /** The sign-in page, pushed by the backend so the panel can offer it again. */
@@ -325,8 +335,9 @@
     const db = databases.find(d => d.uuid === uuid)
     if (!db) return
     try {
+      connecting = true
       const token = await cfGetValidToken()
-      onselect({
+      await onselect({
         accountId: selectedAccountId,
         databaseId: uuid,
         databaseName: db.name,
@@ -334,6 +345,8 @@
       })
     } catch (e) {
       fail(e, false)
+    } finally {
+      connecting = false
     }
   }
 
@@ -351,7 +364,6 @@
     { id: 'apac', name: 'Asia-Pacific' },
     { id: 'oc', name: 'Oceania' },
   ]
-  let creatingDb = $state(false)
 
   async function d1Options() {
     return { scopes: [], scope_label: '', scope: null, regions: D1_LOCATIONS, region_label: 'Location', default_region: 'auto' }
@@ -391,250 +403,87 @@
   }
 </script>
 
-<div class="flex flex-col gap-3">
+{#if phase === 'idle'}
+  <ProviderAuthPanel title="Sign in with Cloudflare" subtitle="Your browser opens to approve access. Your D1 databases are then listed here.">
+    {#snippet mark()}<DbIcon id="d1" class={cn('size-6 shrink-0', engineTint('d1'))} />{/snippet}
+    {#snippet action()}
+      <button type="button" class={SUBMIT_PILL} onclick={startAuth}>Sign in<ArrowRight class="size-3.5 shrink-0" aria-hidden="true" /></button>
+    {/snippet}
+  </ProviderAuthPanel>
 
-  {#if phase === 'idle'}
-    <ProviderAuthPanel
-      title="Sign in with Cloudflare"
-      subtitle="Authorize Stroke in your browser to choose a D1 database."
-    >
-      {#snippet mark()}<DbIcon id="d1" class="size-5 shrink-0" />{/snippet}
-      {#snippet action()}
-        <Button class="group" onclick={startAuth}>
-          Sign in
-          <ArrowRight class="size-3.5 shrink-0 transition-transform duration-150 ease-out group-hover:translate-x-0.5" />
+{:else if phase === 'authorizing'}
+  <ProviderAuthPanel tone="busy" progress title="Waiting for Cloudflare" subtitle="Approve access in your browser. This page carries on by itself." timeout={600}>
+    {#snippet mark()}<DbIcon id="d1" class={cn('size-6 shrink-0', engineTint('d1'))} />{/snippet}
+    {#snippet action()}<button type="button" class={cn(PILL, 'px-4')} onclick={cancelAuth}>Cancel</button>{/snippet}
+    {#snippet footer()}
+      {#if authUrl}
+        <span class="me-1">Browser didn't open?</span>
+        <Button variant="ghost" size="xs" onclick={reopenAuthPage}>Open again</Button>
+        <Button variant="ghost" size="xs" onclick={copyAuthLink}>
+          {#if linkCopied}<Check class="size-3 shrink-0 text-success" aria-hidden="true" /> Copied{:else}Copy link{/if}
         </Button>
-      {/snippet}
-    </ProviderAuthPanel>
+        <span class="sr-only" role="status">{linkCopied ? 'Link copied' : ''}</span>
+      {/if}
+    {/snippet}
+  </ProviderAuthPanel>
 
-  {:else if phase === 'authorizing'}
-    <ProviderAuthPanel
-      tone="busy"
-      progress
-      title="Waiting for Cloudflare"
-      subtitle="Approve access in your browser. Stroke will continue automatically."
-      timeout={600}
-    >
-      {#snippet mark()}<DbIcon id="d1" class="size-5 shrink-0" />{/snippet}
-      {#snippet action()}
-        <Button variant="ghost" size="sm" onclick={cancelAuth}>Cancel</Button>
-      {/snippet}
-      {#snippet footer()}
-        {#if authUrl}
-          <span class="me-1">Browser didn't open?</span>
-          <Button variant="ghost" size="xs" onclick={reopenAuthPage}>Open again</Button>
-          <Button variant="ghost" size="xs" onclick={copyAuthLink}>
-            {#if linkCopied}<Check class="size-3 shrink-0 text-success" aria-hidden="true" /> Copied{:else}Copy link{/if}
-          </Button>
-          <span class="sr-only" role="status">{linkCopied ? 'Link copied' : ''}</span>
-        {:else}
-          <Loader2 class="size-3 shrink-0 animate-spin" aria-hidden="true" />
-          <span class="ms-1">Opening your browser</span>
-        {/if}
-      {/snippet}
-    </ProviderAuthPanel>
+{:else if phase === 'error'}
+  <!-- Retry the step that failed. When the sign-in is still good and only the
+       account or database list fell over, sending the user back through the
+       browser is a five-click answer to a one-click problem. -->
+  <ProviderAuthPanel tone="error" title={shownError.title} subtitle={shownError.detail} hint={canRetry ? email : ''}>
+    {#snippet mark()}<AlertTriangle class="size-6 shrink-0 text-destructive" />{/snippet}
+    {#snippet action()}
+      {#if canRetry}
+        <button type="button" class={cn(PILL, 'px-4')} onclick={() => (confirmSignOut = true)}>Sign out</button>
+        <button type="button" class={cn(SUBMIT_PILL, 'pe-4')} onclick={() => loadAccounts()}>Try again</button>
+      {:else}
+        <button type="button" class={SUBMIT_PILL} onclick={startAuth}>Sign in<ArrowRight class="size-3.5 shrink-0" aria-hidden="true" /></button>
+      {/if}
+    {/snippet}
+  </ProviderAuthPanel>
 
-  {:else if phase === 'fetching'}
-    <ProviderAuthPanel
-      tone="busy"
-      progress
-      title="Signed in"
-      subtitle="Loading your Cloudflare accounts…"
-      hint={email}
-    >
-      {#snippet mark()}<Check class="size-5 shrink-0 text-success" />{/snippet}
-    </ProviderAuthPanel>
-
-  {:else if phase === 'error'}
-    <!-- Retry the step that failed. When the sign-in is still good and only the
-         account or database list fell over, sending the user back through the
-         browser is a five-click answer to a one-click problem. -->
-    <ProviderAuthPanel
-      tone="error"
-      title={shownError.title}
-      subtitle={shownError.detail}
-      hint={canRetry ? email : ''}
-    >
-      {#snippet mark()}<AlertTriangle class="size-5 shrink-0 text-destructive" />{/snippet}
-      {#snippet action()}
-        <div class="flex flex-wrap items-center gap-2">
-          <Button size="sm" onclick={() => (canRetry ? loadAccounts() : startAuth())}>
-            {#if canRetry}
-              <RefreshCw class="size-3.5 shrink-0" aria-hidden="true" /> Try again
-            {:else}
-              Sign in <ArrowRight class="size-3.5 shrink-0" aria-hidden="true" />
-            {/if}
-          </Button>
-          {#if canRetry}
-            <Button variant="ghost" class="text-muted-foreground" onclick={() => (confirmSignOut = true)}>
-              <LogOut class="size-3.5 shrink-0" aria-hidden="true" />
-              Sign out
-            </Button>
-          {/if}
-        </div>
-      {/snippet}
-    </ProviderAuthPanel>
-
-  {:else if phase === 'selecting'}
-    <!-- Connected account card: clean icon badge, status pill, sign out. -->
-    <div class="flex items-center gap-3 rounded-lg border border-border/60 bg-card/45 px-4 py-3">
-      <div class="grid size-9 shrink-0 place-items-center rounded-lg border border-border/50 bg-muted/35">
-        <DbIcon id="d1" class={cn('size-4.5 shrink-0', engineTint("d1"))} />
+{:else if phase !== 'checking'}
+  {#snippet createForm()}
+    <ProviderCreateDatabase
+      bind:this={createEl}
+      providerName="Cloudflare"
+      accountName={accounts.length > 1 ? accounts.find((a) => a.id === selectedAccountId)?.name : ''}
+      iconId="d1"
+      spec={d1Spec}
+      taken={databases.map((d) => d.name)}
+      loadOptions={d1Options}
+      create={createD1}
+      oncreated={(db) => void onD1Created(db)}
+      onclose={() => (creatingDb = false)}
+    />
+  {/snippet}
+  <ProviderDatabases
+    provider="d1"
+    providerName="Cloudflare"
+    who={email}
+    rows={dbItems}
+    loading={phase === 'fetching' || (loadingDbs && !databases.length)}
+    {refreshing}
+    selected={selectedDbUuid}
+    busy={connecting}
+    {accounts}
+    accountId={selectedAccountId}
+    onaccount={(id) => void selectAccount(id)}
+    onpick={(uuid) => void selectDatabase(uuid)}
+    onnew={() => (creatingDb = true)}
+    onrefresh={async () => { refreshing = true; try { await selectAccount(selectedAccountId) } finally { refreshing = false } }}
+    onsignout={() => (confirmSignOut = true)}
+    body={creatingDb ? createForm : undefined}
+  >
+    {#snippet empty()}
+      <div class="flex flex-col items-center gap-1 px-6 py-10 text-center">
+        <p class="text-ui-sm font-medium text-foreground">No databases yet</p>
+        <p class="max-w-[40ch] text-pretty text-ui-sm text-muted-foreground">This account has no D1 databases. Create one here and Stroke connects to it.</p>
       </div>
-      <div class="min-w-0 flex-1">
-        <p class="flex items-center gap-2 text-ui-sm font-medium text-foreground">
-          Cloudflare
-          <span class="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2 py-0.5 text-ui-3xs font-medium text-success"><span class="size-1.5 rounded-full bg-success" aria-hidden="true"></span>Connected</span>
-        </p>
-        {#if email}
-          <p class="mt-0.5 truncate text-ui-xs text-muted-foreground">{email}</p>
-        {/if}
-      </div>
-      <Button variant="ghost" size="sm" class="shrink-0 text-muted-foreground hover:text-foreground" onclick={() => (confirmSignOut = true)}>
-        <LogOut class="size-3.5 shrink-0" aria-hidden="true" />
-        Sign out
-      </Button>
-    </div>
-
-    <!-- Account and database picker card. -->
-    <div class={cn('grid gap-4 rounded-lg border border-border/60 bg-card/30 p-4', accounts.length > 1 && 'sm:grid-cols-2')}>
-    <!-- Account selector -->
-    {#if accounts.length > 1}
-      <div class="flex min-w-0 flex-col gap-1.5">
-        <div class="flex h-7 items-center">
-          <span class="text-ui-xs font-medium text-foreground/85">Account</span>
-        </div>
-        <SearchableMenu
-          items={accounts.map((a) => ({ value: a.id, label: a.name }))}
-          placeholder="Search accounts…"
-          empty="No matching account"
-          contentClass="w-[var(--bits-popover-anchor-width)] min-w-[15rem]"
-          onselect={(it) => selectAccount(it.value)}
-        >
-          {#snippet trigger(props)}
-            <button
-              {...props}
-              type="button"
-              class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/60 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none data-[state=open]:border-ring"
-            >
-              <span class={cn('min-w-0 flex-1 truncate', !selectedAccountId && 'text-muted-foreground')}>
-                {selectedAccountName || 'Select an account'}
-              </span>
-              <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" />
-            </button>
-          {/snippet}
-          {#snippet item(it)}
-            <DbIcon id="d1" class="size-3.5 shrink-0 text-muted-foreground" />
-            <span class="min-w-0 flex-1 truncate">{it.label}</span>
-            {#if it.value === selectedAccountId}<Check class="size-3.5 shrink-0 text-primary" />{/if}
-          {/snippet}
-        </SearchableMenu>
-      </div>
-    {:else if accounts.length === 1}
-      <p class="text-ui-xs text-muted-foreground">Account · <span class="font-medium text-foreground/85">{accounts[0].name}</span></p>
-    {/if}
-
-    <!-- Database selector -->
-    {#if selectedAccountId}
-      <div class="flex min-w-0 flex-col gap-1.5">
-        <div class="flex h-7 items-center gap-1.5">
-          <span class="flex items-center gap-1.5 text-ui-xs font-medium text-foreground/85">
-            D1 database
-            {#if databases.length}
-              <span class="rounded-md bg-muted/60 px-1.5 py-px font-mono text-ui-3xs tabular-nums text-muted-foreground">{databases.length}</span>
-            {/if}
-          </span>
-          <div class="ml-auto flex items-center gap-1">
-            {#if databases.length > 0 && !creatingDb}
-              <Button variant="ghost" size="xs" class="h-6 px-2 text-muted-foreground hover:text-foreground" onclick={() => (creatingDb = true)}>
-                <Plus class="size-3 shrink-0" aria-hidden="true" />
-                New
-              </Button>
-            {/if}
-            <button
-              type="button"
-              class="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-              title="Refresh databases"
-              aria-label="Refresh databases"
-              disabled={loadingDbs || refreshing}
-              onclick={async () => { refreshing = true; try { await selectAccount(selectedAccountId) } finally { refreshing = false } }}
-            ><RefreshCw class={cn('size-3.5 shrink-0', (loadingDbs || refreshing) && 'animate-spin')} /></button>
-          </div>
-        </div>
-
-        {#if creatingDb}
-          <ProviderCreateDatabase
-            providerName="Cloudflare"
-            iconId="d1"
-            spec={d1Spec}
-            taken={databases.map((d) => d.name)}
-            loadOptions={d1Options}
-            create={createD1}
-            oncreated={(db) => void onD1Created(db)}
-            onclose={() => (creatingDb = false)}
-          />
-        {:else if databases.length > 0}
-          <SearchableMenu
-            items={dbItems}
-            placeholder="Search databases…"
-            empty="No matching database"
-            contentClass="w-[var(--bits-popover-anchor-width)] min-w-[15rem]"
-            align="start"
-            onselect={(it) => selectDatabase(it.value)}
-          >
-            {#snippet trigger(props)}
-              <button
-                {...props}
-                type="button"
-                class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/60 pl-3 pr-2.5 text-left text-ui-xs transition-[border-color,box-shadow] hover:border-border focus:outline-none data-[state=open]:border-ring"
-              >
-                <DbIcon id="d1" class={cn('size-4 shrink-0', selectedDbName ? 'text-foreground' : 'text-muted-foreground')} />
-                <span class={cn('min-w-0 flex-1 truncate', selectedDbName ? 'font-medium text-foreground' : 'text-muted-foreground')}>
-                  {selectedDbName || 'Select a database'}
-                </span>
-                <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" />
-              </button>
-            {/snippet}
-            {#snippet item(it)}
-              <DbIcon id="d1" class={cn('size-4 shrink-0', it.value === selectedDbUuid ? 'text-foreground' : 'text-muted-foreground')} />
-              <span class="min-w-0 flex-1 truncate leading-snug">{it.label}</span>
-              {#if it.value === selectedDbUuid}<Check class="size-3.5 shrink-0 text-primary" />{/if}
-            {/snippet}
-          </SearchableMenu>
-        {:else if loadingDbs}
-          <div class="field-surface flex h-9 w-full items-center gap-2 rounded-lg bg-background/40 pl-3 pr-2.5 text-ui-xs text-muted-foreground">
-            <Loader2 class="size-3.5 shrink-0 animate-spin" />
-            <span class="min-w-0 flex-1 truncate">Loading databases…</span>
-          </div>
-        {:else}
-          <!-- The same shape as the sidebar's empty tabs: a mark, a title, one
-         line on what to do, one button. Generous padding, because this block is
-         the whole content of the panel when it shows. -->
-          <div class="flex flex-col items-center gap-4 rounded-lg border border-dashed border-border/60 px-6 py-10 text-center">
-            <DbIcon id={"d1"} class="size-7 text-muted-foreground" />
-            <div class="flex max-w-[36ch] flex-col gap-1">
-              <p class="text-ui-sm font-medium text-foreground">No databases yet</p>
-              <p class="text-pretty text-ui-xs leading-relaxed text-muted-foreground">This account has no D1 databases. Create one here and Stroke connects to it.</p>
-            </div>
-            <div class="flex flex-wrap items-center justify-center gap-2">
-              <Button onclick={() => (creatingDb = true)}>
-                <Plus class="size-3.5 shrink-0" aria-hidden="true" />
-                Create database
-              </Button>
-              <Button variant="ghost" class="group" onclick={() => selectAccount(selectedAccountId)}>
-                <RefreshCw class="size-3.5 shrink-0" aria-hidden="true" />
-                Refresh
-              </Button>
-            </div>
-          </div>
-        {/if}
-      </div>
-    {/if}
-    </div>
-
-  {/if}
-
-</div>
+    {/snippet}
+  </ProviderDatabases>
+{/if}
 
 <!-- Unlike the other providers, a saved D1 connection reconnects by minting a
      fresh token from this sign-in (see d1Call in api.js), so say so. -->

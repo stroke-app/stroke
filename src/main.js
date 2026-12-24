@@ -6,8 +6,9 @@ import './app.css'
 import App from './App.svelte'
 import { applySettings, installZoomShortcuts, loadSettings, resetWebviewZoom } from '$lib/stores/settings.js'
 import { armRevealFailsafe } from '$lib/app-reveal.js'
-import { hydrateConnectionsFromDisk } from '$lib/stores/connections.js'
+import { getLastConnection, hydrateConnectionsFromDisk } from '$lib/stores/connections.js'
 import { installSelectAll } from '$lib/select-all.js'
+import { localeReady } from '$lib/i18n.js'
 
 // Clear all local storage when VITE_FRESH_START=1 (used by `npm run tauri:fresh`)
 if (import.meta.env.VITE_FRESH_START === '1') {
@@ -119,7 +120,15 @@ performance.mark('stroke:settings')
 if (import.meta.env.VITE_FRESH_START !== '1') await hydrateConnectionsFromDisk({ waitForSecrets: false })
 performance.mark('stroke:connections')
 
+// With nothing to reconnect to, the connect dialog is the first screen: fetch it
+// while the app mounts, not after. The shell makes the same choice in onMount.
+if (!getLastConnection() || !loadSettings().autoReconnectOnStartup) {
+  void import('$lib/components/ConnectionModal.svelte').catch(() => {})
+}
+
 installSelectAll()
+// Already done in English; another language is one small local file.
+await localeReady
 
 const app = mount(App, {
   target: document.getElementById('app'),

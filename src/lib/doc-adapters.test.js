@@ -199,6 +199,12 @@ describe('uriHost', () => {
 })
 
 describe('docGrid', () => {
+  it('reads an integer field as long when only some values are past 2^53', () => {
+    const g = docGrid([{ n: 5 }, { n: { $numberLong: '9007199254740993' } }, { n: 7 }], [])
+    expect(g.columns[0].data_type).toBe('long')
+    expect(g.rows.map((r) => r[0])).toEqual([5, '9007199254740993', 7])
+  })
+
   it('types columns and flattens Extended JSON scalars', () => {
     const g = docGrid([
       { _id: { $oid: 'a1' }, n: 1, at: { $date: '2026-01-01T00:00:00Z' }, tags: ['x'] },

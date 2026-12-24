@@ -16,12 +16,15 @@
   import { Input } from '$lib/components/ui/input/index.js'
   import SearchableMenu from './SearchableMenu.svelte'
   import ChevronDown from '@lucide/svelte/icons/chevron-down'
+  import { PILL, SUBMIT_PILL } from './connect-pills.js'
   import { cn } from '$lib/utils.js'
   import { nameProblem, suggestName, generatePassword, waitUntilReady } from '$lib/provider-create.js'
 
   let {
     /** Display name, e.g. "TiDB Cloud". */
     providerName,
+    /** The account it goes into, when there are several. */
+    accountName = '',
     /** DbIcon id for the busy panel. */
     iconId,
     /** @type {import('$lib/provider-create.js').CreateSpec} */
@@ -102,7 +105,17 @@
     nameInput?.select()
   })
 
+  /** Back from the form or the wait. False while the request is out: it can't be taken back. */
+  export function stepBack() {
+    if (step === 'creating') return false
+    if (step === 'provisioning') stopWaiting()
+    else onclose(null)
+    return true
+  }
+
+  let gone = false
   onDestroy(() => {
+    gone = true
     waiting?.abort()
     clearInterval(ticker)
   })
@@ -137,6 +150,8 @@
     step = 'creating'
     try {
       const created = await create({ name: name.trim(), scope, region, password })
+      // The page was left while the request was out: nothing opens by surprise.
+      if (gone) return
       if (created.ready || !checkStatus) {
         oncreated(created, { password })
         return
@@ -235,15 +250,12 @@
     aria-labelledby="{uid}-title"
     onsubmit={(e) => { e.preventDefault(); void submit() }}
   >
-    <div class="flex flex-col gap-1">
-      <p id="{uid}-title" class="text-ui-sm font-medium text-foreground">New {spec.noun}</p>
-      <p class="text-pretty text-ui-xs leading-relaxed text-muted-foreground">
-        Created in your {providerName} account{#if spec.slow}. Setting it up can take a minute or two{/if}.
-      </p>
-    </div>
+    <p id="{uid}-title" class="text-pretty text-ui-sm text-muted-foreground">
+      <span class="font-medium text-foreground">New {spec.noun}</span> in {accountName || `your ${providerName} account`}{#if spec.slow}. Setting it up can take a minute or two{/if}
+    </p>
 
     <div class="grid gap-3 sm:grid-cols-2">
-      <div class="flex min-w-0 flex-col gap-1.5 sm:col-span-2">
+      <div class="flex min-w-0 flex-col gap-1.5">
         <label for="{uid}-name" class="text-ui-xs font-medium text-muted-foreground">Name</label>
         <Input
           id="{uid}-name"
@@ -264,20 +276,6 @@
         {/if}
       </div>
 
-      {#if (options?.scopes.length ?? 0) > 1}
-        <div class="flex min-w-0 flex-col gap-1.5">
-          <span id="{uid}-scope" class="text-ui-xs font-medium text-muted-foreground">{options?.scope_label || 'Organization'}</span>
-          {@render picker({
-            items: (options?.scopes ?? []).map((s) => ({ value: s.id, label: s.name, keywords: [s.name, s.id] })),
-            current: scope,
-            currentName: scopeName,
-            noun: (options?.scope_label || 'organization').toLowerCase(),
-            labelledby: `${uid}-scope`,
-            onpick: changeScope,
-          })}
-        </div>
-      {/if}
-
       {#if needsRegion || loadingOptions}
         <div class="flex min-w-0 flex-col gap-1.5">
           <span id="{uid}-region" class="text-ui-xs font-medium text-muted-foreground">{options?.region_label || 'Region'}</span>
@@ -291,33 +289,49 @@
           })}
         </div>
       {/if}
-    </div>
 
-    {#if password}
-      <div class="flex flex-col gap-1.5">
-        <span id="{uid}-pw" class="text-ui-xs font-medium text-muted-foreground">Database password</span>
-        <!-- One field: the value, and its copy button inside it at the end. -->
-        <div class="field-surface flex h-9 min-w-0 items-center gap-1 bg-muted/25 pl-3 pr-1">
-          <output
-            aria-labelledby="{uid}-pw"
-            class="min-w-0 flex-1 truncate font-mono text-ui-xs tabular-nums text-foreground select-all"
-          >{password}</output>
-          <button
-            type="button"
-            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            title={copied ? 'Copied' : 'Copy password'}
-            aria-label="Copy password"
-            onclick={copyPassword}
-          >
-            {#if copied}<Check class="size-3.5 shrink-0 text-success" aria-hidden="true" />{:else}<Copy class="size-3.5 shrink-0" aria-hidden="true" />{/if}
-          </button>
-          <span class="sr-only" role="status">{copied ? 'Password copied' : ''}</span>
+      {#if password}
+        <div class="flex min-w-0 flex-col gap-1.5">
+          <span id="{uid}-pw" class="text-ui-xs font-medium text-muted-foreground">Database password</span>
+          <!-- One field: the value, and its copy button inside it at the end. -->
+          <div class="field-surface flex h-9 min-w-0 items-center gap-1 bg-muted/25 pl-3 pr-1">
+            <output
+              aria-labelledby="{uid}-pw"
+              class="min-w-0 flex-1 truncate font-mono text-ui-xs tabular-nums text-foreground select-all"
+            >{password}</output>
+            <button
+              type="button"
+              class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              title={copied ? 'Copied' : 'Copy password'}
+              aria-label="Copy password"
+              onclick={copyPassword}
+            >
+              {#if copied}<Check class="size-3.5 shrink-0 text-success" aria-hidden="true" />{:else}<Copy class="size-3.5 shrink-0" aria-hidden="true" />{/if}
+            </button>
+            <span class="sr-only" role="status">{copied ? 'Password copied' : ''}</span>
+          </div>
+          <p class="text-pretty text-ui-2xs leading-relaxed text-muted-foreground">
+            {providerName} won't show it again. Stroke saves it with the connection.
+          </p>
         </div>
-        <p class="text-pretty text-ui-2xs leading-relaxed text-muted-foreground">
-          {providerName} won't show it again. Stroke saves it with the connection.
-        </p>
-      </div>
-    {/if}
+      {/if}
+
+      <!-- Last: whether there is a choice is only known once the options land, and
+           a cell added at the end moves nothing. -->
+      {#if (options?.scopes.length ?? 0) > 1}
+        <div class="flex min-w-0 flex-col gap-1.5">
+          <span id="{uid}-scope" class="text-ui-xs font-medium text-muted-foreground">{options?.scope_label || 'Organization'}</span>
+          {@render picker({
+            items: (options?.scopes ?? []).map((s) => ({ value: s.id, label: s.name, keywords: [s.name, s.id] })),
+            current: scope,
+            currentName: scopeName,
+            noun: (options?.scope_label || 'organization').toLowerCase(),
+            labelledby: `${uid}-scope`,
+            onpick: changeScope,
+          })}
+        </div>
+      {/if}
+    </div>
 
     {#if optionsError}
       <div role="alert" class="flex items-start gap-2 text-ui-xs text-destructive">
@@ -335,9 +349,9 @@
       </div>
     {/if}
 
-    <div class="flex items-center gap-2">
-      <Button type="submit" disabled={!canSubmit && !problem}>Create {spec.noun}</Button>
-      <Button variant="ghost" class="text-muted-foreground" onclick={() => onclose(null)}>Cancel</Button>
+    <div class="flex items-center gap-1.5">
+      <button type="submit" class={cn(SUBMIT_PILL, 'pe-4')} disabled={!canSubmit && !problem}>Create {spec.noun}</button>
+      <button type="button" class={cn(PILL, 'px-4')} onclick={() => onclose(null)}>Cancel</button>
     </div>
   </form>
 

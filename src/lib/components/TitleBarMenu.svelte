@@ -1,5 +1,6 @@
 <script>
-  // The title bar's app menu (the gear at the right): who you are, then
+  // The title bar's account menu (the avatar at the right, a plain figure when
+  // signed out; the gear is Settings, in the sidebar footer): who you are, then
   // Settings, Theme and shortcuts, then the help links. Account details used to
   // sit in the status bar; this is the one place for them now.
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js'
@@ -45,9 +46,9 @@
     {#if waiting}
       <LoaderCircle class="size-3.5 shrink-0 animate-spin" />
     {:else if signedIn && user}
-      <AccountAvatar {user} class="size-[calc(20px*var(--app-scale))] transition-[scale,filter] duration-150 ease-out group-hover:brightness-110 group-hover:ring-2 group-hover:ring-foreground/15 group-active:scale-90 group-data-[state=open]:ring-2 group-data-[state=open]:ring-ring/50" />
+      <AccountAvatar {user} class="size-[var(--chrome-mark,calc(20px*var(--app-scale)))] transition-[scale,filter] duration-150 ease-out group-hover:brightness-110 group-hover:ring-2 group-hover:ring-foreground/15 group-active:scale-90 group-data-[state=open]:ring-2 group-data-[state=open]:ring-ring/50" />
     {:else}
-      <Settings class="size-[calc(15px*var(--app-scale))] shrink-0 transition-[scale] duration-150 ease-out group-active:scale-90" />
+      <CircleUserRound class="size-[calc(16px*var(--app-scale))] shrink-0 transition-[scale] duration-150 ease-out group-active:scale-90" />
     {/if}
   </DropdownMenu.Trigger>
 
