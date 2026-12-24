@@ -388,7 +388,8 @@
     }
   }
   & dialog {
-    border: 0; padding: 20px; border-radius: calc(var(--r) * 2); width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); color: inherit; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 24px 72px -12px var(--shade); overflow: auto;
+    /* Said out loud: a site's CSS reset takes the browser's own away, and the window sat in the corner. */
+    margin: auto; border: 0; padding: 20px; border-radius: calc(var(--r) * 2); width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 64px); color: inherit; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 24px 72px -12px var(--shade); overflow: auto;
     &, &:focus-visible { outline: 0; }
     &::backdrop { background: color-mix(in srgb, var(--bg) 55%, #0004); }
     &.palette {
