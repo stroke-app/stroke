@@ -225,7 +225,7 @@ function Side() {
       <header>
         {host.home && <a href={host.home} aria-label="Stroke"><Mark /></a>}
         <button type="button" class="db" title={i ? `${i.version}${i.host ? ` on ${i.host}` : ''}` : undefined} onClick={(e) => menuUnder(e, mainMenu)}>
-          {!host.home && <i class="tile"><Icon name="database" /></i>}
+          {!host.home && <Mark />}
           <span><b>{name || '\u00a0'}</b><small>{i ? `${engine(i.version)}${i.shared ? ', shared with you' : i.host ? ` on ${i.host}` : ''}` : '\u00a0'}</small></span><Icon name="chevrons-up-down" />
         </button>
         <Btn icon="x" class="shut" label="Close the sidebar" onClick={() => set({ sidebar: false })} />
@@ -454,7 +454,7 @@ function Login({ again }: { again?: boolean }) {
   const wrong = { 'aria-invalid': !!error.value, 'aria-describedby': 'sk-pw-error', onInput: () => (error.value = '') }
   return (
     <form class="login" onSubmit={(e) => void go(e)}>
-      <i class="tile"><Icon name={host.reference ? 'book-open' : 'database'} /></i>
+      <Mark />
       <h1>{again ? 'You are signed out' : `Sign in${needsLogin.value?.title ? ` to ${needsLogin.value.title}` : ''}`}</h1>
       {named && <><label for="sk-name">Name</label><input id="sk-name" class="box" name="name" autocomplete="username" autocapitalize="none" spellcheck={false} autofocus required {...wrong} /></>}
       <label for="sk-pw">Password</label>

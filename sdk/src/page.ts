@@ -30,11 +30,14 @@ async function csp() {
   ].join('; ')
 }
 
+/** Stroke's cube for the tab. Its own dark edge keeps it readable on a light tab and a dark one. */
+const ICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#0b0b0b" d="M12 1l10 5.8v10.4L12 23 2 17.2V6.8z"/><path fill="#fff" d="M3.7 8.1 12 12.9v8.1l-8.3-4.8z"/><path fill="#b0b0b0" d="M20.3 8.1 12 12.9v8.1l8.3-4.8z"/></svg>')}`
+
 /** The page for one look, packed once. */
 interface Sheet { html: string; gzip: Uint8Array | null; tag: string }
 const sheets = new Map<string, Promise<Sheet>>()
 async function sheet(look: string, agents: boolean): Promise<Sheet> {
-  const html = `<!doctype html><html lang="en" class="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light">${look && `<meta name="look" content="${look.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">`}<title>Studio</title><link rel="icon" href="data:,"><style>${css}</style><script>${BOOT}</script></head><body><div id="app"></div><noscript>This page needs JavaScript.${agents ? ' The same as text is in llms.txt, under this address.' : ''}</noscript></body></html>`
+  const html = `<!doctype html><html lang="en" class="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark light">${look && `<meta name="look" content="${look.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">`}<title>Studio</title><link rel="icon" href="${ICON}"><style>${css}</style><script>${BOOT}</script></head><body><div id="app"></div><noscript>This page needs JavaScript.${agents ? ' The same as text is in llms.txt, under this address.' : ''}</noscript></body></html>`
   const tag = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(html))).slice(0, 9)
   const gzip = typeof CompressionStream === 'undefined' ? null : new Uint8Array(await new Response(new Blob([html]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer())
   return { html, gzip, tag: `W/"${btoa(String.fromCharCode(...tag))}"` }
