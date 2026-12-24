@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.10.9] - 2026-12-24
+
+### Changes
+- Use Slim for the Stroke app and Studio SDK (#515)
+
+
 ## [3.10.8] - 2026-12-22
 
 ### New Features
