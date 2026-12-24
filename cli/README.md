@@ -7,7 +7,7 @@ npx strokedb
 ```
 
 - **Stroke installed?** The app opens with a New Connection form filled in from your project. Check it and press Connect.
-- **No app?** [stroke.click/studio](https://stroke.click/studio) opens in your browser with your tables, rows and a SQL console (PostgreSQL, MySQL, MariaDB and SQLite).
+- **No app?** [stroke.click/studio](https://stroke.click/studio) opens in your browser: rows you can search, filter and edit, a SQL console, a diagram, and CSV or JSON in and out (PostgreSQL, MySQL, MariaDB and SQLite).
 
 ## Where it finds the database
 

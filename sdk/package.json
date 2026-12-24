@@ -1,0 +1,173 @@
+{
+  "name": "stroke-studio",
+  "version": "0.1.0",
+  "description": "A database studio on a route of your own backend. Works with Next.js, Hono, Express, Fastify, SvelteKit, Nuxt, Astro, Bun, Deno and Cloudflare Workers, and with the database client you already have.",
+  "keywords": [
+    "database",
+    "studio",
+    "admin",
+    "postgres",
+    "mysql",
+    "sqlite",
+    "d1",
+    "neon",
+    "planetscale",
+    "turso",
+    "supabase",
+    "prisma",
+    "drizzle",
+    "typeorm",
+    "knex",
+    "hono",
+    "express",
+    "fastify",
+    "nextjs",
+    "sveltekit",
+    "nuxt",
+    "astro",
+    "mcp",
+    "stroke"
+  ],
+  "license": "Apache-2.0",
+  "author": "Stroke",
+  "homepage": "https://stroke.click/sdk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stroke-app/stroke.git",
+    "directory": "sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/stroke-app/stroke/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./next-js": {
+      "types": "./dist/next-js.d.ts",
+      "default": "./dist/next-js.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./fastify": {
+      "types": "./dist/fastify.d.ts",
+      "default": "./dist/fastify.js"
+    },
+    "./svelte-kit": {
+      "types": "./dist/svelte-kit.d.ts",
+      "default": "./dist/svelte-kit.js"
+    },
+    "./astro": {
+      "types": "./dist/astro.d.ts",
+      "default": "./dist/astro.js"
+    },
+    "./solid-start": {
+      "types": "./dist/solid-start.d.ts",
+      "default": "./dist/solid-start.js"
+    },
+    "./tanstack-start": {
+      "types": "./dist/tanstack-start.d.ts",
+      "default": "./dist/tanstack-start.js"
+    },
+    "./react-router": {
+      "types": "./dist/react-router.d.ts",
+      "default": "./dist/react-router.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "stroke-studio": "dist/init.js"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --ui && tsc-rs -p tsconfig.json",
+    "pretest": "node build.mjs --ui",
+    "test": "node --test 'test/*.test.ts'",
+    "size": "node scripts/size.mjs",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "@electric-sql/pglite": ">=0.2",
+    "@libsql/client": ">=0.14",
+    "@neondatabase/serverless": ">=1",
+    "@planetscale/database": ">=1",
+    "better-sqlite3": ">=11",
+    "mariadb": ">=3",
+    "mysql2": ">=3.9",
+    "pg": ">=8.12",
+    "postgres": ">=3.4"
+  },
+  "peerDependenciesMeta": {
+    "@electric-sql/pglite": {
+      "optional": true
+    },
+    "@libsql/client": {
+      "optional": true
+    },
+    "@neondatabase/serverless": {
+      "optional": true
+    },
+    "@planetscale/database": {
+      "optional": true
+    },
+    "better-sqlite3": {
+      "optional": true
+    },
+    "mariadb": {
+      "optional": true
+    },
+    "mysql2": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    },
+    "postgres": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@gfx/zopfli": "^1.0.15",
+    "@hono/node-server": "^2.1.13",
+    "@libsql/client": "^0.18.0",
+    "@neondatabase/serverless": "^1.2.2",
+    "@planetscale/database": "^2.0.0",
+    "@preact/signals": "^2.12.0",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
+    "express": "^5.3.0",
+    "fastify": "^5.12.10",
+    "hono": "^5.0.5",
+    "lightningcss": "^1.33.0",
+    "mariadb": "^3.5.6",
+    "mysql2": "^3.27.0",
+    "pg": "^8.23.1",
+    "postgres": "^4.3.0",
+    "preact": "^11.3.0",
+    "rolldown": "^1.5.1",
+    "tsc-rs": "^0.9.0",
+    "tsdown": "^0.23.11",
+    "typescript": "^7.1.2"
+  }
+}
