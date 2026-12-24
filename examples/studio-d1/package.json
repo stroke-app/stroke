@@ -1,0 +1,17 @@
+{
+  "name": "studio-d1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "seed": "wrangler d1 execute studio-demo --local --file seed.sql",
+    "dev": "wrangler dev",
+    "test": "node --test test/*.test.ts",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "stroke-studio": "^0.1.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.166.0"
+  }
+}
