@@ -157,7 +157,7 @@ export function makeRoutes({ engine, name, studio, shared = false, write = true 
     }
   }
   if (studio) {
-    for (const call of ['schema', 'structure', 'rows', 'count', 'cell', 'query', ...(write ? ['save'] : [])]) routes[`/studio/${call}`] = (b, signal) => studio.call(call, b, { write, signal })
+    for (const call of ['schema', 'indexes', 'structure', 'rows', 'count', 'cell', 'query', ...(write ? ['save'] : [])]) routes[`/studio/${call}`] = (b, signal) => studio.call(call, b, { write, signal })
   }
   return routes
 }

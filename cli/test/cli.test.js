@@ -225,6 +225,13 @@ test('the newer page gets its own calls, and the old ones stay as they were', as
   const reader = await openStudio('sqlite', file)
   const ro = /** @type {typeof rw} */ (makeRoutes({ engine, studio: reader, name: 'mine', shared: true, write: false }))
   assert.equal(ro['/studio/save'], undefined)
+  // What `info` says the studio can do has to be there, or the page shows a part that never fills.
+  for (const routes of [rw, ro]) {
+    const { studio } = /** @type {any} */ (await routes['/info']({}))
+    const calls = studio.features.filter((/** @type {string} */ f) => !['filters', 'where', 'readonly'].includes(f))
+    assert.ok(calls.includes('indexes'))
+    for (const call of calls) assert.equal(typeof routes[`/studio/${call}`], 'function', call)
+  }
   assert.equal((await ro['/info']({})).studio.readonly, true)
   await assert.rejects(() => ro['/studio/query']({ sql: 'delete from t' }), /read-only/)
   await reader.close()
