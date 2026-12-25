@@ -7,7 +7,7 @@ import type { Cell, Index, SchemaTable } from '../src/protocol.ts'
 import { copyText, download, typed } from './export.ts'
 import { Btn, Choose, Icon, menuUnder, short } from './parts.tsx'
 import { agent, AGENTS, clients, code, connect, ddl, example, LIMIT, ops, pieces, typescript, type Agent, type Client } from './samples.ts'
-import { activeId, api, find, goal, host, idOf, info, openSql, openTable, set, settings, signOut, tables } from './state.ts'
+import { activeId, api, find, goal, host, idOf, info, open as shownSide, openSql, openTable, set, settings, showSide, signOut, tables } from './state.ts'
 
 const refOf = (t: SchemaTable) => nameOf(t.schema === info.value?.database ? '' : t.schema, t.name)
 
@@ -239,7 +239,7 @@ export function Reference(): JSX.Element {
   return (
     <div class="tab">
       <div class="tools">
-        {host.reference && <Btn icon="panel-left" label={`${settings.value.sidebar ? 'Hide' : 'Show'} the sidebar`} combo="Mod+B" onClick={() => set({ sidebar: !settings.value.sidebar })} />}
+        {host.reference && <Btn icon="panel-left" label={`${shownSide.value ? 'Hide' : 'Show'} the sidebar`} combo="Mod+B" onClick={() => showSide()} />}
         <button type="button" class="b jump" aria-haspopup="menu" title="Go to a table" onClick={(e) => menuUnder(e, () => [{ label: 'Overview', checked: !at, run: () => (goal.value = { id: '' }) }, ...list.map((t) => ({ label: refOf(t), checked: t === at, run: () => jump(t) }))], true)}><span>{at ? refOf(at) : 'Overview'}</span><Icon name="chevron-down" /></button>
         <span class="gap" />
         <Btn icon="copy" title="The whole database as Markdown, for an agent or a document" onClick={() => copyText(text(), 'Copied as Markdown')}>Copy as Markdown</Btn>

@@ -1097,6 +1097,73 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     await done()
   })
 
+  it('fits a phone', async () => {
+    const { p, cell, ready, done, view } = await open('?table=users', { auth: false }, { viewport: { width: 390, height: 760 }, hasTouch: true, ...(kind !== 'firefox' && { isMobile: true }) })
+    await ready()
+    const inside = async (what: string) => {
+      const out = await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('.sk button, .sk input')].filter((e) => { const b = e.getBoundingClientRect(); return b.width && b.right > innerWidth + 1 && !e.closest('.strip, .find-rows, .grid, .dress nav, .view[hidden]') }).map((e) => e.getAttribute('aria-label') ?? e.textContent))
+      assert.deepEqual(out, [], `off the edge ${what}`)
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
+    }
+    await inside('of the rows')
+    const side = p.locator('.side')
+    const toggle = p.locator('.tabs [aria-label*="sidebar"]')
+    assert.equal(await side.isVisible(), false)
+    await toggle.click()
+    await eventually(async () => assert.equal((await side.boundingBox())!.x, 0))
+    // Beside it, a press puts it away. So does a table that is picked.
+    await p.mouse.click(375, 400)
+    await eventually(async () => assert.equal(await side.isVisible(), false))
+    await toggle.click()
+    await p.locator('.side nav button', { hasText: 'posts' }).click()
+    await eventually(async () => assert.equal(await side.isVisible(), false))
+    await ready()
+    // One press that lasts asks for the menu, once.
+    const hold = async (l: any) => {
+      await l.evaluate((e: HTMLElement) => { const b = e.getBoundingClientRect(); e.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true, clientX: b.x + 20, clientY: b.y + 8 })) })
+      await p.locator('.menu').first().waitFor()
+      await l.evaluate((e: HTMLElement) => e.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', isPrimary: true })))
+    }
+    await hold(await cell(2, 'user_id'))
+    await p.locator('.menu [role=menuitem]', { hasText: 'Row details' }).click()
+    const row = p.locator(`${view}.inspect`)
+    assert.equal(Math.round((await row.boundingBox())!.width), 390)
+    await inside('of the row')
+    await row.getByLabel('Close').click()
+    await p.locator(`${view}[aria-label=More]`).click()
+    await p.locator('.menu [role=menuitem]', { hasText: 'Columns' }).click()
+    await p.locator('.menu [role=menuitemcheckbox]', { hasText: 'title' }).click()
+    await eventually(async () => assert.deepEqual(await p.locator(`${view}.gh .gc b`).allTextContents(), ['id', 'user_id']))
+    await p.keyboard.press('Escape')
+    // A window that was narrow for a while changes nothing about a wide one.
+    await p.setViewportSize({ width: 1280, height: 760 })
+    await eventually(async () => assert.equal(await side.isVisible(), true))
+    assert.equal(await row.count(), 0)
+    await done()
+  })
+
+  it('takes two taps, and two fingers', { skip: !chromium }, async () => {
+    const { p, cell, ready, done, view } = await open('?table=users', undefined, { viewport: { width: 390, height: 760 }, hasTouch: true, isMobile: true })
+    await ready()
+    const name = await cell(2, 'name')
+    await name.tap()
+    await name.tap()
+    assert.equal(await p.locator(`${view}.edit`).inputValue(), 'user 2')
+    await p.keyboard.press('Escape')
+    await p.tap('.tabs [aria-label*="sidebar"]')
+    await p.locator('.side .acts button', { hasText: 'Diagram' }).tap()
+    await p.waitForSelector(`${view}.node`)
+    const cdp = await p.context().newCDPSession(p)
+    const fingers = (type: string, by?: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: by === undefined ? [] : [{ x: 190 - by, y: 400, id: 0 }, { x: 200 + by, y: 400, id: 1 }] })
+    const size = async () => parseInt(await p.locator(`${view}.zoom .num`).textContent())
+    const was = await size()
+    await fingers('touchStart', 40)
+    for (const by of [50, 60, 75]) await fingers('touchMove', by)
+    await fingers('touchEnd')
+    await eventually(async () => assert.ok(Math.abs((await size()) / was - 160 / 90) < 0.15, `${was} to ${await size()}`))
+    await done()
+  })
+
   it('is a page of its own as a reference', async () => {
     const { db, p, done } = await open('?table=posts', { reference: true, auth: false, data: true, notes: { users: '<img src=x onerror=alert(1)> [a](javascript:alert(1)) [b](https://example.com/)' } })
     db.exec('begin;' + Array.from({ length: 300 }, (_, i) => `create table t${String(i).padStart(3, '0')} (id integer primary key, ${Array.from({ length: i % 12 }, (_, n) => `c${n} text`).join(', ') || 'v text'});`).join('') + 'commit')

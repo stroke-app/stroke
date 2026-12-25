@@ -16,9 +16,10 @@ import type { ApiError, Transport } from './api.ts'
 import { App } from './app.tsx'
 import type { Live } from './live.ts'
 import { clean } from './look.ts'
-import { start } from './state.ts'
+import { measure, start } from './state.ts'
 import css from './style.css'
 import { wear, worn } from './theme.ts'
+import { touch } from './touch.ts'
 
 export { ApiError, http, type Transport } from './api.ts'
 export type { CellRef, Cursor, Live, Peer, SharedText } from './live.ts'
@@ -78,13 +79,13 @@ function mount(el: HTMLElement, o: ClientOptions, reference = false): () => void
   const store = o.store ?? 'stroke-studio'
   el.classList.add('sk')
   start(o.transport, { store, place: `${store}:${o.session ?? ''}`, live: o.live, leave: o.leave, links: o.links, trouble: o.trouble, open: o.open, home: o.home, address: o.address, look: clean(o.theme), fixed: o.customize === false, reference, code: () => import('./code.ts') })
-  const stop = wear(el)
+  const stops = [measure(el), touch(el), wear(el)]
   render(h(App, {}), el)
   // Not on a site that sets its own.
   const its = getComputedStyle(el)
   if (!its.getPropertyValue('--sk-font') || !its.getPropertyValue('--sk-mono')) (faces ??= typefaces()).catch(() => { faces = null })
   return () => {
-    stop()
+    for (const stop of stops) stop()
     render(null, el)
     el.classList.remove('sk')
   }
