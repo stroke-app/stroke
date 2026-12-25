@@ -85,7 +85,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await q.close()
     return t
   }
-  async function eventually(fn: () => unknown, ms = 3000) {
+  async function eventually<T>(fn: () => T | Promise<T>, ms = 3000): Promise<T> {
     const until = Date.now() + ms
     for (;;) {
       try { return await fn() } catch (e) { if (Date.now() > until) throw e }
@@ -705,7 +705,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     // The next column is the first that scrolls, and it comes out from under this one.
     await p.keyboard.press('Home')
     await p.keyboard.press('ArrowRight')
-    const id = (await (await cell(3, 'id')).boundingBox())!
+    // Scrolled back by the key, and drawn in a frame after it.
+    const id = await eventually(async () => (await (await cell(3, 'id')).boundingBox())!)
     assert.ok(id.x >= at + (await pinned.or(p.locator(`${view}.gn .gc`).first()).first().boundingBox())!.width - 1, 'not hidden under it')
     await p.reload()
     await ready()
