@@ -242,16 +242,20 @@ export async function learnAll(): Promise<void> {
   for (let i = 0; i < list.length; i += 6) await Promise.allSettled(list.slice(i, i + 6).map((t) => learn(t.schema, t.name)))
 }
 
-/* Toasts */
-export interface Toast { id: number; text: string; detail?: string; bad?: boolean; action?: { label: string; run: () => void } }
+/* Toasts. `left` is how long it still has, `n` how often it was said, and `gone` that it is on its way out. */
+export interface Toast { id: number; text: string; detail?: string; bad?: boolean; action?: { label: string; run: () => void }; left: number; n: number; gone?: boolean }
 export const toasts: Signal<Toast[]> = signal([])
 let seq = 0
+/** The same thing said again is the same toast with its time back, and not one more. */
 export function toast(text: string, more: Partial<Toast> = {}): void {
-  const t = { id: ++seq, text, ...more }
-  toasts.value = [...toasts.value.slice(-2), t]
-  setTimeout(() => drop(t.id), more.bad ? 9000 : 4000)
+  const same = toasts.value.find((t) => !t.gone && t.text === text && t.detail === more.detail && !t.bad === !more.bad)
+  const t = { id: same?.id ?? ++seq, text, ...more, left: more.bad ? 9000 : more.action ? 6000 : 3000, n: (same?.n ?? 0) + 1 }
+  toasts.value = [...toasts.value.filter((x) => x !== same).slice(-4), t]
 }
-export const drop = (id: number): void => { toasts.value = toasts.value.filter((t) => t.id !== id) }
+export function drop(id: number): void {
+  toasts.value = toasts.value.map((t) => (t.id === id ? { ...t, gone: true } : t))
+  setTimeout(() => { toasts.value = toasts.value.filter((t) => t.id !== id || !t.gone) }, 200)
+}
 export function complain(what: string, e: unknown): void {
   if (e instanceof ApiError && e.status === 401) needsLogin.value = e.info.login ? e.info : null
   toast(what, { detail: e instanceof Error ? e.message : String(e), bad: true })

@@ -266,15 +266,15 @@
   & .eh { display: contents; }
   & .edit {
     position: absolute; z-index: 3; padding: 0 10px; font: var(--fs)/var(--row) var(--sans); font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--ring) 24%, var(--bg)); color: var(--text); caret-color: var(--ring); outline: 0; box-shadow: inset 0 -2px var(--ring); resize: none; overflow: hidden; white-space: pre; user-select: text; -webkit-user-select: text; &.num { padding-inline-end: 11px; text-align: end; }
+    /* Unfolds from the cell, with the first line where it was. */
     &.long {
-      padding: 0; background: var(--pop); border-radius: var(--card-r); box-shadow: 0 0 0 1px var(--line), 0 16px 40px -12px var(--shade); white-space: normal; font: var(--fs)/1.4286 var(--sans);
-      & header { display: flex; align-items: baseline; gap: 8px; padding: 10px 14px 6px; & b { font: 600 var(--fs)/20px var(--sans); overflow: hidden; text-overflow: ellipsis; } }
-      & textarea { display: block; width: 100%; min-height: 40px; max-height: 50vh; padding: 2px 14px 10px; font: var(--fs)/20px var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; outline: 0; resize: vertical; }
-      & .low { display: flex; align-items: center; gap: 4px; padding: 8px; border-top: 1px solid var(--line); }
+      padding: 0; background: var(--pop); box-shadow: inset 0 -2px var(--ring), 0 18px 44px -10px var(--shade), 0 2px 8px var(--shade); white-space: normal; font: var(--fs)/20px var(--sans);
+      & textarea { display: block; width: 100%; padding: calc((var(--row) - 20px) / 2) 10px; font: inherit; font-variant-numeric: tabular-nums; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; outline: 0; resize: none; }
+      & .low { display: flex; align-items: center; gap: 2px; padding: 4px 6px 8px; & .copy { min-width: 58px; } }
     }
   }
 
-  & .savebar { position: absolute; z-index: 5; bottom: 12px; left: 50%; translate: -50%; display: flex; align-items: center; gap: 2px; padding: 5px; padding-inline-start: 12px; background: var(--pop); border: 1px solid var(--line); border-radius: calc(var(--r) + 5px); box-shadow: 0 14px 32px -8px var(--shade); white-space: nowrap; & > span { color: var(--dim); margin-inline-end: 8px; } & b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; } }
+  & .savebar { position: absolute; z-index: 5; bottom: 12px; left: 50%; translate: -50%; display: flex; align-items: center; gap: 2px; padding: 5px; padding-inline-start: 12px; background: var(--pop); border-radius: var(--r); box-shadow: 0 14px 32px -8px var(--shade), 0 2px 8px var(--shade); white-space: nowrap; & > span { color: var(--dim); margin-inline-end: 8px; } & b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; } }
 
   /* One row */
   & .inspect {
@@ -462,8 +462,33 @@
   }
 
   /* Above the bar with Save in it, never over it. */
+    & .toasts {
+    --ink: var(--bg); --in: color-mix(in srgb, var(--bg) 66%, var(--text)); position: fixed; z-index: 60; right: 16px; bottom: 48px; width: 0; height: 0;
+    /* A solid bar in the color of the text. The box is moved and sized, and what is in it keeps its own size. */
+    & > div {
+      position: absolute; right: 0; bottom: 0; width: var(--w); height: var(--h); overflow: hidden; border-radius: min(var(--r), 4px); background: var(--text); color: var(--ink); box-shadow: 0 8px 24px -8px var(--shade); touch-action: pan-y; cursor: default; transform-origin: 50% 100%;
+      transform: translateY(var(--y)); transition: transform .28s var(--out), width .28s var(--out), height .28s var(--out), translate .2s var(--out), opacity .2s, background-color .2s;
+      @starting-style { opacity: 0; transform: translateY(6px) scale(.98); }
+      & > div { position: absolute; right: 0; bottom: 0; display: flex; align-items: flex-start; width: max-content; max-width: min(400px, calc(100vw - 32px)); padding: 7px 5px 7px 12px; transition: opacity .15s; }
+      &.held { transition: none; }
+    }
+    /* The space between two belongs to them, or the pointer would leave on its way from one to the next. */
+    &.open > div { overflow: visible; &::after { content: ''; position: absolute; inset: -6px 0 100%; } }
+    &:not(.open) > .back { width: var(--fw); height: var(--fh); transform: translateY(calc(var(--i) * -6px)) scale(calc(1 - var(--i) * .05)); background: color-mix(in srgb, var(--text) calc(100% - var(--i) * 22%), var(--bg)); & > div { opacity: 0; } }
+    &:not(.open) > .deep { opacity: 0; pointer-events: none; }
+    & > .gone { opacity: 0; pointer-events: none; transition-duration: .18s; }
+    & .i { flex: none; margin: 3px 9px 0 0; width: 14px; height: 14px; }
+    & > div > div > .i { animation: sk-tick .3s var(--out); }
+    & .bad > div > .i { color: color-mix(in srgb, var(--bad) 80%, var(--ink)); }
+    & p { flex: 1; min-width: 0; padding-inline-end: 6px; line-height: 20px; }
+    & b { font-weight: 500; }
+    & span { display: block; max-height: 160px; overflow: auto; color: var(--in); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }
+    & button { flex: none; height: 20px; border-radius: 3px; &:focus-visible { outline-color: var(--ink); } }
+    & .do { padding: 0 7px; font-weight: 600; &:hover { background: color-mix(in srgb, var(--ink) 14%, transparent); } }
+    & .off { display: grid; place-items: center; width: 20px; color: var(--in); &:hover { color: var(--ink); } & .i { margin: 0; width: 12px; } }
+  }
   & .toasts.up { bottom: 104px; }
-  & .toasts { position: fixed; z-index: 60; right: 16px; bottom: 54px; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; & > div { pointer-events: auto; display: flex; align-items: flex-start; gap: 9px; max-width: min(420px, calc(100vw - 32px)); padding: 7px 7px 7px 12px; border-radius: var(--menu-r); background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 14px 32px -8px var(--shade); & > .i { margin-top: 6px; color: var(--s); } &.bad > .i { color: var(--bad); } & p { padding: 4px 4px; } & b { font-weight: 500; } & span { display: block; color: var(--dim); overflow-wrap: anywhere; user-select: text; } } }
+  @media (prefers-reduced-motion: reduce) { & .toasts > div { transition: opacity .2s; @starting-style { transform: translateY(var(--y)); } } & .toasts > div > div > .i { animation: none; } }
   /* The way in: the form at the left, and at the right rows still to be seen, which fade away from it. */
   & .door { flex-direction: row; height: 100%; & > div { flex: 1 1 46%; display: grid; place-items: center; min-width: 0; padding: 24px; overflow: auto; } & > aside { flex: 1 1 54%; min-width: 0; position: relative; overflow: hidden; background: var(--side-bg); & .ghosts { --bg: var(--side-bg); --row: 40px; mask-image: linear-gradient(115deg, #0000 8%, #000 70%); & i { animation: none; } } } }
   & .login {
@@ -494,5 +519,6 @@
 }
 @keyframes sk-spin { to { transform: rotate(360deg); } }
 @keyframes sk-wait { 50% { opacity: .45; } }
+@keyframes sk-tick { from { scale: .4; opacity: 0; } 60% { scale: 1.15; } }
 @keyframes sk-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .sk { & .spin .i { animation-duration: 4s; } & .ghosts i, & .side .ghost i { animation: none; } & .b, & .switch, & .switch::after { transition: none; } } }

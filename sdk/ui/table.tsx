@@ -258,7 +258,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const was = v == null ? '' : pretty(show(v), col?.type)
     m.type(now())
     openValue({
-      grid: g, at: box, name: m.names[c]!, type: tidy(col?.type ?? ''), text: key ?? was, label: `${m.names[c]}, row ${p.r + 1}`, end: g.numeric[c], locked, nullable: !!col?.nullable && v !== null,
+      grid: g, at: box, text: key ?? was, label: `${m.names[c]}, row ${p.r + 1}`, end: g.numeric[c], locked, nullable: !!col?.nullable && v !== null,
       long: key === undefined && (was.includes('\n') || was.length > 60 || /json/i.test(col?.type ?? '')),
       placeholder: v == null ? 'NULL' : '',
       input: (t) => { const r = ref(p); if (r) live?.publish({ editing: { ...r, value: t.slice(0, 200) } }) },

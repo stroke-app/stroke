@@ -1,7 +1,7 @@
 /** The whole studio: sidebar, tabs, and whatever is open. */
 import { effect, signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { SchemaTable } from '../src/protocol.ts'
 import { Diagram } from './diagram.tsx'
 import { Btn, Dialog, Ghosts, hold, Icon, isMac, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
@@ -541,8 +541,67 @@ function Failed() {
     <div class="row"><Btn class="main" onClick={() => void load()}>Try again</Btn>{host.leave && <Btn onClick={host.leave.run}>{host.leave.label}</Btn>}</div></div></Door>
 }
 
+/**
+ * The newest in front, or what went wrong, and the others folded behind it, until the pointer or the
+ * keyboard is on them. Their time stands still then, and while the page is hidden.
+ */
 function Toasts() {
-  return <div class={`toasts${unsaved.value[activeId.value] ? ' up' : ''}`} role="status">{toasts.value.map((t) => <div key={t.id} class={t.bad ? 'bad' : ''}>
-    <Icon name={t.bad ? 'triangle-alert' : 'check'} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
-    {t.action && <Btn onClick={() => { t.action!.run(); drop(t.id) }}>{t.action.label}</Btn>}<Btn icon="x" label="Dismiss" onClick={() => drop(t.id)} /></div>)}</div>
+  // What went wrong stays in front of what went well.
+  const list = [...toasts.value].reverse().sort((a, b) => +!!b.bad - +!!a.bad)
+  const box = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [sizes, setSizes] = useState<Record<number, [number, number]>>({})
+  const pull = useRef<{ id: number; x: number; at: number; el: HTMLElement } | null>(null)
+  useLayoutEffect(() => {
+    const now: typeof sizes = {}
+    for (const el of box.current!.children as unknown as HTMLElement[]) { const c = el.firstElementChild as HTMLElement; now[+el.dataset.id!] = [c.offsetWidth, c.offsetHeight] }
+    if (JSON.stringify(now) !== JSON.stringify(sizes)) setSizes(now)
+    if (open && !list.length) setOpen(false)
+  }, [toasts.value])
+  useEffect(() => {
+    if (open || !list.length) return
+    const every = setInterval(() => {
+      if (document.hidden || pull.current) return
+      for (const t of toasts.value) if (!t.gone && (t.left -= 100) <= 0) drop(t.id)
+    }, 100)
+    return () => clearInterval(every)
+  }, [open, !list.length])
+  const move = (e: PointerEvent) => { const p = pull.current; if (p) p.el.style.translate = `${Math.max(0, e.clientX - p.x)}px` }
+  const letGo = (e: PointerEvent) => {
+    const p = pull.current
+    if (!p) return
+    pull.current = null
+    p.el.classList.remove('held')
+    const by = e.clientX - p.x
+    // Far enough, or thrown.
+    if (e.type === 'pointerup' && (by > 80 || by > 12 && by / (e.timeStamp - p.at) > .4)) { p.el.style.translate = '120%'; drop(p.id) } else p.el.style.translate = ''
+  }
+  const [w, h] = sizes[list[0]?.id ?? 0] ?? [0, 0]
+  let live = 0
+  let up = 0
+  return <div ref={box} class={`toasts${unsaved.value[activeId.value] ? ' up' : ''}${open ? ' open' : ''}`} role="status"
+    onPointerOver={(e) => e.pointerType === 'mouse' && setOpen(true)} onPointerLeave={() => setOpen(false)} onFocusIn={() => setOpen(true)} onFocusOut={() => setOpen(false)}>
+    {list.map((t) => {
+      const [own, tall] = sizes[t.id] ?? [0, 0]
+      const i = live
+      const y = up
+      if (!t.gone) { live++; up += tall + 6 }
+      return <div key={t.id} data-id={t.id} class={`${t.bad ? 'bad' : ''}${t.gone ? ' gone' : ''}${i ? ' back' : ''}${i > 2 ? ' deep' : ''}`}
+        style={{ '--i': i, '--y': `${-y}px`, '--w': `${own}px`, '--h': `${tall}px`, '--fw': `${w}px`, '--fh': `${h}px`, zIndex: 9 - i }}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); drop(t.id) } }}
+        onPointerDown={(e) => {
+          if (e.button || (e.target as Element).closest('button, span')) return
+          const el = e.currentTarget
+          pull.current = { id: t.id, x: e.clientX, at: e.timeStamp, el }
+          el.setPointerCapture(e.pointerId)
+          el.classList.add('held')
+        }} onPointerMove={move} onPointerUp={letGo} onPointerCancel={letGo}>
+        <div>
+          <Icon key={t.n} name={t.bad ? 'triangle-alert' : 'check'} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
+          {t.action && <button type="button" class="do" onClick={() => { t.action!.run(); drop(t.id) }}>{t.action.label}</button>}
+          <button type="button" class="off" aria-label="Dismiss" onClick={() => drop(t.id)}><Icon name="x" /></button>
+        </div>
+      </div>
+    })}
+  </div>
 }
