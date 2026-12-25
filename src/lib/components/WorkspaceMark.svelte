@@ -29,7 +29,7 @@
     SIZES[size],
     tone === 'soft'
       ? 'text-foreground'
-      : cn(c?.dot ?? 'bg-zinc-600', 'bg-linear-to-b from-white/18 to-transparent text-white shadow-[inset_0_0_0_1px_rgb(255_255_255/0.14)]'),
+      : cn(c?.dot ?? 'bg-zinc-600', 'text-white'),
     className,
   )}
   style={[c?.style, tone === 'soft' ? softStyle : ''].filter(Boolean).join(';')}
