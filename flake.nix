@@ -1,5 +1,5 @@
 {
-  description = "Stroke, a desktop database client";
+  description = "Free, open source database client for PostgreSQL, MySQL, SQLite, MongoDB and Redis";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

@@ -1,6 +1,6 @@
 # strokedb
 
-Open your project's database in [Stroke](https://stroke.click).
+Open your project's database in [Stroke](https://stroke.click), the free, open source database client.
 
 ```sh
 npx strokedb
