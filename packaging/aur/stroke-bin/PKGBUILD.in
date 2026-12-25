@@ -4,7 +4,7 @@
 pkgname=stroke-bin
 pkgver=@VERSION@
 pkgrel=@PKGREL@
-pkgdesc="Native database client for PostgreSQL, MySQL, SQLite, MongoDB, Redis and more, with an AI agent and an MCP server"
+pkgdesc="Free, open source database client for PostgreSQL, MySQL, SQLite, MongoDB and Redis, with an AI agent and an MCP server"
 arch=('x86_64')
 url="https://stroke.click"
 license=('LicenseRef-Stroke')

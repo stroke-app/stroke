@@ -1,8 +1,8 @@
 {
   "name": "strokedb",
   "version": "0.6.1",
-  "description": "Open your project's database in Stroke (desktop app or web studio), or reach it from the Stroke phone app with strokedb pair",
-  "license": "SEE LICENSE IN LICENSE",
+  "description": "Open your project's PostgreSQL, MySQL, MariaDB or SQLite database in a web studio, share it with a link, or give it to an AI agent over MCP. From Stroke, the free, open source database client",
+  "license": "Apache-2.0",
   "homepage": "https://studio.stroke.click",
   "repository": {
     "type": "git",
@@ -11,11 +11,20 @@
   },
   "keywords": [
     "database",
+    "database-client",
+    "database-gui",
+    "sql-client",
     "studio",
     "postgres",
+    "postgresql",
+    "postgresql-gui",
     "mysql",
+    "mariadb",
     "sqlite",
+    "sqlite-browser",
     "gui",
+    "mcp",
+    "mcp-server",
     "stroke"
   ],
   "type": "module",
@@ -25,7 +34,8 @@
   "files": [
     "bin",
     "src",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20.19"
@@ -37,6 +47,6 @@
     "mysql2": "^3.15.3",
     "pg": "^8.16.3",
     "qrcode": "^1.5.4",
-    "stroke-studio": "^0.1.0"
+    "stroke-studio": "^0.2.3"
   }
 }
