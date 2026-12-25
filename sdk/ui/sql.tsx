@@ -109,7 +109,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
     ed.current!.focus()
     requestAnimationFrame(() => ed.current?.focus())
   }, [on])
-  const drag = (e: MouseEvent) => {
+  const drag = (e: PointerEvent) => {
     e.preventDefault()
     const b = root.current!.getBoundingClientRect()
     const free = hold(root.current!, 'row-resize')
@@ -118,17 +118,19 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
     let frame = 0
     const draw = () => { frame = 0; pane.style.height = `${at()}%` }
     const at = () => Math.max(12, Math.min(85, ((y - b.top) / b.height) * 100))
-    const move = (m: MouseEvent) => { y = m.clientY; frame ||= requestAnimationFrame(draw) }
+    const move = (m: PointerEvent) => { y = m.clientY; frame ||= requestAnimationFrame(draw) }
     const up = () => {
       cancelAnimationFrame(frame)
       free()
       split.value = at()
-      removeEventListener('mousemove', move)
-      removeEventListener('mouseup', up)
+      removeEventListener('pointermove', move)
+      removeEventListener('pointerup', up)
+      removeEventListener('pointercancel', up)
       write(`${host.store}:split`, split.value)
     }
-    addEventListener('mousemove', move)
-    addEventListener('mouseup', up)
+    addEventListener('pointermove', move)
+    addEventListener('pointerup', up)
+    addEventListener('pointercancel', up)
   }
   const r = ran.value[pick.value]
   const bad = r?.error?.info.position ? r.from + r.error.info.position - 1 : -1
@@ -150,7 +152,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
       </div>
       <div class="editor" style={{ height: `${split.value}%` }}><Editor initial={read(store, tab.text ?? '', 'sessionStorage')} bad={bad} shared={tab.shared ? host.live?.text : undefined} handle={(h) => (ed.current = h)} onRun={(all) => void run(all)}
         onText={(t) => { if (!tab.shared) write(store, t, 'sessionStorage') }} /></div>
-      <div class="grip" role="separator" aria-orientation="horizontal" onMouseDown={drag} onDblClick={() => { split.value = 36; write(`${host.store}:split`, 36) }} />
+      <div class="grip" role="separator" aria-orientation="horizontal" onPointerDown={drag} onDblClick={() => { split.value = 36; write(`${host.store}:split`, 36) }} />
       <div class={`results${busy.value ? ' busy' : ''}`}>
         {!r ? busy.value ? <Ghosts /> : <Start put={put} run={(k) => { put(k); void run(true) }} />
           : r.error ? <div class="note bad"><Icon name="triangle-alert" /><pre>{r.error.message}</pre>
@@ -162,9 +164,9 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
       <footer>
         {ran.value.length > 1 && <Choose label="Result" now={pick.value} set={(i) => (pick.value = i)} of={ran.value.map((x, i) => [`${i + 1}. ${line(x.sql)}`, i] as const)}>{`${r?.error ? 'Error' : 'Result'} ${pick.value + 1} of ${ran.value.length}`}</Choose>}
         {r?.result && <span class="num">{result && <>{result.more && 'First '}{plural(result.rows.length, 'row')} · </>}{r.result.durationMs < 1000 ? `${r.result.durationMs} ms` : `${(r.result.durationMs / 1000).toFixed(1)} s`}</span>}
-        {busy.value ? <span>Running</span> : !r && <span>{runs} runs the statement the cursor is in</span>}
+        {busy.value ? <span>Running</span> : !r && <span class="wide">{runs} runs the statement the cursor is in</span>}
         <span class="gap" />
-        {info.value?.readonly && <span class="ro"><Icon name="lock" />Read-only</span>}
+        {info.value?.readonly && <span class="ro" title="Read-only"><Icon name="lock" /><span class="wide">Read-only</span></span>}
         {result && <div class="seg" role="tablist" aria-label="Result as">{([['Table', 'table'], ['JSON', 'json'], ...(plots(result) ? [['Chart', 'chart'] as const] : [])] as const).map(([l, v]) => <button key={l} type="button" role="tab" aria-selected={as.value === v} onClick={() => (as.value = v)}>{l}</button>)}</div>}
         {result && <Btn icon="download" label="Export the result" onClick={(e) => menuUnder(e, () => FORMATS.map((f) => ({ label: f.label, run: () => { const x = out(result, f.id, result.rows); download(`${tab.title}.${x.w.ext}`, [x.text], x.w.type) } })))} />}
       </footer>

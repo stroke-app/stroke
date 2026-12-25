@@ -22,6 +22,8 @@
   -webkit-font-smoothing: antialiased;
   position: relative;
   overflow: hidden;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 
   &[data-look~='light'] { color-scheme: light; }
   &[data-look~='dark'] { color-scheme: dark; }
@@ -86,7 +88,8 @@
   & select { height: 26px; padding: 0 6px; border-radius: var(--r); background: var(--fill); & option { background: var(--pop); color: var(--text); } }
 
   /* Two areas, told apart by their tone alone: no frame, no gap, no line. */
-  & .app { display: flex; height: 100%; background: var(--side-bg); &.closed .side { display: none; } }
+  & .shade { display: none; }
+  & .app { position: relative; display: flex; height: 100%; background: var(--side-bg); &.closed .side { display: none; } }
   &[data-look~='right'] {
     & .side { order: 2; & .size { inset-inline: -6px auto; } }
   }
@@ -290,7 +293,7 @@
     & .f {
       position: relative; display: grid; grid-template-columns: minmax(88px, 34%) minmax(0, 1fr); flex: none; border-radius: var(--r);
       & > b { padding: 5px 4px 5px 6px; font: var(--fs)/18px var(--sans); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      & .box { padding: 5px 8px; line-height: 18px; background: none; }
+      & .box { padding: 5px 8px; line-height: 18px; background: none; max-height: 320px; field-sizing: content; }
       &:not(.tall) .box { resize: none; }
       & [rows='1'] { overflow: hidden; }
       &:hover .box:not(:read-only) { background: var(--fill); }
@@ -509,17 +512,81 @@
   & .failed .row { gap: 6px; & .b { height: 34px; padding: 0 14px; font-size: var(--fs); } }
 
   @media (max-width: 860px) { & .door > aside { display: none; } }
-  @media (max-width: 720px) {
-    & .app { & .side { position: fixed; inset: 0 48px 0 0; width: auto !important; z-index: 40; background: var(--side-bg); box-shadow: 0 0 60px var(--shade); & .shut { display: inline-flex; } } }
-    & .inspect { position: absolute; inset: 0; z-index: 7; width: auto !important; max-width: none; & > .size { display: none; } }
-    & dialog.dress { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); width: calc(100vw - 16px); height: calc(100dvh - 16px); & nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; border: 0; } & .all { padding: 16px 12px 32px; } & .set { flex-wrap: wrap; & > div { flex-basis: 100%; } } & .themes { grid-template-columns: 1fr 1fr; } }
-    & footer .wide, & .t .dim { display: none; }
-    & .tools:has(.find-rows) { flex-wrap: wrap; height: auto; row-gap: 8px; padding-block: 10px; }
-    & .find-rows { order: 1; flex: 1 0 100%; margin: 0; & .field { flex: 1; } }
-    & kbd { display: none; }
+
+  /* No room beside the sidebar for all of the bar: looking for rows gets a line of its own. */
+  &.snug {
+    & .tools:has(.find-rows) { flex-wrap: wrap; height: auto; row-gap: 8px; padding-block: 6px 8px; }
+    & .find-rows { order: 1; flex: 1 0 100%; margin: 0; & .field { flex: 1 0 140px; } }
   }
-  @media (max-width: 360px) { & .tools { gap: 0; & .seg button { padding-inline: 7px; } &:has(.find-rows) > .b { font-size: 0; } } }
-  @media (pointer: coarse) { & :is(input, textarea, select) { font-size: 16px; } }
+  /* As narrow as a phone. By the width of the studio, not of the window: it may be a part of a page. */
+  &.slim {
+    & .side {
+      position: absolute; inset: 0 auto 0 0; order: 0; width: min(320px, 100% - 56px) !important; z-index: 40; background: var(--side-bg); transition: translate .24s var(--out);
+      @starting-style { translate: -100%; }
+      & .shut { display: inline-flex; } & .size { display: none; }
+    }
+    &[data-look~='right'] .side { inset: 0 0 0 auto; @starting-style { translate: 100%; } }
+    & .app:not(.closed) > .shade { display: block; position: absolute; inset: 0; z-index: 39; background: #0006; transition: opacity .24s; @starting-style { opacity: 0; } }
+    & .ways, & .tabs [aria-label='New SQL console'], & .t .dim, & .people button:nth-child(n + 4), & kbd, & .palette .tips, & footer .wide { display: none; }
+    & .tabs .strip { flex: 1; } & .tabs > .gap { display: none; }
+    & .inspect { position: absolute; inset: 0; z-index: 7; width: auto !important; max-width: none; & > .size { display: none; } }
+    & .diagram .picked { left: 12px; right: 12px; bottom: 64px; max-width: none; overflow: auto hidden; scrollbar-width: none; & b { flex: 1 0 auto; } & small, & .b:not([aria-label]) .i { display: none; } }
+    & .says > header .quiet { display: none; }
+    & .start small { display: none; }
+    & .toasts { right: 12px; }
+    & .results > .note { padding-top: 24px; }
+  }
+  /* What opens over the page has the window to itself. */
+  @media (max-width: 720px) {
+    & dialog.dress { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); width: 100vw; max-width: none; height: 100dvh; border-radius: 0; & nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; } & .all { padding: 16px 16px 32px; } & .themes { grid-template-columns: 1fr 1fr; } & [type='range'] { width: 120px; } }
+    & dialog.palette { margin-top: 8px; width: calc(100vw - 16px); & .items { height: auto; max-height: calc(100dvh - 76px); } }
+    & dialog:not(.dress) { max-height: calc(100dvh - 32px); }
+  }
+
+  /* For a finger: as large as one needs, and nothing that waits for a pointer to pass over it. */
+  @media (pointer: coarse) {
+    --row: 36px;
+    --item: 40px;
+    & :is(.grid, .side, .tabs, .diagram) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+    & :is(button, .grid) { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    /* Below 16 pixels a phone zooms in on what is typed in. */
+    & :is(input, textarea, select), & .edit, & .edit.long textarea, & dialog.dress textarea { font-size: 16px; }
+    & .ed { --sm: 16px; } & .ed textarea { font-size: 16px; }
+    & .b { height: 36px; min-width: 36px; & .i { width: 16px; height: 16px; } }
+    & :is(.field, .choose, .chip, select), & .menu .find { height: 36px; }
+    & .seg button { height: 32px; padding-inline: 10px; }
+    & .chip .b { height: 28px; min-width: 28px; width: 28px; margin: 0 4px; }
+    & .tabs { height: 48px; } & .t { height: 36px; & .x { width: 28px; height: 28px; margin: 0 4px 0 0; } }
+    & .tools { height: 48px; }
+    & footer { height: 46px; & .b, & .choose { height: 36px; min-width: 36px; } & .seg button { height: 30px; } & .ro { height: 36px; padding-inline: 8px; } }
+    & .side { & h3 { height: 36px; & .b { height: 36px; min-width: 36px; } } & h3 > button:first-child { font-size: var(--sm); } & .foot { height: 52px; } & .cols li { height: 30px; } }
+    & .menu { font-size: var(--fs); & [role^='menuitem'] { min-height: 42px; & .i { width: 16px; height: 16px; } } & p { font-size: var(--xs); } }
+    & .inspect { & header { height: 48px; } & .f > b { padding-block: 9px; } & .f .box { padding-block: 9px; line-height: 20px; } & .to { height: 40px; } & .f .link { inset-block-start: 6px; height: 26px; } }
+    & .peek { & header { height: 46px; } & > .grip { height: 20px; inset-block-start: -10px; } & > .json .jbar { inset-inline-end: 44px; } }
+    & .sql .grip { height: 20px; margin-block: -10px; &::after { inset-block-start: 9px; } } & .sql .grip { touch-action: none; }
+    & .start > div { height: 40px; & .b { opacity: 1; position: static; } }
+    & dialog.palette { & .items button { height: 42px; } & .field { height: 50px; } }
+    & dialog.dress { & nav button { height: 36px; } & .top { height: 48px; } & .hue, & .set .box { height: 36px; } & .switch { position: relative; &::before { content: ''; position: absolute; inset: -12px; } } }
+    & .jl { padding-block: 3px; } & .jbar .b { height: 32px; min-width: 32px; }
+    & .words button { height: 36px; } & .login .secret .b { inset: 1px 1px auto auto; }
+    & :is(.menu, .side) kbd { display: none; }
+    & .toasts { bottom: 58px; &.up { bottom: 122px; } & button { height: 28px; } & .off { width: 28px; } & > div > div { padding-block: 9px; align-items: center; } & .i { margin-top: 0; } }
+    & .zoom .num, & .picked { height: 36px; } & .picked { height: 44px; }
+    & .node b button { width: 32px; height: 32px; }
+  }
+  @media (max-width: 374px) { & .tools:has(.find-rows) { gap: 2px; & > .line { padding: 0; gap: 0; font-size: 0; } & .seg button { padding-inline: 8px; } } & .picked [aria-label='Zoom to it'] { display: none; } }
+  /* A menu under a finger would be hidden by it, so it comes up from the bottom edge, and a second one takes its place. */
+  @media (max-width: 720px) and (pointer: coarse) {
+    & .veil:has(> .menu:not(.filter)) { background: #0006; transition: opacity .2s; @starting-style { opacity: 0; } }
+    & .menu { left: 8px !important; right: 8px; max-width: none; padding: 6px; }
+    & .menu:not(.filter) { top: auto !important; bottom: calc(8px + env(safe-area-inset-bottom)); border-radius: 12px; transition: translate .24s var(--out); @starting-style { translate: 0 100%; } & .items { max-height: min(560px, 66dvh); overscroll-behavior: contain; } & [role^='menuitem'] { min-height: 44px; padding-inline: 10px; border-radius: 7px; &:not(:active, [aria-checked='true']) { background: none; } } }
+    & .toasts { z-index: 49; }
+    & .menu + .menu { transition: none; }
+    & .menu:has(+ .menu) { visibility: hidden; }
+    & .menu.filter { width: auto; }
+    & .menu .back { display: flex; align-items: center; gap: 8px; width: 100%; height: 44px; padding: 0 10px; color: var(--dim); font-weight: 500; & .i { width: 16px; height: 16px; } }
+  }
+  @media (prefers-reduced-motion: reduce) { &.slim .side, & .menu, & .shade { transition: none !important; } }
 }
 @keyframes sk-spin { to { transform: rotate(360deg); } }
 @keyframes sk-wait { 50% { opacity: .45; } }
