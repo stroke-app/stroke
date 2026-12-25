@@ -269,7 +269,6 @@ function Side() {
       <div class="foot">
         {!host.fixed && <button type="button" onClick={dress} title={`Settings (${keys('Mod+,')})`} aria-label="Settings"><Icon name="settings" /><span>Settings</span></button>}
         <span class="gap" />
-        {i?.readonly && <span class="badge"><Icon name="lock" />Read-only</span>}
         <Btn icon="keyboard" label="Keyboard shortcuts" combo="?" onClick={() => (dressing.value = 'keys')} />
       </div>
       <div class="size" role="separator" aria-orientation="vertical" aria-label="Width of the sidebar" aria-valuenow={side.value} aria-valuemin={WIDTH[0]} aria-valuemax={WIDTH[2]} tabIndex={0} onPointerDown={size} onKeyDown={sizeKey} onDblClick={() => set({ side: WIDTH[1] })} />
@@ -566,12 +565,19 @@ function Toasts() {
     }, 100)
     return () => clearInterval(every)
   }, [open, !list.length])
-  const move = (e: PointerEvent) => { const p = pull.current; if (p) p.el.style.translate = `${Math.max(0, e.clientX - p.x)}px` }
+  const move = (e: PointerEvent) => {
+    const p = pull.current
+    if (!p) return
+    const by = Math.max(0, e.clientX - p.x)
+    // A press that hardly moves is a press, and leaves it where it is.
+    if (!p.el.classList.contains('pulled')) { if (by < 4) return; p.el.setPointerCapture(e.pointerId); p.el.classList.add('pulled') }
+    p.el.style.translate = `${by}px`
+  }
   const letGo = (e: PointerEvent) => {
     const p = pull.current
     if (!p) return
     pull.current = null
-    p.el.classList.remove('held')
+    p.el.classList.remove('pulled')
     const by = e.clientX - p.x
     // Far enough, or thrown.
     if (e.type === 'pointerup' && (by > 80 || by > 12 && by / (e.timeStamp - p.at) > .4)) { p.el.style.translate = '120%'; drop(p.id) } else p.el.style.translate = ''
@@ -591,13 +597,10 @@ function Toasts() {
         onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); drop(t.id) } }}
         onPointerDown={(e) => {
           if (e.button || (e.target as Element).closest('button, span')) return
-          const el = e.currentTarget
-          pull.current = { id: t.id, x: e.clientX, at: e.timeStamp, el }
-          el.setPointerCapture(e.pointerId)
-          el.classList.add('held')
+          pull.current = { id: t.id, x: e.clientX, at: e.timeStamp, el: e.currentTarget }
         }} onPointerMove={move} onPointerUp={letGo} onPointerCancel={letGo}>
         <div>
-          <Icon key={t.n} name={t.bad ? 'triangle-alert' : 'check'} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
+          <Icon key={t.n} name={t.icon ?? (t.bad ? 'triangle-alert' : 'check')} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
           {t.action && <button type="button" class="do" onClick={() => { t.action!.run(); drop(t.id) }}>{t.action.label}</button>}
           <button type="button" class="off" aria-label="Dismiss" onClick={() => drop(t.id)}><Icon name="x" /></button>
         </div>

@@ -35,8 +35,10 @@ export function hold(near: Element, cursor: string): () => void {
   const sheet = document.createElement('div')
   sheet.className = 'held'
   sheet.style.cursor = cursor
-  near.closest('.sk')!.append(sheet)
-  return () => sheet.remove()
+  // Only once it moves: laid down on the press, it took the second press of a double click away from what is under it.
+  const lay = () => near.closest('.sk')?.append(sheet)
+  addEventListener('pointermove', lay, { once: true })
+  return () => { removeEventListener('pointermove', lay); sheet.remove() }
 }
 
 export interface MenuItem {

@@ -163,8 +163,8 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
         {ran.value.length > 1 && <Choose label="Result" now={pick.value} set={(i) => (pick.value = i)} of={ran.value.map((x, i) => [`${i + 1}. ${line(x.sql)}`, i] as const)}>{`${r?.error ? 'Error' : 'Result'} ${pick.value + 1} of ${ran.value.length}`}</Choose>}
         {r?.result && <span class="num">{result && <>{result.more && 'First '}{plural(result.rows.length, 'row')} · </>}{r.result.durationMs < 1000 ? `${r.result.durationMs} ms` : `${(r.result.durationMs / 1000).toFixed(1)} s`}</span>}
         {busy.value ? <span>Running</span> : !r && <span>{runs} runs the statement the cursor is in</span>}
-        {info.value?.readonly && <span class="badge"><Icon name="lock" />Read-only</span>}
         <span class="gap" />
+        {info.value?.readonly && <span class="ro"><Icon name="lock" />Read-only</span>}
         {result && <div class="seg" role="tablist" aria-label="Result as">{([['Table', 'table'], ['JSON', 'json'], ...(plots(result) ? [['Chart', 'chart'] as const] : [])] as const).map(([l, v]) => <button key={l} type="button" role="tab" aria-selected={as.value === v} onClick={() => (as.value = v)}>{l}</button>)}</div>}
         {result && <Btn icon="download" label="Export the result" onClick={(e) => menuUnder(e, () => FORMATS.map((f) => ({ label: f.label, run: () => { const x = out(result, f.id, result.rows); download(`${tab.title}.${x.w.ext}`, [x.text], x.w.type) } })))} />}
       </footer>

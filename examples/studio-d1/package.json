@@ -9,7 +9,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "stroke-studio": "^0.2.1"
+    "stroke-studio": "^0.2.2"
   },
   "devDependencies": {
     "wrangler": "^4.166.0"

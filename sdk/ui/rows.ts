@@ -104,7 +104,7 @@ export class Rows {
   /** Why it can't be edited, for the person to read. */
   get why(): string {
     if (this.editable) return ''
-    if (!api.canEdit) return 'Read-only'
+    if (!api.canEdit) return 'This studio can only read'
     if (this.table?.kind === 'view') return 'A view, so read-only'
     return 'No primary key, so rows can only be changed with SQL'
   }

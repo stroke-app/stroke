@@ -46,6 +46,8 @@
   & kbd { font: inherit; font-size: var(--xs); color: var(--faint); white-space: nowrap; }
   /* Where a value is picked: a menu opens under it. */
   & .choose { display: inline-flex; align-items: center; justify-content: space-between; gap: 5px; height: 26px; padding: 0 6px 0 9px; border-radius: var(--r); background: var(--fill); white-space: nowrap; flex: none; max-width: 320px; & > span { overflow: hidden; text-overflow: ellipsis; } & .i { width: 12px; color: var(--faint); } &:hover { --faint: var(--dim); background: var(--fill2); } }
+  /* Said once, at the end of a footer, as quiet as the rest of it. */
+  & .ro { display: inline-flex; align-items: center; gap: 5px; flex: none; white-space: nowrap; & .i { width: 12px; } &:is(button):hover { color: var(--text); } }
   & .badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 5px; border-radius: 10px; background: var(--fill); color: var(--dim); font-size: var(--xs); font-weight: 500; flex: none; & .i { width: 12px; } &:is(button):hover { background: var(--fill2); color: var(--text); } }
   & h2 { font-size: var(--fs); font-weight: 600; }
   & h3 { font-size: var(--xs); font-weight: 500; color: var(--faint); padding: 14px 8px 4px; }
@@ -90,6 +92,8 @@
   }
   & main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; position: relative; }
   & .app > main { overflow: hidden; background: var(--bg); }
+  /* The edge a panel is made wider by. */
+  & .size { position: absolute; inset-block: 0; inset-inline-end: -6px; width: 12px; cursor: col-resize; z-index: 6; touch-action: none; outline: 0; &::after { content: ''; position: absolute; inset: 12px 5px; border-radius: 2px; background: var(--faint); opacity: 0; transition: opacity .15s; } &:is(:hover, :focus-visible, :active)::after { opacity: 1; } }
   & .side {
     position: relative; display: flex; flex-direction: column; flex: none; min-height: 0; contain: layout style; z-index: 1;
     & header { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px; flex: none; & a { display: flex; padding: 6px; border-radius: var(--r); &:hover { background: var(--fill); } } & .shut { display: none; } }
@@ -126,10 +130,9 @@
     & .cols { list-style: none; margin: 1px 0 5px 14px; padding: 0 0 0 7px; border-inline-start: 1px solid var(--line); & li { display: flex; align-items: center; gap: 7px; height: 23px; padding: 0 6px; color: var(--dim); font-size: var(--sm); } & .i { width: 11px; height: 11px; color: var(--faint); &.pk { color: var(--n); } } & span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { margin-inline-start: auto; padding-inline-start: 8px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 45%; flex: none; } }
     & nav > button { content-visibility: auto; contain-intrinsic-height: var(--item); }
     & .acts > button { font-weight: 500; }
-    & .foot { display: flex; align-items: center; gap: 4px; flex: none; padding: 6px 8px 8px; & > button:not(.b) { width: auto; } & .b { color: var(--faint); &:hover { color: var(--text); } } }
+    & .foot { display: flex; align-items: center; gap: 4px; flex: none; height: 34px; padding: 0 8px; & > button:not(.b) { width: auto; } & .b { color: var(--faint); &:hover { color: var(--text); } } }
     & .ghost { display: flex; align-items: center; gap: 10px; height: var(--item); padding: 0 8px; & i { height: 8px; border-radius: 4px; background: var(--fill2); animation: sk-wait 1.6s ease-in-out infinite; &:first-child { width: 13px; height: 13px; } } &:nth-child(2n) i { animation-delay: .2s; } }
     /* Wider than it looks, so it is easy to take hold of. */
-    & .size { position: absolute; inset-block: 0; inset-inline-end: -6px; width: 12px; cursor: col-resize; z-index: 6; touch-action: none; outline: 0; &::after { content: ''; position: absolute; inset: 12px 5px; border-radius: 2px; background: var(--faint); opacity: 0; transition: opacity .15s; } &:is(:hover, :focus-visible, :active)::after { opacity: 1; } }
   }
   &[data-look~='uncounted'] .side nav small { display: none; }
   & .tabs { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 7px; flex: none; }
@@ -278,13 +281,14 @@
 
   /* One row */
   & .inspect {
-    width: 300px; flex: none; display: flex; flex-direction: column; overflow: hidden; background: var(--side-bg);
+    position: relative; max-width: calc(100% - 200px); flex: none; display: flex; flex-direction: column; background: var(--side-bg);
+    & > .size { inset-inline: -6px auto; }
     & header { display: flex; align-items: center; height: 35px; padding: 0 5px 0 14px; flex: none; & b { font-weight: 600; } }
     & > .quiet { padding: 4px 16px; }
     & .fields { overflow: hidden auto; padding: 0 8px 16px; display: flex; flex-direction: column; gap: 2px; }
     /* The name beside its value, and above it when that is a document. */
     & .f {
-      position: relative; display: grid; grid-template-columns: 96px minmax(0, 1fr); flex: none; border-radius: var(--r);
+      position: relative; display: grid; grid-template-columns: minmax(88px, 34%) minmax(0, 1fr); flex: none; border-radius: var(--r);
       & > b { padding: 5px 4px 5px 6px; font: var(--fs)/18px var(--sans); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       & .box { padding: 5px 8px; line-height: 18px; background: none; }
       &:not(.tall) .box { resize: none; }
@@ -463,18 +467,18 @@
 
   /* Above the bar with Save in it, never over it. */
     & .toasts {
-    --ink: var(--bg); --in: color-mix(in srgb, var(--bg) 66%, var(--text)); position: fixed; z-index: 60; right: 16px; bottom: 48px; width: 0; height: 0;
-    /* A solid bar in the color of the text. The box is moved and sized, and what is in it keeps its own size. */
+    --ink: var(--text); --in: var(--dim); position: fixed; z-index: 60; right: 16px; bottom: 48px; width: 0; height: 0;
+    /* As calm as a menu. The box is moved and sized, and what is in it keeps its own size. */
     & > div {
-      position: absolute; right: 0; bottom: 0; width: var(--w); height: var(--h); overflow: hidden; border-radius: min(var(--r), 4px); background: var(--text); color: var(--ink); box-shadow: 0 8px 24px -8px var(--shade); touch-action: pan-y; cursor: default; transform-origin: 50% 100%;
+      position: absolute; right: 0; bottom: 0; width: var(--w); height: var(--h); overflow: hidden; border-radius: min(var(--r), 4px); background: var(--pop); color: var(--ink); box-shadow: 0 12px 32px -8px var(--shade), 0 2px 8px var(--shade); touch-action: pan-y; cursor: default; transform-origin: 50% 100%;
       transform: translateY(var(--y)); transition: transform .28s var(--out), width .28s var(--out), height .28s var(--out), translate .2s var(--out), opacity .2s, background-color .2s;
       @starting-style { opacity: 0; transform: translateY(6px) scale(.98); }
       & > div { position: absolute; right: 0; bottom: 0; display: flex; align-items: flex-start; width: max-content; max-width: min(400px, calc(100vw - 32px)); padding: 7px 5px 7px 12px; transition: opacity .15s; }
-      &.held { transition: none; }
+      &.pulled { transition: none; }
     }
     /* The space between two belongs to them, or the pointer would leave on its way from one to the next. */
     &.open > div { overflow: visible; &::after { content: ''; position: absolute; inset: -6px 0 100%; } }
-    &:not(.open) > .back { width: var(--fw); height: var(--fh); transform: translateY(calc(var(--i) * -6px)) scale(calc(1 - var(--i) * .05)); background: color-mix(in srgb, var(--text) calc(100% - var(--i) * 22%), var(--bg)); & > div { opacity: 0; } }
+    &:not(.open) > .back { width: var(--fw); height: var(--fh); transform: translateY(calc(var(--i) * -6px)) scale(calc(1 - var(--i) * .05)); background: color-mix(in srgb, var(--pop) calc(100% - var(--i) * 30%), var(--bg)); & > div { opacity: 0; } }
     &:not(.open) > .deep { opacity: 0; pointer-events: none; }
     & > .gone { opacity: 0; pointer-events: none; transition-duration: .18s; }
     & .i { flex: none; margin: 3px 9px 0 0; width: 14px; height: 14px; }
@@ -507,7 +511,7 @@
   @media (max-width: 860px) { & .door > aside { display: none; } }
   @media (max-width: 720px) {
     & .app { & .side { position: fixed; inset: 0 48px 0 0; width: auto !important; z-index: 40; background: var(--side-bg); box-shadow: 0 0 60px var(--shade); & .shut { display: inline-flex; } } }
-    & .inspect { position: absolute; inset: 0; z-index: 7; width: auto; }
+    & .inspect { position: absolute; inset: 0; z-index: 7; width: auto !important; max-width: none; & > .size { display: none; } }
     & dialog.dress { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); width: calc(100vw - 16px); height: calc(100dvh - 16px); & nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; border: 0; } & .all { padding: 16px 12px 32px; } & .set { flex-wrap: wrap; & > div { flex-basis: 100%; } } & .themes { grid-template-columns: 1fr 1fr; } }
     & footer .wide, & .t .dim { display: none; }
     & .tools:has(.find-rows) { flex-wrap: wrap; height: auto; row-gap: 8px; padding-block: 10px; }
