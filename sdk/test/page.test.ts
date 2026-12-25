@@ -19,7 +19,8 @@ const sqlOf = async (p: any, view = '.view:not([hidden]) ') => { const e = p.loc
 const fillSql = async (p: any, e: any, text: string) => { await e.click(); await p.keyboard.press('Control+KeyA'); await p.waitForTimeout(30); await p.keyboard.insertText(text) }
 const textOf = (e: any): Promise<string> => e.evaluate((x: any) => [...x.querySelectorAll('.cm-line')].map((l: any) => l.textContent).join('\n'))
 
-describe('page', { skip: !lib, concurrency: 4 }, () => {
+// WebKit draws every page in one process and without a graphics card here: with four large ones at once, a frame took seconds.
+describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
   let browser: any
   const servers: Server[] = []
   before(async () => {
@@ -1031,6 +1032,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     assert.deepEqual(await p.locator('[data-id="t:main.users"] .text a').evaluateAll((a: HTMLAnchorElement[]) => a.map((x) => x.href)), ['https://example.com/'])
     await p.click('.acts >> text=Diagram')
     await p.waitForSelector('.diagram .node')
+    // 306 tables on the screen for the first time: WebKit takes more than half a second for that frame, and a click before it finds nothing in place.
+    await eventually(async () => assert.ok(await p.evaluate(() => new Promise<number>((ok) => requestAnimationFrame((a) => requestAnimationFrame((b) => ok(b - a))))) < 100))
     await p.click('.side nav >> text=users')
     await eventually(async () => assert.equal(await p.locator('.book').isVisible(), true))
     await done()
