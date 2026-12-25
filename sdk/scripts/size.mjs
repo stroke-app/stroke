@@ -31,9 +31,10 @@ console.log('server, to start'.padEnd(22), kb(server))
 // And to 80 for the diagram that moves under the hand, the start page of the console, and nested rules written out, which cost 1 KB and make styling three times as fast.
 // The server's went to 24 for Neon, PlanetScale, `mariadb`, Durable Objects, the ORMs, and plugins.
 // And to 92 for the panel under the rows, JSON that folds, menus in menus, pinned columns, and charts with several series.
+// And to 94 for phones: a drawer, menus from the bottom edge, long presses, and two fingers on the diagram.
 // The SQL editor is a file of its own, loaded after the page.
 // What agents ask for is a file of its own, loaded the first time one asks.
 // Its typefaces are 46 KB more, in a file of their own that a site with others doesn't load.
-const over = [['server', server, 24 * 1024], ['page', page, 92 * 1024]].filter(([, n, max]) => n > max)
+const over = [['server', server, 24 * 1024], ['page', page, 94 * 1024]].filter(([, n, max]) => n > max)
 for (const [what, n, max] of over) console.error(`${what} is ${kb(n).trim()}, over its limit of ${kb(max).trim()}`)
 process.exit(over.length ? 1 : 0)

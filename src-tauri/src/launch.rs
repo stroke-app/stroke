@@ -70,12 +70,12 @@ fn studio_base() -> String {
             return u.trim().trim_end_matches('/').to_string();
         }
     }
-    "https://stroke.click/studio".to_string()
+    "https://studio.stroke.click/".to_string()
 }
 
 /// `stroke://studio?relay=<room>&key=<key>[&open=<schema.table>]`: a shared web
 /// studio (what `npx strokedb --share` and its MCP server print for an AI agent
-/// on another machine). Returns the stroke.click page to open, built here from
+/// on another machine). Returns the studio.stroke.click page to open, built here from
 /// checked parts: a link can only ever point a window at the studio itself.
 pub fn parse_studio_link(link: &str) -> Option<String> {
     let url = Url::parse(link.trim()).ok()?;
@@ -205,7 +205,7 @@ mod tests {
         let room = "AbCdEfGhIjKlMnOpQrStUv";
         let key = "k".repeat(43);
         let page = parse_studio_link(&format!("stroke://studio?relay={room}&key={key}&open=public.users")).unwrap();
-        assert_eq!(page, format!("https://stroke.click/studio#relay={room}&key={key}&open=public.users"));
+        assert_eq!(page, format!("https://studio.stroke.click/#relay={room}&key={key}&open=public.users"));
         assert!(parse_studio_link(&format!("stroke-nightly:studio?relay={room}&key={key}")).is_some());
     }
 

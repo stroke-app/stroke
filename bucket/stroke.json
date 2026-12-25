@@ -1,5 +1,5 @@
 {
-  "version": "3.11.0",
+  "version": "3.11.1",
   "description": "Fast desktop database client for PostgreSQL, MySQL, SQLite, and Cloudflare D1",
   "homepage": "https://github.com/stroke-app/stroke",
   "license": {
@@ -8,8 +8,8 @@
   },
   "architecture": {
     "64bit": {
-      "url": "https://github.com/stroke-app/stroke/releases/download/v3.11.0/stroke_3.11.0_x64-setup.exe#/dl.7z",
-      "hash": "bd0ce6b18ee5f748bb8571a5bd60e7b06dee8ea973f2a692dcc8acdfb186f0d0"
+      "url": "https://github.com/stroke-app/stroke/releases/download/v3.11.1/stroke_3.11.1_x64-setup.exe#/dl.7z",
+      "hash": "5f1fbf3e87e001ad120d38b96f4a40e73f6229880dc98b964537426be75a4efb"
     }
   },
   "bin": "Stroke.exe",

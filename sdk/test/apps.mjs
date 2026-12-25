@@ -91,7 +91,7 @@ const APPS = {
     dev: ['tsx', '--env-file=.env', 'src/server.ts'], start: ['tsx', 'src/server.ts'],
   },
   hono: {
-    deps: ['hono@4', '@hono/node-server', '@types/node', 'tsx@4'],
+    deps: ['hono@5', '@hono/node-server', '@types/node', 'tsx@4'],
     files: { 'src/server.ts': `import { serve } from '@hono/node-server'\nimport { Hono } from 'hono'\nimport { studio as mount } from 'stroke-studio/hono'\nimport { studio } from './studio.js'\n\nconst app = new Hono()\napp.all('/studio/*', mount(studio))\nserve({ fetch: app.fetch, port: Number(process.env.PORT) })` },
     dev: ['tsx', '--env-file=.env', 'src/server.ts'], start: ['tsx', 'src/server.ts'],
   },

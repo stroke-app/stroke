@@ -5,6 +5,8 @@ import { useLayoutEffect, useRef } from 'preact/hooks'
 import { MARK } from '../src/mark.ts'
 import { ICONS, type IconName } from './icons.ts'
 
+/** A finger on a small screen: menus come up from the bottom edge. */
+const phone = matchMedia('(max-width: 720px) and (pointer: coarse)')
 export const isMac: boolean = /Mac|iPhone|iPad/.test(navigator.platform)
 /** `Mod+K` as this keyboard writes it. */
 export const keys = (combo: string): string => combo.replace('Mod', isMac ? '⌘' : 'Ctrl').replace('Shift', isMac ? '⇧' : 'Shift').replace('Alt', isMac ? '⌥' : 'Alt').replaceAll('+', isMac ? '' : '+')
@@ -35,8 +37,10 @@ export function hold(near: Element, cursor: string): () => void {
   const sheet = document.createElement('div')
   sheet.className = 'held'
   sheet.style.cursor = cursor
-  near.closest('.sk')!.append(sheet)
-  return () => sheet.remove()
+  // Only once it moves: laid down on the press, it took the second press of a double click away from what is under it.
+  const lay = () => near.closest('.sk')?.append(sheet)
+  addEventListener('pointermove', lay, { once: true })
+  return () => { removeEventListener('pointermove', lay); sheet.remove() }
 }
 
 export interface MenuItem {
@@ -87,7 +91,7 @@ export function Ghosts({ columns = [] }: { columns?: { name: string; type: strin
 
 const typed = signal('')
 /** The entry whose own menu is open beside it, and where. */
-const beside = signal<{ of: number; x: number; y: number; left: number; items: MenuEntry[]; keys: boolean } | null>(null)
+const beside = signal<{ of: number; x: number; y: number; left: number; label: string; items: () => MenuEntry[]; keys: boolean } | null>(null)
 
 export function Menu(): JSX.Element | null {
   const m = menu.value
@@ -104,7 +108,7 @@ export function Menu(): JSX.Element | null {
     const { width, height } = e.getBoundingClientRect()
     e.style.left = `${Math.max(6, Math.min(m.x, innerWidth - width - 6))}px`
     e.style.top = `${Math.max(6, Math.min(m.up ? m.y - height : m.y, innerHeight - height - 6))}px`
-    ;(e.querySelector<HTMLElement>('input') ?? e.querySelector<HTMLElement>('[aria-checked=true]') ?? entries(e)[0])?.focus({ preventScroll: true })
+    ;((phone.matches ? null : e.querySelector<HTMLElement>('input')) ?? e.querySelector<HTMLElement>('[aria-checked=true]') ?? entries(e)[0])?.focus({ preventScroll: true })
     // On the window: a menu opened with the mouse may not get the focus, and has to close on Escape anyway.
     const down = (k: KeyboardEvent) => press.current(k)
     addEventListener('keydown', down, true)
@@ -130,7 +134,7 @@ export function Menu(): JSX.Element | null {
   const unfold = (n: number, by: HTMLElement, i: MenuItem, keyed = false) => {
     const b = by.getBoundingClientRect()
     const o = box.current!.getBoundingClientRect()
-    beside.value = { of: n, x: o.right, left: o.left, y: b.top, items: i.more!(), keys: keyed }
+    beside.value = { of: n, x: o.right, left: o.left, y: b.top, label: i.label, items: i.more!, keys: keyed }
   }
   press.current = (e) => {
     const k = e.key
@@ -153,6 +157,8 @@ export function Menu(): JSX.Element | null {
       <button key={n} type="button" role={i.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={i.checked} aria-haspopup={i.more ? 'menu' : undefined} aria-expanded={i.more ? s?.of === n && !deep : undefined} disabled={i.off} class={i.bad ? 'bad' : ''} tabIndex={-1}
         onMouseEnter={(e) => {
           const by = e.currentTarget
+          // A finger has no place to rest: it presses.
+          if (phone.matches) return
           if (!m.search) by.focus({ preventScroll: true })
           if (deep) return clearTimeout(wait.current)
           // A moment, so that going over to the open one past its neighbours doesn't close it.
@@ -174,7 +180,7 @@ export function Menu(): JSX.Element | null {
           {!items.length && <p>Nothing matches.</p>}
         </div>
       </div>
-      {s && <div ref={second} class="menu" role="menu"><div class="items">{list(s.items, true)}</div></div>}
+      {s && <div ref={second} class="menu" role="menu">{phone.matches && <button type="button" class="back" onClick={() => (beside.value = null)}><Icon name="chevron-left" />{s.label}</button>}<div class="items">{list(s.items(), true)}</div></div>}
     </div>
   )
 }

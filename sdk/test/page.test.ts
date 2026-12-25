@@ -480,6 +480,45 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     await done()
   })
 
+  it('makes the row details wider, and walks the rows from there', async () => {
+    const { p, cell, ready, done, view } = await open('?table=users')
+    await ready()
+    await (await cell(2, 'name')).click()
+    await p.keyboard.press('Space')
+    const pane = p.locator(`${view}.inspect`)
+    const wide = async () => Math.round((await pane.boundingBox())!.width)
+    assert.equal(await wide(), 300)
+    const at = (await pane.boundingBox())!
+    await p.mouse.move(at.x, at.y + 200)
+    await p.mouse.down()
+    await p.mouse.move(at.x - 120, at.y + 210, { steps: 4 })
+    await p.mouse.up()
+    assert.equal(await wide(), 420)
+    await p.locator(`${view}.inspect header`, { hasText: 'Row 2' }).waitFor()
+    await pane.getByLabel('Row below').click()
+    await p.locator(`${view}.inspect header`, { hasText: 'Row 3' }).waitFor()
+    await pane.getByLabel('Row above').click()
+    await pane.getByLabel('Row above').click()
+    await p.locator(`${view}.inspect header`, { hasText: 'Row 1' }).waitFor()
+    assert.equal(await pane.getByLabel('Row above').isDisabled(), true)
+    // Kept, and back to its usual width with two presses.
+    await p.reload()
+    await ready()
+    assert.equal(await wide(), 420)
+    await pane.locator('.size').dblclick({ position: { x: 5, y: 200 } })
+    await eventually(async () => assert.equal(await wide(), 300))
+    await pane.locator('.size').press('ArrowLeft')
+    await eventually(async () => assert.equal(await wide(), 316))
+    // The sidebar the same way.
+    const side = p.locator('.side')
+    const w = async () => Math.round((await side.boundingBox())!.width)
+    await side.locator('.size').press('ArrowRight')
+    await eventually(async () => assert.equal(await w(), 256))
+    await side.locator('.size').dblclick({ position: { x: 5, y: 200 } })
+    await eventually(async () => assert.equal(await w(), 240))
+    await done()
+  })
+
   it('edits in the row details', async () => {
     const { p, cell, shows, ready, done } = await open('?table=users')
     await ready()
@@ -750,6 +789,17 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     await eventually(async () => { const [a, b] = await tops(); assert.ok(b! > a! - 20 && b! < a! + 10, `folded: ${a} ${b}`) })
     const at = (await all.first().boundingBox())!
     await rest(p, at.x + 12, at.y + 12, async () => { const [a, b] = await tops(); assert.ok(b! < a! - 30, `open: ${a} ${b}`) })
+    // A press leaves it where it is, and one that pulls takes it along.
+    const lies = async () => { const b = (await all.first().boundingBox())!; return [b.x, b.y, b.width, b.height].map(Math.round) }
+    const before = await lies()
+    await p.mouse.down()
+    assert.deepEqual(await lies(), before, 'pressed')
+    const q = (await all.first().boundingBox())!
+    await p.mouse.move(q.x + 42, q.y + 12, { steps: 3 })
+    await eventually(async () => { const by = await lies(); assert.ok(by[0]! > before[0]! + 10 && by[0]! < before[0]! + 45 && by[1] === before[1] && by[2] === before[2] && by[3] === before[3], `pulled: ${before} ${by}`) })
+    await p.mouse.move(q.x + 12, q.y + 12, { steps: 3 })
+    await p.mouse.up()
+    await eventually(async () => assert.deepEqual(await lies(), before))
     await p.waitForTimeout(3600)
     assert.equal(await all.count(), 2, 'they stay under the pointer')
     await all.last().getByLabel('Dismiss').click()
@@ -954,7 +1004,7 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
   it('shows what can not be edited, and why', async () => {
     const a = await open('?table=nokey')
     await a.ready()
-    assert.match(await a.p.getAttribute(`${a.view}footer .badge`, 'title'), /No primary key/)
+    assert.match(await a.p.getAttribute(`${a.view}footer .ro`, 'title'), /No primary key/)
     await (await a.cell(1, 'v')).click()
     await a.p.keyboard.press('Delete')
     await a.shows(1, 'v', 'x')
@@ -962,6 +1012,11 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     const b = await open('?table=users', { auth: false })
     await b.ready()
     assert.match(await b.p.textContent(`${b.view}footer`), /Read-only/)
+    assert.equal(await b.p.locator('text=Read-only').count(), 1, 'said once')
+    // The sidebar ends in line with the footer.
+    const mid = (q: string) => b.p.locator(q).evaluate((e: Element) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2 })
+    const [side, foot] = [await mid('.side .foot [aria-label=Settings]'), await mid(`${b.view}footer .ro`)]
+    assert.ok(Math.abs(side - foot) <= 1, `${side} and ${foot}`)
     assert.equal(await b.p.locator('[title="Add a row"]').count(), 0)
     await b.done()
   })
@@ -1038,6 +1093,79 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     await p.click(`${view}[data-id="t:main.posts"] >> text=Open`)
     await ready()
     assert.equal(await p.textContent('.strip [aria-selected=true]'), 'posts')
+    await done()
+  })
+
+  it('fits a phone', async () => {
+    const { p, cell, ready, done, view } = await open('?table=users', { auth: false }, { viewport: { width: 390, height: 760 }, hasTouch: true, ...(kind !== 'firefox' && { isMobile: true }) })
+    await ready()
+    const inside = async (what: string) => {
+      const out = await p.evaluate(() => [...document.querySelectorAll<HTMLElement>('.sk button, .sk input')].filter((e) => { const b = e.getBoundingClientRect(); return b.width && b.right > innerWidth + 1 && !e.closest('.strip, .find-rows, .grid, .dress nav, .view[hidden]') }).map((e) => e.getAttribute('aria-label') ?? e.textContent))
+      assert.deepEqual(out, [], `off the edge ${what}`)
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
+    }
+    await inside('of the rows')
+    const side = p.locator('.side')
+    const toggle = p.locator('.tabs [aria-label*="sidebar"]')
+    assert.equal(await side.isVisible(), false)
+    await toggle.click()
+    await eventually(async () => assert.equal((await side.boundingBox())!.x, 0))
+    // Beside it, a press puts it away. So does a table that is picked.
+    await p.mouse.click(375, 400)
+    await eventually(async () => assert.equal(await side.isVisible(), false))
+    await toggle.click()
+    await p.locator('.side nav button', { hasText: 'posts' }).click()
+    await eventually(async () => assert.equal(await side.isVisible(), false))
+    await ready()
+    // One press that lasts asks for the menu, once.
+    const hold = async (l: any) => {
+      await l.evaluate((e: HTMLElement) => { const b = e.getBoundingClientRect(); e.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true, clientX: b.x + 20, clientY: b.y + 8 })) })
+      await p.locator('.menu').first().waitFor()
+      await l.evaluate((e: HTMLElement) => e.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', isPrimary: true })))
+    }
+    await hold(await cell(2, 'user_id'))
+    await p.locator('.menu [role=menuitem]', { hasText: 'Row details' }).click()
+    const row = p.locator(`${view}.inspect`)
+    assert.equal(Math.round((await row.boundingBox())!.width), 390)
+    await inside('of the row')
+    await row.getByLabel('Close').click()
+    await p.locator(`${view}[aria-label=More]`).click()
+    await p.locator('.menu [role=menuitem]', { hasText: 'Columns' }).click()
+    await p.locator('.menu [role=menuitemcheckbox]', { hasText: 'title' }).click()
+    await eventually(async () => assert.deepEqual(await p.locator(`${view}.gh .gc b`).allTextContents(), ['id', 'user_id']))
+    await p.keyboard.press('Escape')
+    // A window that was narrow for a while changes nothing about a wide one.
+    await p.setViewportSize({ width: 1280, height: 760 })
+    await eventually(async () => assert.equal(await side.isVisible(), true))
+    assert.equal(await row.count(), 0)
+    await done()
+  })
+
+  it('takes two taps, and two fingers', { skip: !chromium }, async () => {
+    const { p, cell, ready, done, view } = await open('?table=users', undefined, { viewport: { width: 390, height: 760 }, hasTouch: true, isMobile: true })
+    await ready()
+    const name = await cell(2, 'name')
+    await name.tap()
+    await name.tap()
+    assert.equal(await p.locator(`${view}.edit`).inputValue(), 'user 2')
+    await p.keyboard.press('Escape')
+    await p.tap('.tabs [aria-label*="sidebar"]')
+    await p.locator('.side .acts button', { hasText: 'Diagram' }).tap()
+    await p.waitForSelector(`${view}.node`)
+    const cdp = await p.context().newCDPSession(p)
+    const fingers = (type: string, by?: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: by === undefined ? [] : [{ x: 190 - by, y: 400, id: 0 }, { x: 200 + by, y: 400, id: 1 }] })
+    const size = async () => parseInt(await p.locator(`${view}.zoom .num`).textContent())
+    // The diagram fits itself once it knows its size, and a pinch before that is undone.
+    let was = 0
+    await eventually(async () => {
+      const before = await size()
+      await p.waitForTimeout(150)
+      assert.equal((was = await size()), before)
+    })
+    await fingers('touchStart', 40)
+    for (const by of [50, 60, 75]) await fingers('touchMove', by)
+    await fingers('touchEnd')
+    await eventually(async () => assert.ok(Math.abs((await size()) / was - 160 / 90) < 0.15, `${was} to ${await size()}`))
     await done()
   })
 

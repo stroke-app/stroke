@@ -28,9 +28,10 @@ export function Peek({ of, close }: { of: Peeked; close: () => void }): JSX.Elem
     const h0 = box.current!.offsetHeight
     const room = box.current!.parentElement!.clientHeight - 120
     const move = (m: PointerEvent) => { need.value = 0; high.value = Math.max(LEAST, Math.min(room, h0 + y0 - m.clientY)) }
-    const up = () => { free(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); write(`${host.store}:peek`, high.value) }
+    const up = () => { free(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); write(`${host.store}:peek`, high.value) }
     addEventListener('pointermove', move)
     addEventListener('pointerup', up)
+    addEventListener('pointercancel', up)
   }
   return <section class="peek" ref={box} aria-label="Preview" style={{ height: `${of.kind === 'rows' && need.value ? Math.min(need.value, high.value) : high.value}px` }}>
     <div class="grip" role="separator" aria-orientation="horizontal" onPointerDown={drag} />

@@ -1,4 +1,5 @@
 /** What the page is showing. One studio per page, so plain module state. */
+import type { IconName } from './icons.ts'
 import { batch, computed, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals'
 import type { Look } from '../src/look.ts'
 import type { Column, ErrorBody, Filter, Info, SchemaTable, Sort } from '../src/protocol.ts'
@@ -75,6 +76,8 @@ export interface Settings {
   sidebar: boolean
   side: number
   inspector: boolean
+  /** Width of the row panel. */
+  row: number
   /** Rows on a page. 0 is one long list that loads as it is scrolled. */
   page: number
   /** Which agent the reference says how to set up. */
@@ -82,12 +85,42 @@ export interface Settings {
   /** Whose code the reference shows. */
   client?: string
 }
-const DEFAULTS: Settings = { look: {}, sidebar: true, side: 240, inspector: false, page: 100 }
+const DEFAULTS: Settings = { look: {}, sidebar: true, side: 240, inspector: false, row: 300, page: 100 }
 export const settings: Signal<Settings> = signal(DEFAULTS)
+/**
+ * The studio is as narrow as a phone. Then the sidebar and the row lie over the page, closed to begin
+ * with, and whether they are open is not kept: a narrow window must not change what a wide one shows.
+ */
+export const slim: Signal<boolean> = signal(false)
+const wide = signal(1280)
+const drawer = signal(false)
+const sheet = signal(false)
+export const showSide = (on = !open.value): void => { slim.value ? (drawer.value = on) : set({ sidebar: on }) }
+export const showRow = (on = !inspector.value): void => { slim.value ? (sheet.value = on) : set({ inspector: on }) }
+/** Something was picked: what lay over the page goes away. */
+const tuck = () => { drawer.value = sheet.value = false }
+/** Keeps an eye on how wide the studio is, which is not how wide the window is when it is part of a page. */
+export function measure(root: HTMLElement): () => void {
+  const look = () => {
+    const w = root.clientWidth
+    if (!w) return
+    wide.value = w
+    slim.value = w <= 720
+  }
+  look()
+  const o = new ResizeObserver(look)
+  o.observe(root)
+  const stop = effect(() => {
+    root.classList.toggle('slim', slim.value)
+    root.classList.toggle('snug', slim.value || wide.value - (open.value ? side.value : 0) <= 700)
+  })
+  return () => { stop(); o.disconnect(); root.classList.remove('slim', 'snug') }
+}
 /** Only what the frame of the page needs: any other setting may change without drawing all of it. */
-export const open: ReadonlySignal<boolean> = computed(() => settings.value.sidebar)
+export const open: ReadonlySignal<boolean> = computed(() => slim.value ? drawer.value : settings.value.sidebar)
 export const side: ReadonlySignal<number> = computed(() => settings.value.side)
-export const inspector: ReadonlySignal<boolean> = computed(() => settings.value.inspector)
+export const inspector: ReadonlySignal<boolean> = computed(() => slim.value ? sheet.value : settings.value.inspector)
+export const rowWide: ReadonlySignal<number> = computed(() => settings.value.row)
 export const paging: ReadonlySignal<number> = computed(() => settings.value.page)
 export function set(patch: Partial<Settings>): void {
   settings.value = { ...settings.value, ...patch }
@@ -118,16 +151,13 @@ export function findRef(ref: string): SchemaTable | undefined {
 }
 export const keyOf = (columns: Column[]): string[] => columns.filter((c) => c.primaryKey).map((c) => c.name)
 
-/** A phone: the sidebar covers the page, so it goes away once something is picked. */
-const narrow = () => innerWidth <= 720
-
 /** Where the reference is asked to go. A new object each time, so asking twice goes twice. Without an id, the top. */
 export const goal: Signal<{ id: string } | null> = signal(null)
 /** The diagram is open in place of the reference. */
 export const drawn: Signal<boolean> = signal(false)
 const go = (id: string) => batch(() => { drawn.value = false; activeId.value = id; goal.value = { id } })
 export function openReference(t?: SchemaTable): void {
-  if (narrow() && settings.value.sidebar) set({ sidebar: false })
+  tuck()
   const id = t ? idOf(t.schema, t.name) : ''
   if (host.reference) return go(id)
   batch(() => {
@@ -139,7 +169,7 @@ export function openReference(t?: SchemaTable): void {
 
 /** `behind` leaves the tab that is open in front. */
 export function openTable(s: string, n: string, view?: TableView, behind = false): void {
-  if (narrow() && settings.value.sidebar && !behind) set({ sidebar: false })
+  if (!behind) tuck()
   if (host.reference) return go(idOf(s, n))
   // A view of its own (rows that point at one row) gets its own tab.
   const id = view ? `${idOf(s, n)}?${JSON.stringify(view)}` : idOf(s, n)
@@ -149,6 +179,7 @@ export function openTable(s: string, n: string, view?: TableView, behind = false
   })
 }
 export function openSql(text = '', title?: string): void {
+  tuck()
   const n = tabs.value.filter((t) => t.kind === 'sql').length + 1
   const id = `q:${Date.now().toString(36)}`
   batch(() => {
@@ -157,8 +188,8 @@ export function openSql(text = '', title?: string): void {
   })
 }
 export function openDiagram(s: string): void {
+  tuck()
   if (host.reference) {
-    if (narrow() && settings.value.sidebar) set({ sidebar: false })
     return batch(() => { drawn.value = true; activeId.value = '' })
   }
   const id = `d:${s}`
@@ -169,6 +200,7 @@ export function openDiagram(s: string): void {
 }
 export const SHARED = 'q:shared'
 export function openShared(): void {
+  tuck()
   batch(() => {
     if (!tabs.value.some((t) => t.id === SHARED)) add({ id: SHARED, kind: 'sql', title: 'Shared console', shared: true })
     activeId.value = SHARED
@@ -243,7 +275,7 @@ export async function learnAll(): Promise<void> {
 }
 
 /* Toasts. `left` is how long it still has, `n` how often it was said, and `gone` that it is on its way out. */
-export interface Toast { id: number; text: string; detail?: string; bad?: boolean; action?: { label: string; run: () => void }; left: number; n: number; gone?: boolean }
+export interface Toast { id: number; text: string; detail?: string; icon?: IconName; bad?: boolean; action?: { label: string; run: () => void }; left: number; n: number; gone?: boolean }
 export const toasts: Signal<Toast[]> = signal([])
 let seq = 0
 /** The same thing said again is the same toast with its time back, and not one more. */
@@ -379,10 +411,11 @@ export function start(send: Transport, h: Host): void {
     unsaved.value = {}
     toasts.value = []
     overlay.value = null
+    tuck()
     dressing.value = ''
     drawn.value = false
     goal.value = null
     const kept = read<Partial<Settings>>(h.store, {})
-    settings.value = { ...DEFAULTS, ...kept, look: h.fixed ? {} : clean(kept.look), ...(narrow() ? { sidebar: false } : {}) }
+    settings.value = { ...DEFAULTS, ...kept, look: h.fixed ? {} : clean(kept.look) }
   })
 }

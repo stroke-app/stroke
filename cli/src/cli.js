@@ -195,7 +195,7 @@ export async function main(argv) {
         base: new URL(studio).origin,
         onStatus: (status, detail) => say(status === 'online' ? '  Sharing: online' : `  Sharing: ${detail ?? 'offline'}`),
       })
-      const shared = withTable(shareUrl({ studio, ...share }))
+      const shared = withTable(shareUrl(share))
       out.share = shared
       out.app = `stroke://studio?${new URLSearchParams({ relay: share.room, key: share.key, ...(openTable ? { open: openTable } : {}) })}`
       say(`\nShare link (Labs, ${values.write ? 'can edit' : 'read-only'}):\n  ${shared}\n\nIn the Stroke app:\n  ${out.app}\n\nAnyone with this link can ${values.write ? 'read and change' : 'read'} this database while this runs. It's\nend-to-end encrypted: the key is only in the link, stroke.click sees ciphertext.`)

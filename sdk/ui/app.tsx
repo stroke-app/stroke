@@ -12,7 +12,7 @@ import { Customize } from './customize.tsx'
 import { copyText, typed } from './export.ts'
 import { Import, pickFile } from './import.tsx'
 import { THEMES } from './look.ts'
-import { active, activeId, api, backward, close, forward, learn, travel, dressing, drop, failure, find as lookup, findRef, host, idOf, info, load, needsLogin, offline, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, drawn, openReference, set, settings, side, open as shown, signOut, tables, tabs, toast, toasts, touched, unsaved, write, type Tab } from './state.ts'
+import { active, activeId, api, backward, close, forward, learn, travel, dressing, drop, failure, find as lookup, findRef, host, idOf, info, load, needsLogin, offline, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, drawn, openReference, set, side, open as shown, showSide, signOut, tables, tabs, toast, toasts, touched, unsaved, write, type Tab } from './state.ts'
 import { TableTab } from './table.tsx'
 import { Reference } from './reference.tsx'
 import { first, forget, ready } from './rows.ts'
@@ -70,7 +70,7 @@ export function App(): JSX.Element {
       else if (document.querySelector('.sk dialog')) return
       else if (mod && e.key === ',' && !host.fixed) dress()
       else if (host.reference && e.altKey) return
-      else if (mod && e.code === 'KeyB' && !typing) set({ sidebar: !settings.value.sidebar })
+      else if (mod && e.code === 'KeyB' && !typing) showSide()
       else if (e.altKey && !mod && e.code === 'KeyN') api.has('query') && openSql()
       else if (e.altKey && !mod && e.code === 'KeyW') close(activeId.value)
       else if (e.altKey && !mod && /^Digit[1-9]$/.test(e.code)) { const t = tabs.value[Number(e.code[5]) - 1]; if (t) activeId.value = t.id }
@@ -78,7 +78,7 @@ export function App(): JSX.Element {
         const i = tabs.value.findIndex((t) => t.id === activeId.value) + (e.code === 'BracketRight' ? 1 : -1)
         activeId.value = tabs.value.at(i % tabs.value.length)?.id ?? ''
       } else if (e.key === '/' && !typing && !mod) {
-        set({ sidebar: true })
+        showSide(true)
         requestAnimationFrame(() => document.querySelector<HTMLElement>('.sk .side input')?.focus())
       } else if (e.key === '?' && !typing && (e.target as HTMLElement)?.getAttribute?.('role') !== 'grid') dressing.value = 'keys'
       else return
@@ -100,6 +100,7 @@ export function App(): JSX.Element {
     <>
       <div class={`app${shown.value ? '' : ' closed'}`}>
         <Side />
+        <div class="shade" onClick={() => showSide(false)} />
         <main>
           <h1 class="sr">{now ? label(now) : 'Studio'}</h1>
           {!host.reference && <Tabs />}
@@ -246,7 +247,7 @@ function Side() {
           {!host.home && <Mark />}
           <span><b>{name || '\u00a0'}</b><small>{i ? `${engine(i.version)}${i.shared ? ', shared with you' : i.host ? ` on ${i.host}` : ''}` : '\u00a0'}</small></span><Icon name="chevrons-up-down" />
         </button>
-        <Btn icon="x" class="shut" label="Close the sidebar" onClick={() => set({ sidebar: false })} />
+        <Btn icon="x" class="shut" label="Close the sidebar" onClick={() => showSide(false)} />
       </header>
       <label class="field"><Icon name="search" /><input autocomplete="off" placeholder="Search tables" aria-label="Find a table" value={find.value} spellcheck={false} onInput={(e) => (find.value = e.currentTarget.value)}
         onKeyDown={(e) => {
@@ -269,7 +270,6 @@ function Side() {
       <div class="foot">
         {!host.fixed && <button type="button" onClick={dress} title={`Settings (${keys('Mod+,')})`} aria-label="Settings"><Icon name="settings" /><span>Settings</span></button>}
         <span class="gap" />
-        {i?.readonly && <span class="badge"><Icon name="lock" />Read-only</span>}
         <Btn icon="keyboard" label="Keyboard shortcuts" combo="?" onClick={() => (dressing.value = 'keys')} />
       </div>
       <div class="size" role="separator" aria-orientation="vertical" aria-label="Width of the sidebar" aria-valuenow={side.value} aria-valuemin={WIDTH[0]} aria-valuemax={WIDTH[2]} tabIndex={0} onPointerDown={size} onKeyDown={sizeKey} onDblClick={() => set({ side: WIDTH[1] })} />
@@ -381,7 +381,7 @@ function Tabs() {
   ]
   return (
     <div class="tabs">
-      <Btn icon="panel-left" label={`${shown.value ? 'Hide' : 'Show'} the sidebar`} combo="Mod+B" onClick={() => set({ sidebar: !settings.value.sidebar })} />
+      <Btn icon="panel-left" label={`${shown.value ? 'Hide' : 'Show'} the sidebar`} combo="Mod+B" onClick={() => showSide()} />
       <span class="ways"><Btn icon="chevron-left" label="Back" disabled={!backward.value} onClick={() => travel(-1)} /><Btn icon="chevron-right" label="Forward" disabled={!forward.value} onClick={() => travel(1)} /></span>
       <div class="strip" role="tablist" aria-label="Open tabs" ref={strip} onScroll={fade} onKeyDown={move} onMouseDownCapture={() => delete strip.current!.dataset.keys} onWheel={(e) => { if (!e.deltaX) strip.current!.scrollLeft += e.deltaY }}>
         {tabs.value.map((t) => (
@@ -444,7 +444,7 @@ function Palette() {
     { label: 'Reload the table list', icon: 'refresh-cw', run: () => void reloadTables() },
     ...(canDdl() ? [{ label: 'New table', icon: 'plus' as const, run: newTable }] : []),
     { label: 'Keyboard shortcuts', icon: 'keyboard', run: () => (dressing.value = 'keys') },
-    { label: settings.value.sidebar ? 'Hide the sidebar' : 'Show the sidebar', icon: 'panel-left', run: () => set({ sidebar: !settings.value.sidebar }) },
+    { label: shown.value ? 'Hide the sidebar' : 'Show the sidebar', icon: 'panel-left', run: () => showSide() },
     ...(host.fixed ? [] : [
       { label: 'Settings', icon: 'settings' as const, run: dress },
       ...([['Light', 'light'], ['Dark', 'dark'], ['Same as the system', undefined]] as const).map(([l, mode]): Entry => ({ label: `Mode: ${l}`, icon: 'palette', run: () => restyle({ mode }) })),
@@ -566,12 +566,19 @@ function Toasts() {
     }, 100)
     return () => clearInterval(every)
   }, [open, !list.length])
-  const move = (e: PointerEvent) => { const p = pull.current; if (p) p.el.style.translate = `${Math.max(0, e.clientX - p.x)}px` }
+  const move = (e: PointerEvent) => {
+    const p = pull.current
+    if (!p) return
+    const by = Math.max(0, e.clientX - p.x)
+    // A press that hardly moves is a press, and leaves it where it is.
+    if (!p.el.classList.contains('pulled')) { if (by < 4) return; p.el.setPointerCapture(e.pointerId); p.el.classList.add('pulled') }
+    p.el.style.translate = `${by}px`
+  }
   const letGo = (e: PointerEvent) => {
     const p = pull.current
     if (!p) return
     pull.current = null
-    p.el.classList.remove('held')
+    p.el.classList.remove('pulled')
     const by = e.clientX - p.x
     // Far enough, or thrown.
     if (e.type === 'pointerup' && (by > 80 || by > 12 && by / (e.timeStamp - p.at) > .4)) { p.el.style.translate = '120%'; drop(p.id) } else p.el.style.translate = ''
@@ -591,13 +598,10 @@ function Toasts() {
         onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); drop(t.id) } }}
         onPointerDown={(e) => {
           if (e.button || (e.target as Element).closest('button, span')) return
-          const el = e.currentTarget
-          pull.current = { id: t.id, x: e.clientX, at: e.timeStamp, el }
-          el.setPointerCapture(e.pointerId)
-          el.classList.add('held')
+          pull.current = { id: t.id, x: e.clientX, at: e.timeStamp, el: e.currentTarget }
         }} onPointerMove={move} onPointerUp={letGo} onPointerCancel={letGo}>
         <div>
-          <Icon key={t.n} name={t.bad ? 'triangle-alert' : 'check'} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
+          <Icon key={t.n} name={t.icon ?? (t.bad ? 'triangle-alert' : 'check')} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
           {t.action && <button type="button" class="do" onClick={() => { t.action!.run(); drop(t.id) }}>{t.action.label}</button>}
           <button type="button" class="off" aria-label="Dismiss" onClick={() => drop(t.id)}><Icon name="x" /></button>
         </div>

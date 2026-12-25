@@ -106,6 +106,39 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
     return () => box.current?.removeEventListener('wheel', wheel)
   }, [])
 
+  /** Ends a drag where it is, when a second finger comes down. */
+  const halt = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    const el = box.current!
+    const on = new Map<number, [number, number]>()
+    const off = new AbortController()
+    let was: [x: number, y: number, far: number] = [0, 0, 1]
+    const spread = (): typeof was => { const [a, b] = [...on.values()] as [[number, number], [number, number]]; const o = el.getBoundingClientRect(); return [(a[0] + b[0]) / 2 - o.left, (a[1] + b[1]) / 2 - o.top, Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1]))] }
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return
+      if (e.isPrimary) on.clear()
+      on.set(e.pointerId, [e.clientX, e.clientY])
+      if (on.size < 2) return
+      e.preventDefault()
+      e.stopPropagation()
+      halt.current?.()
+      if (on.size === 2) was = spread()
+    }, { capture: true, signal: off.signal })
+    addEventListener('pointermove', (e) => {
+      if (!on.has(e.pointerId)) return
+      on.set(e.pointerId, [e.clientX, e.clientY])
+      if (on.size !== 2) return
+      const now = spread()
+      pan(now[0] - was[0], now[1] - was[1])
+      zoom(now[2] / was[2], now[0], now[1], false)
+      was = now
+    }, { signal: off.signal })
+    const up = (e: PointerEvent) => { on.delete(e.pointerId) }
+    addEventListener('pointerup', up, { signal: off.signal })
+    addEventListener('pointercancel', up, { signal: off.signal })
+    return () => off.abort()
+  }, [])
+
   const drag = (e: PointerEvent, name?: string) => {
     if (e.button) return
     e.preventDefault()
@@ -136,13 +169,17 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
       if (!far && Math.hypot(m.clientX - x0, m.clientY - y0) > 4) { far = true; box.current!.dataset.held = name ? 'table' : 'view' }
       if (far) due ||= requestAnimationFrame(draw)
     }
-    const up = (m: PointerEvent) => {
+    const end = () => {
+      halt.current = null
       removeEventListener('pointermove', move)
       removeEventListener('pointerup', up)
       removeEventListener('pointercancel', up)
       cancelAnimationFrame(due)
+      if (box.current) delete box.current.dataset.held
+    }
+    const up = (m: PointerEvent) => {
+      end()
       if (!box.current) return
-      delete box.current.dataset.held
       if (!far) { if (name) choose(name); else if (!flying) pick.value = ''; return }
       draw()
       if (name) return settle(name)
@@ -160,6 +197,7 @@ export function Diagram({ schema }: { schema: string }): JSX.Element {
         return Math.hypot(vx, vy) > 0.02
       })
     }
+    halt.current = () => { end(); if (name && far) settle(name) }
     addEventListener('pointermove', move)
     addEventListener('pointerup', up)
     addEventListener('pointercancel', up)

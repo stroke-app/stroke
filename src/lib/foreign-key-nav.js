@@ -73,6 +73,27 @@ export function buildReverseForeignKeyFilters(reverseFk, columns, row) {
   return filters.length ? filters : null
 }
 
+/**
+ * Every table that points at a row, one entry per foreign key, for the cell
+ * menu and the row panel. A table with two keys here is in the list twice, told
+ * apart by its columns. `empty` when the row holds NULL where the key points.
+ * @param {any[]} incoming @param {string} schema the row's own schema
+ * @param {Array<{ name: string }>} columns @param {unknown[] | undefined} row
+ */
+export function referencesToRow(incoming, schema, columns, row) {
+  const seen = new Set()
+  const out = []
+  for (const rel of incoming ?? []) {
+    if (!rel?.fromTable || !rel.fromColumns?.length) continue
+    const label = rel.fromSchema && rel.fromSchema !== schema ? `${rel.fromSchema}.${rel.fromTable}` : rel.fromTable
+    const key = `${label}\x00${rel.fromColumns.join('\x00')}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ key, label, columns: rel.fromColumns.join(', '), rel, empty: !row || !buildReverseForeignKeyFilters(rel, columns, row) })
+  }
+  return out
+}
+
 /** @param {unknown} raw */
 export function normalizeForeignKeys(raw) {
   if (!Array.isArray(raw)) return []
