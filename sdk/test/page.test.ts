@@ -1155,7 +1155,13 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     const cdp = await p.context().newCDPSession(p)
     const fingers = (type: string, by?: number) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: by === undefined ? [] : [{ x: 190 - by, y: 400, id: 0 }, { x: 200 + by, y: 400, id: 1 }] })
     const size = async () => parseInt(await p.locator(`${view}.zoom .num`).textContent())
-    const was = await size()
+    // The diagram fits itself once it knows its size, and a pinch before that is undone.
+    let was = 0
+    await eventually(async () => {
+      const before = await size()
+      await p.waitForTimeout(150)
+      assert.equal((was = await size()), before)
+    })
     await fingers('touchStart', 40)
     for (const by of [50, 60, 75]) await fingers('touchMove', by)
     await fingers('touchEnd')
