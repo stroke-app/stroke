@@ -56,7 +56,7 @@ describe('frameworks', () => {
     const app = new Hono()
     app.all('/studio/*', (c) => studio.handler(c.req.raw))
     app.route('/admin', new Hono().all('/db/*', (c) => studio.handler(c.req.raw)))
-    // What a proxy or Hono 4's mount() does: the studio never sees the path it is on.
+    // What a proxy or Hono's mount() does: the studio never sees the path it is on.
     app.all('/cut/*', (c) => studio.handler(new Request(c.req.url.replace('/cut', ''), c.req.raw)))
     const s = serve({ fetch: app.fetch, port: 0 }) as Server
     closers.push(() => s.close())

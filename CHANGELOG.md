@@ -27,6 +27,12 @@ All notable changes to Stroke are listed here, newest first.
 - The cell menu says **Row details**, **Expand value** and **Row as JSON**. The keys are the same as before.
 - Closing the row panel keeps the cursor and the checked rows.
 
+#### AI
+- **One list of models** - The model menu has a mark, a name and one word on each row, without a heading per provider. Starred models come first, and the menu no longer covers the tab bar.
+
+#### Sharing
+- Shared links open at studio.stroke.click. Older stroke.click/studio links still work.
+
 
 ## [3.11.1] - 2026-12-25
 

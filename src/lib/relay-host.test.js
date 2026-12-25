@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => { throw new Error('no tauri in tests') } }))
 vi.mock('$lib/api.js', () => ({}))
 
-const { startRelayHost } = await import('./studio-share.js')
+const { startRelayHost, shareLink, STUDIO_ORIGIN } = await import('./studio-share.js')
 const { seal, unseal } = await import('./relay-seal.js')
 
 /** @type {FakeSocket[]} */
@@ -49,6 +49,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+describe('shared link', () => {
+  it('opens at studio.stroke.click, or at a local site under test', () => {
+    expect(shareLink({ origin: STUDIO_ORIGIN, room: 'r', key: 'k' })).toBe('https://studio.stroke.click/#relay=r&key=k')
+    expect(shareLink({ origin: 'http://localhost:3000', room: 'r', key: 'k' })).toBe('http://localhost:3000/studio#relay=r&key=k')
+  })
 })
 
 describe('relay host loop', () => {
