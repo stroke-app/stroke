@@ -6,9 +6,9 @@
 
 # Stroke
 
-**A fast, native database client for every database you run.**
+**The free, open source database client for every database you run.**
 
-Postgres, MySQL, SQLite, MongoDB, Redis and 18 more engines in one app for macOS, Windows and Linux, plus anything with an ODBC driver.<br>
+PostgreSQL, MySQL, SQLite, MongoDB, Redis and 23 more databases in one app for macOS, Windows and Linux, plus anything with an ODBC driver.<br>
 Built in Rust, with no Electron and no JVM: it starts in about a second, stays light on memory, and keeps scrolling smoothly through millions of rows.
 
 [![Release](https://img.shields.io/github/v/release/stroke-app/stroke?label=release&color=ffc107&labelColor=1d1d1f)](https://github.com/stroke-app/stroke/releases/latest)
@@ -62,9 +62,13 @@ Oracle needs [Oracle Instant Client](https://www.oracle.com/database/technologie
 | Turso | libSQL |
 | Cloudflare D1 | SQLite |
 | Railway | Postgres, MySQL, Redis |
-| Upstash, Xata, SingleStore, PostHog | with an API token |
+| Upstash, PostHog | with an API token |
 
 Stroke also finds databases already running on your machine (Docker containers, local Postgres and MySQL, the SQLite file your ORM points at), so a local connection is usually one click. Any connection can go through an SSH tunnel.
+
+**More about one database**: [MongoDB GUI](https://stroke.click/databases/mongodb) · [PostgreSQL GUI](https://stroke.click/databases/postgresql) · [MySQL GUI](https://stroke.click/databases/mysql) · [MariaDB GUI](https://stroke.click/databases/mariadb) · [SQLite browser](https://stroke.click/databases/sqlite) · [Cloudflare D1 GUI](https://stroke.click/databases/cloudflare-d1) · [SQL Server](https://stroke.click/databases/sql-server) · [Redis GUI](https://stroke.click/databases/redis) · [all of them](https://stroke.click/databases)
+
+**Coming from another client?** Stroke next to [TablePlus](https://stroke.click/compare/tableplus), [DBeaver](https://stroke.click/compare/dbeaver), [DataGrip](https://stroke.click/compare/datagrip), [pgAdmin](https://stroke.click/compare/pgadmin), [MongoDB Compass](https://stroke.click/compare/mongodb-compass) and [the rest](https://stroke.click/compare).
 
 ## What's inside
 

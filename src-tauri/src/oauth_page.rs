@@ -200,7 +200,7 @@ fn render(outcome: Outcome, title: &str, status: &str, heading: &str, body: &str
   </div>
 </main>
 <footer>
-  <span>The database studio for agents and humans</span>
+  <span>The free, open source database client</span>
   <a href="{link}" target="_blank" rel="noopener">stroke.click</a>
 </footer>
 </body>

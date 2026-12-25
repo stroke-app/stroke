@@ -512,7 +512,7 @@ jobs:
           const { VERSION, HASH } = process.env
           const manifest = {
             version: VERSION,
-            description: 'Fast desktop database client for PostgreSQL, MySQL, SQLite, and Cloudflare D1',
+            description: 'Free, open source database client for PostgreSQL, MySQL, SQLite, MongoDB and Redis',
             homepage: 'https://github.com/stroke-app/stroke',
             license: {
               identifier: 'Shareware',

@@ -89,7 +89,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "Desktop database client for PostgreSQL, MySQL, SQLite, MongoDB, Redis and more";
+    description = "Free, open source database client for PostgreSQL, MySQL, SQLite, MongoDB and Redis";
     homepage = "https://stroke.click";
     license = lib.licenses.unfree;
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
