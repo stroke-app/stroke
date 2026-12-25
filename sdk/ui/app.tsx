@@ -1,26 +1,35 @@
 /** The whole studio: sidebar, tabs, and whatever is open. */
 import { effect, signal, useSignal, useSignalEffect } from '@preact/signals'
 import type { JSX } from 'preact'
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { SchemaTable } from '../src/protocol.ts'
 import { Diagram } from './diagram.tsx'
-import { Btn, Dialog, hold, Icon, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
+import { Btn, Dialog, Ghosts, hold, Icon, isMac, keys, Mark, Menu, menuUnder, openMenu, short, type MenuEntry } from './parts.tsx'
 import type { IconName } from './icons.ts'
+import { ready as warmUp } from './editor.tsx'
 import { loadQueries, savedQueries, SqlTab } from './sql.tsx'
 import { Customize } from './customize.tsx'
 import { copyText, typed } from './export.ts'
 import { Import, pickFile } from './import.tsx'
 import { THEMES } from './look.ts'
-import { active, activeId, api, close, dressing, drop, failure, find as lookup, findRef, host, idOf, info, load, needsLogin, offline, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, drawn, openReference, set, settings, side, open as shown, signOut, tables, tabs, toast, toasts, touched, unsaved, write, type Tab } from './state.ts'
+import { active, activeId, api, backward, close, forward, learn, travel, dressing, drop, failure, find as lookup, findRef, host, idOf, info, load, needsLogin, offline, openDiagram, openShared, openSql, openTable, overlay, reloadTables, schema, schemaPick, schemas, drawn, openReference, set, settings, side, open as shown, signOut, tables, tabs, toast, toasts, touched, unsaved, write, type Tab } from './state.ts'
 import { TableTab } from './table.tsx'
 import { Reference } from './reference.tsx'
 import { first, forget, ready } from './rows.ts'
 import { restyle } from './theme.ts'
-import { score } from './text.ts'
+import { score, tidy } from './text.ts'
 
 const find = signal('')
 /** The schema in the sidebar is folded away. */
 const folded = signal(false)
+/** Tables that show their columns. */
+const wide = signal<Set<string>>(new Set())
+const unfold = (t: SchemaTable) => {
+  const id = idOf(t.schema, t.name)
+  const next = new Set(wide.value)
+  if (!next.delete(id)) { next.add(id); void learn(t.schema, t.name).catch(() => {}) }
+  wide.value = next
+}
 
 export function App(): JSX.Element {
   // Before the first paint, so what is known from the last visit doesn't move in a frame later.
@@ -40,6 +49,12 @@ export function App(): JSX.Element {
     }
     host.live?.publish({ tab: where(t), cell: null, pointer: null })
   })
+  // The SQL editor comes once everything else is there, so the first console opens at once.
+  useEffect(() => {
+    if (!info.value || !api.has('query')) return
+    const t = setTimeout(warmUp, 1200)
+    return () => clearTimeout(t)
+  }, [info.value])
   useEffect(() => effect(() => { touched.value; forget() }), [])
   useEffect(() => host.live?.onChanged(forget), [])
   useEffect(() => host.live?.onOpen((ref, by) => {
@@ -50,7 +65,7 @@ export function App(): JSX.Element {
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName)
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName) || !!(e.target as HTMLElement)?.shadowRoot
       if (mod && !e.shiftKey && e.code === 'KeyK') overlay.value = overlay.value === 'palette' ? null : 'palette'
       else if (document.querySelector('.sk dialog')) return
       else if (mod && e.key === ',' && !host.fixed) dress()
@@ -78,7 +93,7 @@ export function App(): JSX.Element {
     }
   }, [])
 
-  if (needsLogin.value && !info.value) return <><main><Login /></main><Toasts /></>
+  if (needsLogin.value && !info.value) return <><Door><Login /></Door><Toasts /></>
   if (failure.value) return <Failed />
   const now = active.value
   return (
@@ -90,6 +105,7 @@ export function App(): JSX.Element {
           {!host.reference && <Tabs />}
           <div class="views">
           {host.reference && info.value && <><div class="view" hidden={drawn.value}><Reference /></div>{drawn.value && <div class="view"><Diagram schema={schema.value} /></div>}</>}
+          {!info.value && !host.reference && <div class="tab"><div class="tools" /><div class="pane"><Ghosts /></div></div>}
           {tabs.value.map((t) => <Pane key={t.id} tab={t} />)}
           {info.value && !host.reference && !tabs.value.length && <div class="note"><p>{tables.value.length ? 'Pick a table in the sidebar.' : 'This database has no tables yet.'}</p>{api.has('query') && <Btn icon="terminal" onClick={() => openSql()}>Open the SQL console</Btn>}</div>}
           </div>
@@ -144,16 +160,18 @@ function Side() {
     if (at + d < 0) return list.current!.parentElement!.querySelector('input')!.focus()
     all[at + d]?.focus()
   }
-  const row = (t: SchemaTable) => (
-    <button key={idOf(t.schema, t.name)} type="button" data-id={idOf(t.schema, t.name)} title={t.name}
+  const row = (t: SchemaTable) => {
+    const id = idOf(t.schema, t.name)
+    const open = wide.value.has(id)
+    return [<button key={idOf(t.schema, t.name)} type="button" data-id={idOf(t.schema, t.name)} title={t.name}
       // On press, not on release: the rows are asked for a tenth of a second earlier.
-      onMouseDown={(e) => { if (e.button) return; if ((e.target as Element).closest('.more')) return void (e.preventDefault(), openMenu({ x: e.clientX, y: e.clientY + 8 }, () => tableMenu(t))); if (!e.shiftKey) openTable(t.schema, t.name) }} onClick={(e) => { if (!e.detail) openTable(t.schema, t.name) }}
+      onMouseDown={(e) => { if (e.button === 1 || (!e.button && (e.metaKey || e.ctrlKey))) return void (e.preventDefault(), openTable(t.schema, t.name, undefined, true)); if (e.button) return; if ((e.target as Element).closest('.fold')) return void (e.preventDefault(), unfold(t)); if ((e.target as Element).closest('.more')) return void (e.preventDefault(), openMenu({ x: e.clientX, y: e.clientY + 8 }, () => tableMenu(t))); if (!e.shiftKey) openTable(t.schema, t.name) }} onClick={(e) => { if (!e.detail) openTable(t.schema, t.name) }}
       onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => tableMenu(t)) }}>
-      <Icon name={t.kind === 'view' ? 'eye' : 'table'} /><span>{q && t.schema !== schema.value && <i>{t.schema}.</i>}{t.name}</span>{t.rows != null && <small class="num">{short(t.rows)}</small>}
+      <i class={`fold${open ? ' open' : ''}`}><Icon name={t.kind === 'view' ? 'eye' : 'table'} /><Icon name="chevron-right" /></i><span>{q && t.schema !== schema.value && <i>{t.schema}.</i>}{t.name}</span>{t.rows != null && <small class="num">{short(t.rows)}</small>}
       {/* Not a button inside a button: the press is looked at above. */}
       <Icon name="ellipsis" class="more" />
-    </button>
-  )
+    </button>, open && <ul key={`${id}:`} class="cols">{t.columns.map((c) => <li key={c.name} title={`${c.name}  ${tidy(c.type)}`}><Icon name={c.primaryKey ? 'key-round' : t.foreignKeys.some((f) => f.columns.includes(c.name)) ? 'link' : 'minus'} class={c.primaryKey ? 'pk' : ''} /><span>{c.name}</span><small>{tidy(c.type)}</small></li>)}</ul>]
+  }
   // One schema is open at a time, under its own name. Pressing the open one folds it.
   const folder = (name: string) => {
     const open = name === schema.value && !folded.value
@@ -162,7 +180,7 @@ function Side() {
       {open && <Btn icon="refresh-cw" label="Reload the table list" onClick={() => void reloadTables()} />}</h3>
   }
   // The same rows until the tables change, and the open one marked by hand: with thousands of tables, opening one touches two.
-  const rows = useMemo(() => q ? plain.map(row) : (schemas.value.length ? schemas.value : i ? [''] : []).map((s) => [folder(s), s === schema.value && !folded.value && [plain.map(row), views.map(row)]]), [tables.value, schema.value, folded.value, i, q])
+  const rows = useMemo(() => q ? plain.map(row) : (schemas.value.length ? schemas.value : i ? [''] : []).map((s) => [folder(s), s === schema.value && !folded.value && [plain.map(row), views.map(row)]]), [tables.value, schema.value, folded.value, wide.value, i, q])
   useLayoutEffect(() => {
     list.current!.querySelector('[aria-current]')?.removeAttribute('aria-current')
     list.current!.querySelector(`[data-id=${JSON.stringify(activeId.value)}]`)?.setAttribute('aria-current', 'page')
@@ -244,7 +262,7 @@ function Side() {
         {(!i || api.has('schema')) && !host.reference && <button type="button" disabled={!i} onClick={() => openReference()}><Icon name="book-open" /><span>Reference</span></button>}
       </div>
       <nav ref={list} onKeyDown={move} onPointerOver={near} onPointerLeave={near} onFocusCapture={near}>
-        {!i && Array.from({ length: 9 }, (_, n) => <p key={n} class="ghost" style={{ width: `${40 + ((n * 29) % 45)}%` }} />)}
+        {!i && Array.from({ length: 9 }, (_, n) => <p key={n} class="ghost"><i /><i style={{ width: `${34 + ((n * 29) % 40)}%` }} /></p>)}
         {rows}
         {i && !hits.length && <p class="quiet">{q ? 'No table matches.' : 'No tables here.'}</p>}
       </nav>
@@ -274,6 +292,8 @@ const newTable = (): void => {
 const canDdl = () => !!api?.canEdit && api.has('query') && /postgres|mysql|sqlite/.test(info.value?.engine ?? '')
 const tableMenu = (t: SchemaTable): MenuEntry[] => [
   { label: 'Open', icon: 'table', run: () => openTable(t.schema, t.name) },
+  { label: 'Open in the background', icon: 'plus', hint: isMac ? '⌘ click' : 'Ctrl+click', run: () => openTable(t.schema, t.name, undefined, true) },
+  { label: wide.value.has(idOf(t.schema, t.name)) ? 'Hide its columns' : 'Show its columns', icon: 'columns-3', run: () => { unfold(t) } },
   ...(api.has('query') ? [{ label: 'Query it', icon: 'terminal' as const, run: () => openSql(`select *\nfrom ${typed(t.schema, t.name)}\nlimit 100;\n`, t.name) }] : []),
   ...(api.has('schema') && !host.reference ? [{ label: 'Show in the reference', icon: 'book-open' as const, run: () => openReference(t) }] : []),
   { label: 'Copy name', icon: 'copy', run: () => copyText(t.name) },
@@ -306,8 +326,43 @@ function Tabs() {
   useSignalEffect(() => {
     activeId.value
     tabs.value
-    requestAnimationFrame(() => strip.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+    requestAnimationFrame(() => { strip.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); fade() })
   })
+  /** Says at which end there are more. */
+  const fade = () => {
+    const s = strip.current
+    if (!s) return
+    s.toggleAttribute('data-before', s.scrollLeft > 1)
+    s.toggleAttribute('data-after', s.scrollLeft < s.scrollWidth - s.clientWidth - 1)
+  }
+  useEffect(() => { const o = new ResizeObserver(fade); o.observe(strip.current!); return () => o.disconnect() }, [])
+  /** Held and moved, a tab changes places with the one under the pointer. */
+  const carry = (e: MouseEvent, id: string) => {
+    const x0 = e.clientX
+    let free: (() => void) | undefined
+    const go = (m: MouseEvent) => {
+      if (!free && Math.abs(m.clientX - x0) < 6) return
+      free ??= hold(strip.current!, 'grabbing')
+      const all = [...strip.current!.children]
+      const from = tabs.value.findIndex((t) => t.id === id)
+      const own = all[from]!.getBoundingClientRect()
+      const to = all.findIndex((b) => { const r = b.getBoundingClientRect(); return m.clientX >= r.left && m.clientX < r.right })
+      if (to < 0 || to === from) return
+      // Not until it would lie under the pointer there too, or two of different widths would swap back and forth.
+      const r = all[to]!.getBoundingClientRect()
+      if (to > from ? m.clientX < r.right - own.width : m.clientX > r.left + own.width) return
+      const next = tabs.value.toSpliced(from, 1)
+      next.splice(to, 0, tabs.value[from]!)
+      tabs.value = next
+    }
+    const up = () => { free?.(); removeEventListener('mousemove', go); removeEventListener('mouseup', up) }
+    addEventListener('mousemove', go)
+    addEventListener('mouseup', up)
+  }
+  const everyTab = (): MenuEntry[] => [
+    ...tabs.value.map((t) => ({ label: label(t), icon: icon(t), hint: t.id === activeId.value ? 'open' : unsaved.value[t.id] ? 'not saved' : undefined, run: () => { activeId.value = t.id } })),
+    '-', { label: 'Close all', icon: 'x', run: () => tabs.value.forEach((x) => close(x.id)) },
+  ]
   const move = (e: KeyboardEvent) => {
     strip.current!.dataset.keys = ''
     const i = tabs.value.findIndex((t) => t.id === activeId.value)
@@ -320,15 +375,17 @@ function Tabs() {
   }
   const menu = (t: Tab): MenuEntry[] => [
     { label: 'Close', icon: 'x', hint: keys('Alt+W'), run: () => close(t.id) },
+    { label: 'Close those after it', off: tabs.value.at(-1)?.id === t.id, run: () => tabs.value.slice(tabs.value.findIndex((x) => x.id === t.id) + 1).forEach((x) => close(x.id)) },
     { label: 'Close the others', off: tabs.value.length < 2, run: () => tabs.value.filter((x) => x.id !== t.id).forEach((x) => close(x.id)) },
     { label: 'Close all', run: () => tabs.value.forEach((x) => close(x.id)) },
   ]
   return (
     <div class="tabs">
       <Btn icon="panel-left" label={`${shown.value ? 'Hide' : 'Show'} the sidebar`} combo="Mod+B" onClick={() => set({ sidebar: !settings.value.sidebar })} />
-      <div class="strip" role="tablist" aria-label="Open tabs" ref={strip} onKeyDown={move} onMouseDownCapture={() => delete strip.current!.dataset.keys} onWheel={(e) => { if (!e.deltaX) strip.current!.scrollLeft += e.deltaY }}>
+      <span class="ways"><Btn icon="chevron-left" label="Back" disabled={!backward.value} onClick={() => travel(-1)} /><Btn icon="chevron-right" label="Forward" disabled={!forward.value} onClick={() => travel(1)} /></span>
+      <div class="strip" role="tablist" aria-label="Open tabs" ref={strip} onScroll={fade} onKeyDown={move} onMouseDownCapture={() => delete strip.current!.dataset.keys} onWheel={(e) => { if (!e.deltaX) strip.current!.scrollLeft += e.deltaY }}>
         {tabs.value.map((t) => (
-          <div key={t.id} class="t" data-on={t.id === activeId.value || undefined} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id) } }} onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => menu(t)) }}>
+          <div key={t.id} class="t" data-on={t.id === activeId.value || undefined} onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id) } else if (!e.button && !(e.target as Element).closest('.x')) carry(e, t.id) }} onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, () => menu(t)) }}>
             <button type="button" role="tab" aria-selected={t.id === activeId.value} tabIndex={t.id === activeId.value ? 0 : -1} onMouseDown={(e) => { if (e.button === 0) activeId.value = t.id }} onClick={() => (activeId.value = t.id)}
               title={t.kind === 'table' ? `${t.schema}.${t.name}` : undefined}><Icon name={icon(t)} /><span>{label(t)}</span><Here tab={t} />{t.kind === 'table' && t.view && <Icon name="list-filter" class="dim" />}</button>
             <button type="button" class={`x${unsaved.value[t.id] ? ' dirty' : ''}`} tabIndex={-1} aria-hidden title={`Close ${label(t)}`} onClick={() => close(t.id)}><Icon name="x" /></button>
@@ -337,6 +394,7 @@ function Tabs() {
       </div>
       {api?.has('query') && <Btn icon="plus" label="New SQL console" combo="Alt+N" onClick={() => openSql()} />}
       <span class="gap" />
+      {tabs.value.length > 1 && <Btn icon="chevron-down" label="All open tabs" onClick={(e) => menuUnder(e, everyTab, tabs.value.length > 8)} />}
       {offline.value && <span class="badge spin" role="status"><Icon name="refresh-cw" />Reconnecting</span>}
       <People />
       <Btn icon="search" class="go" label="Go to anything" combo="Mod+K" onClick={() => (overlay.value = 'palette')} />
@@ -433,9 +491,16 @@ function Palette() {
 }
 const entry = (t: SchemaTable, many: boolean): Entry => ({ label: t.name, note: many ? t.schema : t.kind === 'view' ? 'view' : t.rows != null ? short(t.rows) : undefined, icon: t.kind === 'view' ? 'eye' : 'table', run: () => openTable(t.schema, t.name) })
 
+/** The way in, and what is there when it stays shut. Beside it, rows still to be seen. */
+function Door({ children }: { children: JSX.Element }) {
+  return <main class="door"><div>{children}</div><aside aria-hidden="true"><Ghosts /></aside></main>
+}
+
 function Login({ again }: { again?: boolean }) {
   const error = useSignal('')
   const busy = useSignal(false)
+  const seen = useSignal(false)
+  const form = useRef<HTMLFormElement>(null)
   const go = async (e: SubmitEvent) => {
     e.preventDefault()
     const given = Object.fromEntries(new FormData(e.currentTarget as HTMLFormElement))
@@ -446,21 +511,25 @@ function Login({ again }: { again?: boolean }) {
       else await load()
     } catch (x) {
       error.value = (x as Error).message
-      ;(e.target as HTMLFormElement).querySelector<HTMLInputElement>('[type=password]')?.select()
+      form.current?.querySelector<HTMLInputElement>('[name=password]')?.select()
     }
     busy.value = false
   }
   const named = needsLogin.value?.login === 'name'
   const wrong = { 'aria-invalid': !!error.value, 'aria-describedby': 'sk-pw-error', onInput: () => (error.value = '') }
   return (
-    <form class="login" onSubmit={(e) => void go(e)}>
+    <form class="login" ref={form} onSubmit={(e) => void go(e)}>
       <Mark />
       <h1>{again ? 'You are signed out' : `Sign in${needsLogin.value?.title ? ` to ${needsLogin.value.title}` : ''}`}</h1>
+      <p>{again ? 'Sign in again to go on. What you were doing is still here.' : named ? 'With the name and password you were given.' : 'With the password of this studio.'}</p>
       {named && <><label for="sk-name">Name</label><input id="sk-name" class="box" name="name" autocomplete="username" autocapitalize="none" spellcheck={false} autofocus required {...wrong} /></>}
       <label for="sk-pw">Password</label>
-      <input id="sk-pw" class="box" name="password" type="password" autocomplete="current-password" autofocus={!named} required {...wrong} />
-      <p id="sk-pw-error" role="alert">{error.value}</p>
-      <button type="submit" class="b main" disabled={busy.value}>Sign in</button>
+      <div class="secret">
+        <input id="sk-pw" class="box" name="password" type={(seen.value ? 'text' : 'password') as 'password'} autocomplete="current-password" autocapitalize="none" spellcheck={false} autofocus={!named} required {...wrong} />
+        <Btn icon={seen.value ? 'eye-off' : 'eye'} label={seen.value ? 'Hide the password' : 'Show the password'} onClick={() => { seen.value = !seen.value; form.current!.querySelector<HTMLInputElement>('[name=password]')!.focus() }} />
+      </div>
+      <button type="submit" class="b main" disabled={busy.value}>{busy.value ? 'Signing in' : 'Sign in'}</button>
+      <p id="sk-pw-error" role="alert">{error.value && <><Icon name="triangle-alert" />{error.value}</>}</p>
     </form>
   )
 }
@@ -468,12 +537,71 @@ function Login({ again }: { again?: boolean }) {
 function Failed() {
   const f = failure.value!
   const { title, text } = host.trouble?.(f) ?? { title: f.offline ? "The studio isn't answering" : f.status === 401 ? 'Not signed in' : "The database didn't open", text: f.message }
-  return <div class="failed"><Mark /><h1>{title}</h1><p>{text}</p>
-    <div class="row"><Btn class="main" onClick={() => void load()}>Try again</Btn>{host.leave && <Btn onClick={host.leave.run}>{host.leave.label}</Btn>}</div></div>
+  return <Door><div class="login failed"><Mark /><h1>{title}</h1><p>{text}</p>
+    <div class="row"><Btn class="main" onClick={() => void load()}>Try again</Btn>{host.leave && <Btn onClick={host.leave.run}>{host.leave.label}</Btn>}</div></div></Door>
 }
 
+/**
+ * The newest in front, or what went wrong, and the others folded behind it, until the pointer or the
+ * keyboard is on them. Their time stands still then, and while the page is hidden.
+ */
 function Toasts() {
-  return <div class={`toasts${unsaved.value[activeId.value] ? ' up' : ''}`} role="status">{toasts.value.map((t) => <div key={t.id} class={t.bad ? 'bad' : ''}>
-    <Icon name={t.bad ? 'triangle-alert' : 'check'} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
-    {t.action && <Btn onClick={() => { t.action!.run(); drop(t.id) }}>{t.action.label}</Btn>}<Btn icon="x" label="Dismiss" onClick={() => drop(t.id)} /></div>)}</div>
+  // What went wrong stays in front of what went well.
+  const list = [...toasts.value].reverse().sort((a, b) => +!!b.bad - +!!a.bad)
+  const box = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const [sizes, setSizes] = useState<Record<number, [number, number]>>({})
+  const pull = useRef<{ id: number; x: number; at: number; el: HTMLElement } | null>(null)
+  useLayoutEffect(() => {
+    const now: typeof sizes = {}
+    for (const el of box.current!.children as unknown as HTMLElement[]) { const c = el.firstElementChild as HTMLElement; now[+el.dataset.id!] = [c.offsetWidth, c.offsetHeight] }
+    if (JSON.stringify(now) !== JSON.stringify(sizes)) setSizes(now)
+    if (open && !list.length) setOpen(false)
+  }, [toasts.value])
+  useEffect(() => {
+    if (open || !list.length) return
+    const every = setInterval(() => {
+      if (document.hidden || pull.current) return
+      for (const t of toasts.value) if (!t.gone && (t.left -= 100) <= 0) drop(t.id)
+    }, 100)
+    return () => clearInterval(every)
+  }, [open, !list.length])
+  const move = (e: PointerEvent) => { const p = pull.current; if (p) p.el.style.translate = `${Math.max(0, e.clientX - p.x)}px` }
+  const letGo = (e: PointerEvent) => {
+    const p = pull.current
+    if (!p) return
+    pull.current = null
+    p.el.classList.remove('held')
+    const by = e.clientX - p.x
+    // Far enough, or thrown.
+    if (e.type === 'pointerup' && (by > 80 || by > 12 && by / (e.timeStamp - p.at) > .4)) { p.el.style.translate = '120%'; drop(p.id) } else p.el.style.translate = ''
+  }
+  const [w, h] = sizes[list[0]?.id ?? 0] ?? [0, 0]
+  let live = 0
+  let up = 0
+  return <div ref={box} class={`toasts${unsaved.value[activeId.value] ? ' up' : ''}${open ? ' open' : ''}`} role="status"
+    onPointerOver={(e) => e.pointerType === 'mouse' && setOpen(true)} onPointerLeave={() => setOpen(false)} onFocusIn={() => setOpen(true)} onFocusOut={() => setOpen(false)}>
+    {list.map((t) => {
+      const [own, tall] = sizes[t.id] ?? [0, 0]
+      const i = live
+      const y = up
+      if (!t.gone) { live++; up += tall + 6 }
+      return <div key={t.id} data-id={t.id} class={`${t.bad ? 'bad' : ''}${t.gone ? ' gone' : ''}${i ? ' back' : ''}${i > 2 ? ' deep' : ''}`}
+        style={{ '--i': i, '--y': `${-y}px`, '--w': `${own}px`, '--h': `${tall}px`, '--fw': `${w}px`, '--fh': `${h}px`, zIndex: 9 - i }}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); drop(t.id) } }}
+        onPointerDown={(e) => {
+          if (e.button || (e.target as Element).closest('button, span')) return
+          const el = e.currentTarget
+          pull.current = { id: t.id, x: e.clientX, at: e.timeStamp, el }
+          el.setPointerCapture(e.pointerId)
+          el.classList.add('held')
+        }} onPointerMove={move} onPointerUp={letGo} onPointerCancel={letGo}>
+        <div>
+          <Icon key={t.n} name={t.bad ? 'triangle-alert' : 'check'} /><p><b>{t.text}</b>{t.detail && <span>{t.detail}</span>}</p>
+          {t.action && <button type="button" class="do" onClick={() => { t.action!.run(); drop(t.id) }}>{t.action.label}</button>}
+          <button type="button" class="off" aria-label="Dismiss" onClick={() => drop(t.id)}><Icon name="x" /></button>
+        </div>
+      </div>
+    })}
+  </div>
 }

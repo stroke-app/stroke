@@ -2,9 +2,9 @@
   import { tx } from '$lib/i18n.js'
   import DbIcon from './DbIcon.svelte'
   import { engineId, engineLabel, providerOf } from '$lib/connection-provider.js'
-  import { activeWorkspaceId, colorOf, inWorkspace, setActiveWorkspace, workspaces } from '$lib/stores/workspaces.js'
+  import { activeWorkspaceId, inWorkspace, workspaces } from '$lib/stores/workspaces.js'
   import { engineTint } from '$lib/engine-tint.js'
-  import WorkspaceMark from './WorkspaceMark.svelte'
+  import WorkspaceTabs from './WorkspaceTabs.svelte'
   import { comboTitle } from '$lib/shortcuts.js'
   import { withShortcut } from '$lib/stores/keybindings.js'
   import { matchesCommand } from '$lib/command-hotkey.js'
@@ -356,6 +356,7 @@
   )
   const connLabel = $derived(connection?.name ?? connection?.host ?? '')
   let connOpen = $state(false)
+  let wsTabs = $state(/** @type {{ step: (by: number) => void } | null} */ (null))
 
   /** The connection switcher's list: the open workspace's, most recent first, as in the sidebar. */
   const connItems = $derived(
@@ -528,6 +529,7 @@
           empty={$tx('sb.noConnectionsHere', 'No connections in this workspace')}
           minRows={connRows}
           current={activeConnectionId}
+          ontab={$workspaces.length > 1 ? (by) => wsTabs?.step(by) : null}
           onselect={(it) => { const c = savedConnections.find((x) => x.id === it.value); if (c && c.id !== activeConnectionId) onswitchconnection(c) }}
         >
           {#snippet trigger(props)}
@@ -543,17 +545,7 @@
           {/snippet}
           {#snippet header()}
             {#if $workspaces.length > 1}
-              <div role="group" aria-label={$tx('sb.workspace', 'Workspace')} class="flex max-h-24 flex-wrap gap-1 overflow-y-auto border-b border-border/50 px-1.5 pb-1.5">
-                {#each $workspaces as w (w.id)}
-                  {@const on = w.id === $activeWorkspaceId}
-                  <button
-                    type="button" aria-pressed={on} title={w.name}
-                    class={cn('flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-menu-item ps-1 pe-2 text-ui-xs outline-none focus-visible:outline-2 focus-visible:outline-ring', on ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground')}
-                    onmousedown={(e) => e.preventDefault()}
-                    onclick={() => setActiveWorkspace(w.id)}
-                  ><WorkspaceMark workspace={w} size="xs" /><span class="max-w-28 truncate">{w.name}</span></button>
-                {/each}
-              </div>
+              <WorkspaceTabs bind:this={wsTabs} label={$tx('sb.workspace', 'Workspace')} class="mx-1.5 mb-0.5" />
             {/if}
           {/snippet}
           {#snippet item(it)}
@@ -566,6 +558,7 @@
             <span
               class={cn('min-w-0 flex-1 truncate', isCurrent ? 'font-semibold text-foreground' : 'font-medium text-foreground/90')}
               title={subtitle ? `${title} · ${subtitle}` : title}
+              data-tip-overflow
             >{title}</span>
             {#if subtitle}<span class="max-w-[45%] shrink-0 truncate text-ui-2xs text-muted-foreground">{subtitle}</span>{/if}
             {#if conn?.environment}

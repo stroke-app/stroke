@@ -7,7 +7,8 @@
 import { effect } from '@preact/signals'
 import type { Cell, Sort } from '../src/protocol.ts'
 import type { CellRef } from './live.ts'
-import { hold } from './parts.tsx'
+import { ICONS } from './icons.ts'
+import { hold, isMac } from './parts.tsx'
 import { worn } from './theme.ts'
 
 export interface GridColumn {
@@ -43,7 +44,10 @@ export interface GridEvents {
   edit?(p: Pos, box: DOMRect, key?: string): void
   clear?(range: Range): void
   paste?(at: Pos, cells: string[][]): void
-  follow?(p: Pos): void
+  /** To what a cell points at: shown under the rows, or opened. */
+  follow?(p: Pos, open: boolean): void
+  /** The button on the cell under the pointer. */
+  copy?(p: Pos): void
   menu?(at: { x: number; y: number }, p: Pos | null, header?: number): void
   key?(e: KeyboardEvent, p: Pos | null): boolean | void
   pointer?(p: (Pos & { fx: number; fy: number }) | null): void
@@ -76,6 +80,8 @@ interface Row {
   root: HTMLDivElement
   num: HTMLDivElement
   cells: HTMLDivElement[]
+  /** Cells of columns that stay at the left. They live with the row's number. */
+  pins: HTMLDivElement[]
   /** Where each cell is and how wide, so that only what changed is written. */
   x: number[]
   w: number[]
@@ -116,6 +122,13 @@ export class Grid {
   /** Columns of numbers, which stand at the right. */
   numeric: boolean[] = []
   private sorts: Sort[] = []
+  /** How many of `order` stay at the left while the rest scrolls, and where they end. */
+  private pins = 0
+  private pinned = new Set<number>()
+  private hidden = new Set<number>()
+  private edge = GUTTER
+  private copyBtn: HTMLButtonElement
+  private over: Pos | null = null
   private src: GridSource = { count: () => 0, cell: () => null }
   private on: GridEvents
   focus: Pos | null = null
@@ -139,13 +152,32 @@ export class Grid {
     this.refBtn = el('button', 'gl', this.body)
     this.refBtn.type = 'button'
     this.refBtn.tabIndex = -1
-    this.refBtn.title = 'Open the row this points at (Alt+Enter)'
-    this.refBtn.setAttribute('aria-label', 'Open the row this points at')
-    this.refBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 7h10v10M7 17 17 7"/></svg>'
+    this.refBtn.title = `Show the row this points at. ${isMac ? '⌘' : 'Ctrl+'}click opens it.`
+    this.refBtn.setAttribute('aria-label', 'Show the row this points at')
+    this.refBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICONS['external-link']}"/></svg>`
+    this.copyBtn = el('button', 'gl cp', this.body)
+    this.copyBtn.type = 'button'
+    this.copyBtn.tabIndex = -1
+    this.copyBtn.hidden = true
+    this.copyBtn.title = 'Copy'
+    this.copyBtn.setAttribute('aria-label', 'Copy this value')
+    this.copyBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICONS.copy}"/></svg>`
     this.marks = el('div', 'gm', this.body)
     this.side = el('div', 'gs', this.body)
     this.side.setAttribute('aria-hidden', 'true')
+    // Links show themselves while the key that opens them is held.
+    const held = (e: MouseEvent | KeyboardEvent) => this.root.classList.toggle('mod', isMac ? e.metaKey : e.ctrlKey)
+    this.root.addEventListener('pointermove', (e) => {
+      held(e)
+      if (!on.copy || e.buttons || e.pointerType !== 'mouse') return
+      const p = (e.target as Element).closest('.gh,.gn,.edit') ? null : this.at(e)
+      if (p?.r !== this.over?.r || p?.c !== this.over?.c) { this.over = p; this.drawCopy() }
+    })
+    this.root.addEventListener('pointerleave', () => { this.root.classList.remove('mod'); this.over = null; this.drawCopy() })
+    this.root.addEventListener('keydown', held)
+    this.root.addEventListener('keyup', held)
     this.root.addEventListener('scroll', () => {
+      if (this.over) { this.over = null; this.drawCopy() }
       if (this.root.clientHeight) this.place = [this.root.scrollTop, this.root.scrollLeft]
       this.queue()
     }, { passive: true })
@@ -216,8 +248,7 @@ export class Grid {
     const waited = !this.columns.length && src.count() > 0
     this.columns = columns
     this.src = src
-    if (!same) this.order = columns.map((_, i) => i)
-    if (!same) this.sized.clear()
+    if (!same) { this.hidden.clear(); this.pinned.clear(); this.arrange(); this.sized.clear() }
     if (!same || grow || (!measured && src.count())) this.measure(same && grow)
     if (!keepPlace) {
       this.root.scrollTop = 0
@@ -235,10 +266,27 @@ export class Grid {
   }
 
   setHidden(hidden: Set<number>): void {
-    this.order = this.columns.map((_, i) => i).filter((i) => !hidden.has(i))
+    this.hidden = hidden
+    this.arrange()
     this.focus = this.anchor = null
     this.layout()
     this.refresh()
+  }
+  /** Columns that stay at the left. */
+  setPinned(pinned: Set<number>): void {
+    this.pinned = pinned
+    this.root.classList.toggle('pins', pinned.size > 0)
+    const at = this.focus && { r: this.focus.r, c: this.order[this.focus.c]! }
+    this.arrange()
+    this.layout()
+    this.focus = this.anchor = at && { r: at.r, c: Math.max(0, this.order.indexOf(at.c)) }
+    for (const row of this.rows) for (const c of row.pins.splice(0)) c.remove()
+    this.refresh()
+  }
+  private arrange() {
+    const all = this.columns.map((_, i) => i).filter((i) => !this.hidden.has(i))
+    this.order = [...all.filter((i) => this.pinned.has(i)), ...all.filter((i) => !this.pinned.has(i))]
+    this.pins = all.filter((i) => this.pinned.has(i)).length
   }
 
   /** Rows were added or changed: draw what is on screen again. Now and not in the next frame, or a click in between would land on a row that isn't the one on screen. */
@@ -307,6 +355,7 @@ export class Grid {
       return l
     })
     this.left.push(x)
+    this.edge = this.left[this.pins]!
     this.body.style.width = this.head.style.width = `${x}px`
     this.dirty = true
   }
@@ -318,8 +367,8 @@ export class Grid {
     const n = this.src.count()
     const cols = this.order.length
     // Columns on screen, by their left edges.
-    let c0 = 0
-    while (c0 < cols - 1 && this.left[c0 + 1]! < scrollLeft + this.gutter) c0++
+    let c0 = this.pins
+    while (c0 < cols - 1 && this.left[c0 + 1]! < scrollLeft + this.edge) c0++
     let c1 = c0
     while (c1 < cols - 1 && this.left[c1 + 1]! < scrollLeft + this.width) c1++
     if (c0 !== this.c0 || c1 !== this.c1 || this.dirty) {
@@ -336,7 +385,7 @@ export class Grid {
       root.setAttribute('role', 'row')
       const num = el('div', 'gn', this.side)
       root.hidden = num.hidden = true
-      this.rows.push({ root, num, cells: [], x: [], w: [], at: -1 })
+      this.rows.push({ root, num, cells: [], pins: [], x: [], w: [], at: -1 })
     }
     // A row keeps its element while it is on screen: row 7 is always slot 7.
     for (let r = r0; r <= r1; r++) {
@@ -359,10 +408,11 @@ export class Grid {
     h.textContent = ''
     const corner = el('div', 'gn', h)
     corner.title = 'Select all'
-    for (let i = this.c0; i <= this.c1 && i < this.order.length; i++) {
+    // Those that stay are in the corner, which stays too.
+    for (const i of [...Array(this.pins).keys(), ...Array.from({ length: Math.max(0, Math.min(this.c1, this.order.length - 1) - this.c0 + 1) }, (_, n) => this.c0 + n)]) {
       const at = this.order[i]!
       const c = this.columns[at]!
-      const d = el('div', 'gc', h)
+      const d = el('div', 'gc', i < this.pins ? corner : h)
       d.setAttribute('role', 'columnheader')
       d.setAttribute('aria-colindex', String(i + 1))
       d.style.left = `${this.left[i]}px`
@@ -391,6 +441,23 @@ export class Grid {
     const state = this.src.state
     let changed = ''
     let i = 0
+    const write = (c: HTMLDivElement, at: number) => {
+      const v = this.src.cell(r, at)
+      const st = state ? state(r, at) : ''
+      if (st) changed = st.includes('n') ? 'n' : st.includes('x') ? 'x' : changed
+      const text = v === undefined ? (st.includes('n') ? (this.src.blank?.(at) ?? '') : '') : v === null ? 'NULL' : v === '' ? '' : show(v).slice(0, 400).replace(/\s*\n\s*/g, ' ↵ ')
+      put(c, text)
+      const cls = `gc${v === null || v === undefined ? ' nil' : ''}${this.numeric[at] ? ' num' : ''}${this.columns[at]!.ref && v != null ? ' ref' : ''}${typeof v === 'string' && /^https?:\/\/\S+$/.test(v) ? ' url' : ''}${text === 'required' && v === undefined ? ' need' : ''}${st ? ` s-${st.split('').join(' s-')}` : ''}`
+      if (c.className !== cls) c.className = cls
+      c.hidden = false
+    }
+    for (let k = 0; k < this.pins; k++) {
+      const at = this.order[k]!
+      const c = (row.pins[k] ??= el('div', 'gc', row.num))
+      write(c, at)
+      c.style.left = `${this.left[k]}px`
+      c.style.width = `${this.widths[at]}px`
+    }
     for (let k = this.c0; k <= this.c1 && k < this.order.length; k++, i++) {
       const at = this.order[k]!
       let c = row.cells[i]
@@ -399,14 +466,7 @@ export class Grid {
         c.setAttribute('role', 'gridcell')
         row.cells.push(c)
       }
-      const v = this.src.cell(r, at)
-      const st = state ? state(r, at) : ''
-      if (st) changed = st.includes('n') ? 'n' : st.includes('x') ? 'x' : changed
-      const text = v === undefined ? (st.includes('n') ? (this.src.blank?.(at) ?? '') : '') : v === null ? 'NULL' : v === '' ? '' : show(v).slice(0, 400).replace(/\s*\n\s*/g, ' ↵ ')
-      put(c, text)
-      const cls = `gc${v === null || v === undefined ? ' nil' : ''}${this.numeric[at] ? ' num' : ''}${this.columns[at]!.ref && v != null ? ' ref' : ''}${text === 'required' && v === undefined ? ' need' : ''}${st ? ` s-${st.split('').join(' s-')}` : ''}`
-      if (c.className !== cls) c.className = cls
-      c.hidden = false
+      write(c, at)
       const [x, w] = [this.left[k]!, this.widths[at]!]
       if (row.x[i] !== x) c.style.left = `${(row.x[i] = x)}px`
       if (row.w[i] !== w) c.style.width = `${(row.w[i] = w)}px`
@@ -417,7 +477,7 @@ export class Grid {
   }
 
   private box(p: Pos) {
-    return { x: this.left[p.c]!, y: p.r * this.row, w: this.widths[this.order[p.c]!]!, h: this.row }
+    return { x: this.left[p.c]! + (p.c < this.pins ? this.root.scrollLeft : 0), y: p.r * this.row, w: this.widths[this.order[p.c]!]!, h: this.row }
   }
 
   get range(): Range | null {
@@ -427,12 +487,20 @@ export class Grid {
     return { r0: Math.min(a.r, b.r), r1: Math.max(a.r, b.r), c0: Math.min(a.c, b.c), c1: Math.max(a.c, b.c) }
   }
 
+  private drawCopy() {
+    const p = this.over
+    this.copyBtn.hidden = !p || p.c < this.pins || (!this.refBtn.hidden && p.r === this.focus?.r && p.c === this.focus.c) || this.src.cell(p.r, this.order[p.c]!) == null
+    if (this.copyBtn.hidden || !p) return
+    const b = this.box(p)
+    this.copyBtn.style.transform = `translate(${this.numeric[this.order[p.c]!] ? b.x + 4 : b.x + b.w - 26}px,${b.y + (this.row - 22) / 2}px)`
+  }
+
   private drawFocus() {
     const f = this.focus
     const g = this.range
-    this.focusBox.hidden = !f
+    this.focusBox.hidden = !f || f.c < this.pins
     this.rangeBox.hidden = !g || (g.r0 === g.r1 && g.c0 === g.c1)
-    const ref = f && this.on.follow && this.columns[this.order[f.c]!]?.ref && this.src.cell(f.r, this.order[f.c]!) != null
+    const ref = f && f.c >= this.pins && this.on.follow && this.columns[this.order[f.c]!]?.ref && this.src.cell(f.r, this.order[f.c]!) != null
     this.refBtn.hidden = !ref
     const many = !!g && !this.rangeBox.hidden
     for (const s of this.rows) {
@@ -442,14 +510,16 @@ export class Grid {
       const within = many && s.at >= g.r0 && s.at <= g.r1
       s.root.classList.toggle('in', within)
       s.num.classList.toggle('in', within)
+      s.pins.forEach((c, k) => c.classList.toggle('sel', at && f.c === k || within && k >= g!.c0 && k <= g!.c1))
     }
-    const lit = f ? this.rows.find((s) => s.at === f.r)?.cells[f.c - this.c0] : undefined
+    const on = f && this.rows.find((s) => s.at === f.r)
+    const lit = on ? (f.c < this.pins ? on.pins[f.c] : on.cells[f.c - this.c0]) : undefined
     if (lit !== this.lit) {
       this.lit?.removeAttribute('aria-selected')
       lit?.setAttribute('aria-selected', 'true')
       this.lit = lit
     }
-    for (const h of this.head.children as Iterable<HTMLElement>) h.classList.toggle('in', !!g && Number(h.dataset.h) >= g.c0 && Number(h.dataset.h) <= g.c1)
+    for (const h of this.head.querySelectorAll<HTMLElement>('[data-h]')) h.classList.toggle('in', !!g && Number(h.dataset.h) >= g.c0 && Number(h.dataset.h) <= g.c1)
     if (!f || !g) return
     const place = (e: HTMLElement, x: number, y: number, w: number, h: number) => {
       e.style.transform = `translate(${x}px,${y}px)`
@@ -458,8 +528,10 @@ export class Grid {
     }
     const b = this.box(f)
     place(this.focusBox, b.x, b.y, b.w, b.h)
-    if (ref) this.refBtn.style.transform = `translate(${this.numeric[this.order[f.c]!] ? b.x + 5 : b.x + b.w - 23}px,${b.y + (this.row - 18) / 2}px)`
-    if (!this.rangeBox.hidden) place(this.rangeBox, this.left[g.c0]!, g.r0 * this.row, this.left[g.c1 + 1]! - this.left[g.c0]!, (g.r1 - g.r0 + 1) * this.row)
+    if (ref) this.refBtn.style.transform = `translate(${this.numeric[this.order[f.c]!] ? b.x + 4 : b.x + b.w - 26}px,${b.y + (this.row - 22) / 2}px)`
+    const x0 = this.left[Math.max(g.c0, this.pins)]!
+    if (!this.rangeBox.hidden) place(this.rangeBox, x0, g.r0 * this.row, Math.max(0, this.left[g.c1 + 1]! - x0), (g.r1 - g.r0 + 1) * this.row)
+    this.drawCopy()
   }
 
   /** Moves the focus, and with `extend` the other end of the selection stays. */
@@ -479,8 +551,9 @@ export class Grid {
     const room = this.height - HEAD
     if (b.y < root.scrollTop) root.scrollTop = b.y
     else if (b.y + this.row > root.scrollTop + room) root.scrollTop = b.y + this.row - room
-    if (b.x - this.gutter < root.scrollLeft) root.scrollLeft = b.x - this.gutter
-    else if (b.x + b.w > root.scrollLeft + this.width) root.scrollLeft = Math.min(b.x - this.gutter, b.x + b.w - this.width)
+    if (p.c < this.pins) return
+    if (b.x - this.edge < root.scrollLeft) root.scrollLeft = b.x - this.edge
+    else if (b.x + b.w > root.scrollLeft + this.width) root.scrollLeft = Math.min(b.x - this.edge, b.x + b.w - this.width)
   }
 
   selectRows(a: number, b: number): void {
@@ -494,18 +567,24 @@ export class Grid {
   private at(e: MouseEvent): Pos | null {
     const b = this.body.getBoundingClientRect()
     const r = Math.floor((e.clientY - b.top) / this.row)
-    const x = e.clientX - b.left
-    if (r < 0 || r >= this.src.count() || x < this.gutter) return null
+    if (r < 0 || r >= this.src.count() || this.inGutter(e)) return null
+    const [c, x] = this.column(e.clientX)
+    return x < this.left[this.order.length]! ? { r, c } : null
+  }
+
+  /** The column at a place on the screen. Those that stay cover the ones that scroll under them. */
+  private column(clientX: number): [number, number] {
+    const seen = clientX - this.root.getBoundingClientRect().left
+    const x = seen < this.edge ? seen : seen + this.root.scrollLeft
     let c = this.order.length - 1
     while (c > 0 && this.left[c]! > x) c--
-    return x < this.left[this.order.length]! ? { r, c } : null
+    return [c, x]
   }
 
   /** The cell nearest to a place on the screen. */
   private under(x: number, y: number): Pos {
     const b = this.body.getBoundingClientRect()
-    let c = this.order.length - 1
-    while (c > 0 && this.left[c]! > x - b.left) c--
+    const [c] = this.column(x)
     return { r: Math.max(0, Math.min(this.src.count() - 1, Math.floor((y - b.top) / this.row))), c }
   }
 
@@ -515,9 +594,12 @@ export class Grid {
   private down = (e: MouseEvent) => {
     const t = e.target as HTMLElement
     if (t.dataset.z) return this.resize(e, Number(t.dataset.z))
-    if (t.closest('.gl')) {
+    const button = t.closest('.gl')
+    if (button) {
       e.preventDefault()
-      if (this.focus) this.on.follow?.(this.focus)
+      if (e.button) return
+      if (button === this.copyBtn) this.over && this.on.copy?.(this.over)
+      else if (this.focus) this.on.follow?.(this.focus, isMac ? e.metaKey : e.ctrlKey)
       return
     }
     if (e.button !== 0 || t.closest('.edit')) return
@@ -530,9 +612,13 @@ export class Grid {
     const row = (m: MouseEvent) => Math.max(0, Math.min(this.src.count() - 1, Math.floor((m.clientY - this.body.getBoundingClientRect().top) / this.row)))
     const p = gutter ? null : this.at(e)
     if (!gutter && !p) return this.go(null)
-    if (p && e.altKey && this.on.follow) {
+    // With the key for links: to the row it points at, or to the address in it.
+    if (p && (e.altKey || (isMac ? e.metaKey : e.ctrlKey))) {
+      const v = this.src.cell(p.r, this.order[p.c]!)
       this.go(p)
-      return this.on.follow(p)
+      if (this.columns[this.order[p.c]!]!.ref && v != null) return this.on.follow?.(p, true)
+      if (typeof v === 'string' && /^https?:\/\/\S+$/.test(v)) window.open(v, '_blank', 'noopener,noreferrer')
+      return
     }
     const from = gutter ? (e.shiftKey && this.anchor ? this.anchor.r : row(e)) : 0
     if (gutter) this.selectRows(from, row(e))
@@ -674,7 +760,7 @@ export class Grid {
       return this.go({ r, c: c > last ? 0 : c < 0 ? last : c })
     }
     if (e.key === 'Escape') return this.go(this.anchor && (this.anchor.r !== f.r || this.anchor.c !== f.c) ? f : null)
-    if (e.key === 'Enter' && e.altKey) return this.on.follow?.(f)
+    if (e.key === 'Enter' && e.altKey) return this.on.follow?.(f, true)
     if (e.key === 'Enter' || e.key === 'F2') {
       e.preventDefault()
       return this.startEdit(f)

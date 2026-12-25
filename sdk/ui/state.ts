@@ -1,5 +1,5 @@
 /** What the page is showing. One studio per page, so plain module state. */
-import { batch, computed, signal, type ReadonlySignal, type Signal } from '@preact/signals'
+import { batch, computed, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals'
 import type { Look } from '../src/look.ts'
 import type { Column, ErrorBody, Filter, Info, SchemaTable, Sort } from '../src/protocol.ts'
 import { Api, ApiError, type Transport } from './api.ts'
@@ -42,6 +42,8 @@ export interface Host {
   reference?: boolean
   /** Keep the open table in the address, so a link opens the same one. */
   address?: boolean
+  /** Loads the SQL editor. */
+  code?: () => Promise<typeof import('./code.ts')>
 }
 
 export let api: Api = null as unknown as Api
@@ -135,14 +137,15 @@ export function openReference(t?: SchemaTable): void {
   })
 }
 
-export function openTable(s: string, n: string, view?: TableView): void {
-  if (narrow() && settings.value.sidebar) set({ sidebar: false })
+/** `behind` leaves the tab that is open in front. */
+export function openTable(s: string, n: string, view?: TableView, behind = false): void {
+  if (narrow() && settings.value.sidebar && !behind) set({ sidebar: false })
   if (host.reference) return go(idOf(s, n))
   // A view of its own (rows that point at one row) gets its own tab.
   const id = view ? `${idOf(s, n)}?${JSON.stringify(view)}` : idOf(s, n)
   batch(() => {
     if (!tabs.value.some((t) => t.id === id)) add({ id, kind: 'table', schema: s, name: n, view })
-    activeId.value = id
+    if (!behind) activeId.value = id
   })
 }
 export function openSql(text = '', title?: string): void {
@@ -177,9 +180,29 @@ function add(t: Tab) {
   tabs.value = at < 0 ? [...tabs.value, t] : tabs.value.toSpliced(at + 1, 0, t)
 }
 
-/** Tabs with edits that aren't saved say so before they close. */
+/* Where one has been, tab by tab, so there is a way back. A closed tab opens again. */
+const trail: Signal<{ all: Tab[]; at: number }> = signal({ all: [], at: -1 })
+export const backward: ReadonlySignal<boolean> = computed(() => trail.value.at > 0)
+export const forward: ReadonlySignal<boolean> = computed(() => trail.value.at < trail.value.all.length - 1)
+effect(() => {
+  const t = active.value
+  const { all, at } = trail.peek()
+  if (t && all[at]?.id !== t.id) trail.value = { all: [...all.slice(Math.max(0, at - 40), at + 1), t], at: Math.min(at, 40) + 1 }
+})
+export function travel(by: 1 | -1): void {
+  const { all, at } = trail.value
+  const t = all[at + by]
+  if (!t) return
+  batch(() => {
+    trail.value = { all, at: at + by }
+    if (!tabs.value.some((x) => x.id === t.id)) add(t)
+    activeId.value = t.id
+  })
+}
+
 /** Goes up when rows may have changed outside their own tab: an import, or SQL that writes. */
 export const touched: Signal<number> = signal(0)
+/** Tabs with edits that aren't saved say so before they close. */
 export const unsaved: Signal<Record<string, number>> = signal({})
 export function close(id: string): void {
   const n = unsaved.value[id]
@@ -219,16 +242,20 @@ export async function learnAll(): Promise<void> {
   for (let i = 0; i < list.length; i += 6) await Promise.allSettled(list.slice(i, i + 6).map((t) => learn(t.schema, t.name)))
 }
 
-/* Toasts */
-export interface Toast { id: number; text: string; detail?: string; bad?: boolean; action?: { label: string; run: () => void } }
+/* Toasts. `left` is how long it still has, `n` how often it was said, and `gone` that it is on its way out. */
+export interface Toast { id: number; text: string; detail?: string; bad?: boolean; action?: { label: string; run: () => void }; left: number; n: number; gone?: boolean }
 export const toasts: Signal<Toast[]> = signal([])
 let seq = 0
+/** The same thing said again is the same toast with its time back, and not one more. */
 export function toast(text: string, more: Partial<Toast> = {}): void {
-  const t = { id: ++seq, text, ...more }
-  toasts.value = [...toasts.value.slice(-2), t]
-  setTimeout(() => drop(t.id), more.bad ? 9000 : 4000)
+  const same = toasts.value.find((t) => !t.gone && t.text === text && t.detail === more.detail && !t.bad === !more.bad)
+  const t = { id: same?.id ?? ++seq, text, ...more, left: more.bad ? 9000 : more.action ? 6000 : 3000, n: (same?.n ?? 0) + 1 }
+  toasts.value = [...toasts.value.filter((x) => x !== same).slice(-4), t]
 }
-export const drop = (id: number): void => { toasts.value = toasts.value.filter((t) => t.id !== id) }
+export function drop(id: number): void {
+  toasts.value = toasts.value.map((t) => (t.id === id ? { ...t, gone: true } : t))
+  setTimeout(() => { toasts.value = toasts.value.filter((t) => t.id !== id || !t.gone) }, 200)
+}
 export function complain(what: string, e: unknown): void {
   if (e instanceof ApiError && e.status === 401) needsLogin.value = e.info.login ? e.info : null
   toast(what, { detail: e instanceof Error ? e.message : String(e), bad: true })
@@ -348,6 +375,7 @@ export function start(send: Transport, h: Host): void {
     needsLogin.value = null
     tabs.value = []
     activeId.value = ''
+    trail.value = { all: [], at: -1 }
     unsaved.value = {}
     toasts.value = []
     overlay.value = null

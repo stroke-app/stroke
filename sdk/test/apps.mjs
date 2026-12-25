@@ -87,15 +87,19 @@ const APPS = {
   // Its routes are code, so this is what a person does with the lines `init` prints.
   express: {
     deps: ['express@5', '@types/express@5', '@types/node', 'tsx@4'],
-    files: { 'src/server.ts': `import express from 'express'\nimport { toNodeHandler } from 'stroke-studio/node'\nimport { studio } from './studio.js'\n\nconst app = express()\napp.use('/studio', toNodeHandler(studio))\napp.listen(process.env.PORT)` },
+    files: { 'src/server.ts': `import express from 'express'\nimport { studio as mount } from 'stroke-studio/express'\nimport { studio } from './studio.js'\n\nconst app = express()\napp.use('/studio', mount(studio))\napp.listen(process.env.PORT)` },
     dev: ['tsx', '--env-file=.env', 'src/server.ts'], start: ['tsx', 'src/server.ts'],
   },
   hono: {
     deps: ['hono@4', '@hono/node-server', '@types/node', 'tsx@4'],
-    files: { 'src/server.ts': `import { serve } from '@hono/node-server'\nimport { Hono } from 'hono'\nimport { studio } from './studio.js'\n\nconst app = new Hono()\napp.all('/studio/*', (c) => studio.handler(c.req.raw, c))\nserve({ fetch: app.fetch, port: Number(process.env.PORT) })` },
+    files: { 'src/server.ts': `import { serve } from '@hono/node-server'\nimport { Hono } from 'hono'\nimport { studio as mount } from 'stroke-studio/hono'\nimport { studio } from './studio.js'\n\nconst app = new Hono()\napp.all('/studio/*', mount(studio))\nserve({ fetch: app.fetch, port: Number(process.env.PORT) })` },
     dev: ['tsx', '--env-file=.env', 'src/server.ts'], start: ['tsx', 'src/server.ts'],
   },
 }
+
+// The shortest way to write it: no options, so the address and the password come from the environment.
+APPS['next-bare'] = { ...APPS.next, bare: ['app/studio/[[...path]]/route.ts', `import { studio } from 'stroke-studio/next-js'\n\nexport const { GET, POST } = studio()`] }
+APPS['express-bare'] = { ...APPS.express, files: { 'src/server.ts': `import express from 'express'\nimport { studio } from 'stroke-studio/express'\n\nconst app = express()\napp.use('/studio', studio())\napp.listen(process.env.PORT)` } }
 
 const sdk = fileURLToPath(new URL('..', import.meta.url))
 const { DATABASE_URL, STUDIO_PASSWORD, ...clean } = process.env
@@ -160,7 +164,7 @@ async function use(dir, command, env, password) {
 }
 
 async function app(name) {
-  const { deps, files, tsconfig, secrets, dev, build, start } = APPS[name]
+  const { deps, files, tsconfig, secrets, bare, dev, build, start } = APPS[name]
   const dir = join(work, name)
   const put = (path, text) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), `${text}\n`) }
   put('package.json', JSON.stringify({ name: `app-${name}`, private: true, type: 'module' }))
@@ -170,6 +174,7 @@ async function app(name) {
   await run(dir, ['npm', 'i', '--no-audit', '--no-fund', '--legacy-peer-deps', tarball, 'pg@8', '@types/pg', 'typescript@5', ...deps])
 
   await run(dir, [join(dir, 'node_modules/.bin/stroke-studio'), 'init'])
+  if (bare) put(...bare)
   const env = Object.fromEntries(['.env', '.env.local'].flatMap((f) => { try { return readFileSync(join(dir, f), 'utf8').split('\n') } catch { return [] } }).filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))
 
   // Only the env file, as on the day somebody tries it.

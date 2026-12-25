@@ -1,5 +1,5 @@
 import { send, toRequest } from './node.ts'
-import type { Mountable } from './shared.ts'
+import { made, type Given } from './shared.ts'
 
 export type FastifyPlugin = (app: any, options: unknown, done: () => void) => void
 
@@ -8,14 +8,17 @@ export type FastifyPlugin = (app: any, options: unknown, done: () => void) => vo
  * what its plugins put there.
  *
  * ```ts
- * app.register(toFastifyPlugin(studio), { prefix: '/studio' })
+ * import { studio } from 'stroke-studio/fastify'
+ *
+ * app.register(studio({ db, password }), { prefix: '/studio' })
  * ```
  */
-export function toFastifyPlugin(studio: Mountable): FastifyPlugin {
+export function studio(options?: Given): FastifyPlugin {
+  const { handler: answer } = made(options)
   return (app, _options, done) => {
     const handler = async (req: any, rep: any) => {
       // Fastify has read the body already.
-      const r = await studio.handler(await toRequest(req.raw, rep.raw, req.body), req)
+      const r = await answer(await toRequest(req.raw, rep.raw, req.body), req)
       // Not before: until then an error is still Fastify's to answer.
       rep.hijack()
       await send(rep.raw, r).catch(() => rep.raw.destroy())
@@ -25,3 +28,5 @@ export function toFastifyPlugin(studio: Mountable): FastifyPlugin {
     done()
   }
 }
+/** The same, under the name it had first. */
+export const toFastifyPlugin: typeof studio = studio

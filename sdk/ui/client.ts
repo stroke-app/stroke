@@ -77,7 +77,7 @@ function mount(el: HTMLElement, o: ClientOptions, reference = false): () => void
   }
   const store = o.store ?? 'stroke-studio'
   el.classList.add('sk')
-  start(o.transport, { store, place: `${store}:${o.session ?? ''}`, live: o.live, leave: o.leave, links: o.links, trouble: o.trouble, open: o.open, home: o.home, address: o.address, look: clean(o.theme), fixed: o.customize === false, reference })
+  start(o.transport, { store, place: `${store}:${o.session ?? ''}`, live: o.live, leave: o.leave, links: o.links, trouble: o.trouble, open: o.open, home: o.home, address: o.address, look: clean(o.theme), fixed: o.customize === false, reference, code: () => import('./code.ts') })
   const stop = wear(el)
   render(h(App, {}), el)
   // Not on a site that sets its own.

@@ -2,67 +2,71 @@
 
 A database studio on a route of your own backend. Browse and edit rows, run SQL, and see how the tables connect, at a path you choose, behind the sign-in you already have. The same package makes [a reference](#a-reference-for-the-database): pages that explain the database, with code to copy. Both have [files and an MCP server for agents](#for-agents).
 
-```sh
-npx stroke-studio init
+```ts
+// app/studio/[[...path]]/route.ts, in Next.js
+import { studio } from 'stroke-studio/next-js'
+
+export const { GET, POST } = studio()
 ```
 
-That finds your framework and your database client, writes the studio and its route, and puts a password in your env file. It changes no code you wrote: where a route is a line in your server, it prints the line. `--dry` shows what it would do, and `--path /admin/db` puts it somewhere else.
+That is all of it. It reads `DATABASE_URL` and `STUDIO_PASSWORD`. Open `/studio`.
 
-By hand it is `npm install stroke-studio` and two files:
+`npx stroke-studio init` writes that file for you: it finds your framework and your database client, and puts a password in your env file. It changes no code you wrote. Where a route is a line in your server, it prints the line. `--dry` shows what it would do, and `--path /admin/db` puts it somewhere else.
+
+To decide more, say more:
 
 ```ts
-// studio.ts
-import { createStudio } from 'stroke-studio'
-
-export const studio = createStudio({
-  db: process.env.DATABASE_URL,
-  password: process.env.STUDIO_PASSWORD,
-  write: true,
+export const { GET, POST } = studio({
+  db: pool,                                  // the client your app has
+  auth: (request) => isAdmin(request),       // the sign-in your app has
+  write: true,                               // people may edit, not only look
 })
 ```
 
-```ts
-// app/studio/[[...path]]/route.ts, in Next.js
-import { toNextJsHandler } from 'stroke-studio/next-js'
-import { studio } from '@/studio'
-
-export const { GET, POST } = toNextJsHandler(studio)
-```
-
-Open `/studio`. There is no build step, there are no assets to copy, and it sends nothing anywhere.
+There is no build step, there are no assets to copy, and it sends nothing anywhere.
 
 - PostgreSQL, MySQL, MariaDB and SQLite, on your own server or [a host such as Neon, Supabase, PlanetScale, Turso or Cloudflare](#the-database).
 - Node 20.19 and later, Bun, Deno and Cloudflare Workers.
 - The client you have: a driver, [Drizzle, Prisma, TypeORM, Knex or Sequelize](#with-an-orm).
-- [Typed functions](#from-your-own-code) for the same calls, and [plugins](#plugins).
-- No dependencies. A server loads 22 KB gzipped to start. The page is 80 KB over the wire, plus 47 KB for its two typefaces, and the browser keeps them.
+- [Tables as functions](#from-your-own-code) in your own code, and [plugins](#plugins).
+- No dependencies. A server loads 23 KB gzipped to start. The page is 89 KB over the wire, plus 47 KB for its two typefaces. The SQL editor is 129 KB more, and loads after the page is up. The browser keeps them all.
 
 ## Mount it
 
-`studio.handler` takes a web `Request` and returns a `Response`. Frameworks that work that way need nothing else:
+Each framework has an entry with one function, `studio`. It takes [options](#options), or nothing.
+
+| | Import `studio` from | |
+| --- | --- | --- |
+| Next.js | `stroke-studio/next-js` | `export const { GET, POST } = studio()` |
+| SvelteKit | `stroke-studio/svelte-kit` | `export const { GET, POST } = studio()` |
+| Astro | `stroke-studio/astro` | `export const { GET, POST } = studio()` |
+| SolidStart | `stroke-studio/solid-start` | `export const { GET, POST } = studio()` |
+| TanStack Start | `stroke-studio/tanstack-start` | `server: { handlers: studio() }` |
+| React Router | `stroke-studio/react-router` | `const { loader, action } = studio()` |
+| Hono | `stroke-studio/hono` | `app.all('/studio/*', studio())` |
+| Express, NestJS | `stroke-studio/express` | `app.use('/studio', studio())` |
+| Fastify, NestJS on Fastify | `stroke-studio/fastify` | `app.register(studio(), { prefix: '/studio' })` |
+| node:http | `stroke-studio/node` | `createServer(studio())` |
+
+SvelteKit and Astro keep `.env` out of `process.env`, so there `studio()` needs its `db` and `password`. `init` writes them.
+
+Everywhere else, make one with `createStudio`. Its `handler` takes a web `Request` and returns a `Response`:
+
+```ts
+import { createStudio } from 'stroke-studio'
+
+const studio = createStudio()
+```
 
 | | |
 | --- | --- |
-| Hono | `app.all('/studio/*', (c) => studio.handler(c.req.raw, c))` |
 | Elysia | `new Elysia().mount('/studio', studio.handler)` |
 | H3 2 | `app.all('/studio/**', (event) => studio.handler(event.req, event))` |
 | Bun | `Bun.serve({ routes: { '/studio': studio.handler, '/studio/*': studio.handler } })` |
 | Deno | `Deno.serve((request) => studio.handler(request))` |
 | Cloudflare Workers | `export default studio` |
 
-The others have an entry of their own:
-
-| | Import | |
-| --- | --- | --- |
-| Next.js | `stroke-studio/next-js` | `export const { GET, POST } = toNextJsHandler(studio)` |
-| Express, NestJS | `stroke-studio/node` | `app.use('/studio', toNodeHandler(studio))` |
-| Fastify, NestJS on Fastify | `stroke-studio/fastify` | `app.register(toFastifyPlugin(studio), { prefix: '/studio' })` |
-| node:http | `stroke-studio/node` | `createServer(toNodeHandler(studio))` |
-| SvelteKit | `stroke-studio/svelte-kit` | `export const { GET, POST } = toSvelteKitHandler(studio)` |
-| Astro | `stroke-studio/astro` | `export const { GET, POST } = toAstroHandler(studio)` |
-| SolidStart | `stroke-studio/solid-start` | `export const { GET, POST } = toSolidStartHandler(studio)` |
-| TanStack Start | `stroke-studio/tanstack-start` | `server: { handlers: toTanStackStartHandler(studio) }` |
-| React Router | `stroke-studio/react-router` | `const { loader, action } = toReactRouterHandler(studio)` |
+A studio made that way also goes into any `studio()` above, for an app that wants its [functions](#from-your-own-code) too: `import { studio as mount } from 'stroke-studio/hono'` and `mount(studio)`.
 
 Where the file goes, in those that route by files:
 
@@ -90,7 +94,9 @@ A build doesn't need the password on Next.js, Nuxt, Astro, React Router, TanStac
 Koa writes an answer of its own unless told not to:
 
 ```ts
-const handle = toNodeHandler(studio)
+import { studio } from 'stroke-studio/node'
+
+const handle = studio()
 
 router.all(['/studio', '/studio/{*path}'], async (ctx) => {
   ctx.respond = false
@@ -102,7 +108,7 @@ Node closes a connection after 5 seconds of quiet, and the next click has to ope
 
 ## The database
 
-`db` is a client the app already has, a connection string, or a function that gets the framework's context and returns either.
+`db` is a client the app already has, a connection string, or a function that gets the framework's context and returns either. Left out, it is the first of `DATABASE_URL`, `POSTGRES_URL`, `MYSQL_URL` and `TURSO_DATABASE_URL` that is set.
 
 ```ts
 createStudio({ db: pool, ... })
@@ -160,7 +166,7 @@ The studio uses the client inside, so a decimal keeps its digits and a timestamp
 
 ## Who gets in
 
-One of `password`, `users` and `auth` is required. The studio does not start without an answer.
+`password`, `users` or `auth` decides. With none of them it is the password in `STUDIO_PASSWORD`, and without that the studio does not start. An option that is there but `undefined` counts as a mistake and not as left out, so a missing variable never opens anything.
 
 ```ts
 // One password, at least 8 characters. The page asks for it and keeps a signed cookie for a week.
@@ -215,8 +221,8 @@ What else holds:
 
 | Option | Default | |
 | --- | --- | --- |
-| `db` | | A connection string, a client, or a function that gets the context and returns one |
-| `password` | | One password for everyone |
+| `db` | `DATABASE_URL` | A connection string, a client, or a function that gets the context and returns one |
+| `password` | `STUDIO_PASSWORD` | One password for everyone |
 | `users` | | Or people: `{ name, password, write }` each |
 | `auth` | | A function that decides per request, or `false` |
 | `write` | `false` | Allow edits, imports and SQL that writes |
@@ -246,20 +252,36 @@ createStudio({
 
 ## From your own code
 
-`studio.api` has the studio's calls as functions, with their types. They skip HTTP and `auth`, so check who is asking first.
+`studio.table` reads and writes one table, with rows as objects.
+
+```ts
+import { studio } from './studio' // made with createStudio()
+
+const orders = studio.table('orders')
+
+await orders.find({ where: { status: 'paid' }, sort: '-created_at', limit: 20 })
+await orders.get(42)
+await orders.count({ where: { total: { gte: 100 } } })
+await orders.create({ status: 'new', total: 12 })
+await orders.update(42, { status: 'shipped' })
+await orders.delete(42)
+```
+
+- In `where`, a value has to match, a list means one of them, `null` is NULL, and an object compares: `neq`, `gt`, `gte`, `lt`, `lte`, `contains`, `notContains`, `startsWith`, `endsWith`, and `notNull: true`.
+- `find` returns 100 rows unless `limit` says otherwise, and 1,000 at most. Turn pages with `offset`.
+- A key of several columns is an object: `items.get({ order_id: 1, line: 2 })`.
+- Changing a row needs `write: true`, on the studio or as the last argument: `orders.delete(42, { write: true })`. A row that is gone, a table that isn't there and an `undefined` in `where` are errors.
+- Give the row a type with `studio.table<Order>('orders')`.
+- Dates, decimals and integers too big for a number come as text, so nothing is rounded.
+
+`studio.api` has every call the page makes:
 
 ```ts
 const { tables } = await studio.api.schema()
-const { rows } = await studio.api.rows({
-  schema: 'public',
-  table: 'orders',
-  filters: [{ column: 'status', op: 'eq', value: 'paid' }],
-  limit: 20,
-})
 await studio.api.query({ sql: 'select count(*) from orders' }, { user: 'nightly report', signal })
 ```
 
-The second argument says whom the call is for: `write`, `user`, `signal`, and `context` when `db` is a function. `studio.close()` ends the connections the studio opened itself.
+These functions skip HTTP and `auth`, so check who is asking first. Their last argument says whom the call is for: `write`, `user`, `signal`, and `context` when `db` is a function. `studio.close()` ends the connections the studio opened itself.
 
 ## Plugins
 
@@ -303,9 +325,9 @@ await studio.api.biggest({ limit: 3 }) // string[]
 
 ```ts
 import { createReference } from 'stroke-studio'
+import { studio } from 'stroke-studio/hono'
 
 const docs = createReference({
-  db: process.env.DATABASE_URL,
   password: process.env.DOCS_PASSWORD,
   about: 'The database behind the shop.\n\nTimes are in UTC.',
   notes: {
@@ -314,10 +336,10 @@ const docs = createReference({
   },
 })
 
-app.all('/docs/*', (c) => docs.handler(c.req.raw, c))
+app.all('/docs/*', studio(docs))
 ```
 
-It mounts like the studio and takes the same options, apart from `write`, `sql`, `maxRows` and `onQuery`.
+It mounts like a studio, in the same `studio()`, and takes the same options, apart from `write`, `sql`, `maxRows` and `onQuery`.
 
 - It can't write, whatever `auth` or `users` say.
 - It shows no rows, and not how many there are. With `data: true` a Run button reads the first 10 rows of a table.
@@ -347,6 +369,8 @@ claude mcp add --transport http shop https://example.com/docs/mcp \
 The token is the password, or `name:password` where people have names. The files take the same header, and `curl -u name:password`. With `auth`, your function gets the request and decides, so let a token of your own through there.
 
 The MCP server has `list_tables`, which also searches columns, descriptions and enum values, and `describe_tables`. Where rows may be read it has `read_rows` and `count_rows`, and in a studio with SQL also `query`. It never writes, not even for someone who may, and `onQuery` hears about its queries. An answer stops at 100 rows or about 24,000 characters.
+
+An agent that writes your code has [`AGENTS.md`](./AGENTS.md) in the package: the whole API on one page.
 
 An agent that asks for the page with `Accept: text/markdown` gets `llms.txt`. `agents: false` turns all of this off.
 

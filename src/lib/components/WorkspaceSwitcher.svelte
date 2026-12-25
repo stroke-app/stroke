@@ -61,7 +61,7 @@
     <WorkspaceMark
       workspace={active}
       size={look === 'mark' ? 'chrome' : 'sm'}
-      class={look === 'mark' ? 'group-hover:brightness-110 group-hover:ring-2 group-hover:ring-foreground/15 group-data-[state=open]:ring-2 group-data-[state=open]:ring-foreground/25' : ''}
+      class={look === 'mark' ? 'group-hover:brightness-110 group-data-[state=open]:brightness-110' : ''}
     />
     {#if look === 'pill'}
       <span class="min-w-0 truncate text-ui-sm font-medium text-foreground">{active?.name}</span>

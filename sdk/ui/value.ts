@@ -1,13 +1,12 @@
-/** What opens on a cell: a box exactly as large as the cell for a short value, a card for a long one or one that can only be read. */
-import { copyText } from './export.ts'
+/** What opens on a cell: a box exactly as large as the cell for a short value, and one that unfolds from it for a long one. */
+import { copy } from './export.ts'
+import { complain } from './state.ts'
 import type { Grid } from './grid.ts'
 
 export interface ValueBox {
   grid: Grid
   /** The cell, on the grid's layer. */
   at: DOMRect
-  name: string
-  type: string
   text: string
   label: string
   /** Numbers stay at the right. */
@@ -32,6 +31,8 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text =
 /** The widest a short value grows while it is typed. */
 const WIDE = 480
 const CARD = 420
+/** Longer than this, a value that can only be read unfolds too. */
+const SHORT = 60
 
 export function openValue(o: ValueBox): void {
   const { grid: g, at } = o
@@ -43,7 +44,7 @@ export function openValue(o: ValueBox): void {
   area.placeholder = o.placeholder ?? ''
   area.setAttribute('aria-label', o.label)
   let open = true
-  const card = o.long || o.locked
+  const card = o.long || o.locked && (o.text.length > SHORT || o.text.includes('\n'))
   const box = card ? make('div', 'edit long') : area
   // A grid holds rows and cells, so for a screen reader the box is in one of each.
   const line = make('div', 'eh')
@@ -59,8 +60,6 @@ export function openValue(o: ValueBox): void {
     o.done(o.locked ? undefined : keep, rows, columns)
   }
   if (card) {
-    const top = make('header', '')
-    top.append(make('b', '', o.name), make('small', '', o.type))
     const low = make('div', 'low')
     const button = (text: string, cls: string, run: () => void, title = '') => {
       const b = make('button', `b ${cls}`, text)
@@ -69,28 +68,33 @@ export function openValue(o: ValueBox): void {
       b.addEventListener('click', run)
       low.append(b)
     }
-    button('Copy', '', () => copyText(area.value, 'Copied'))
+    button('Copy', 'copy', () => void copy(area.value).then(() => {
+      const b = low.firstElementChild!
+      b.textContent = 'Copied'
+      setTimeout(() => (b.textContent = 'Copy'), 1400)
+    }, (e) => complain('Not copied', e)))
     if (!o.locked && o.nullable) button('Set NULL', '', () => shut(null))
     low.append(make('span', 'gap'))
     button(o.locked ? 'Close' : 'Cancel', '', () => shut(undefined), 'Esc')
     if (!o.locked) button('Done', 'main', () => shut(area.value), 'Enter. Shift+Enter starts a new line.')
-    box.append(top, area, low)
+    box.append(area, low)
     // The text keeps the focus while its buttons are pressed.
     box.addEventListener('mousedown', (e) => { if (e.target !== area) e.preventDefault() })
     const w = Math.min(Math.max(at.width, CARD), g.root.clientWidth - 68)
-    const lines = o.text.split('\n').reduce((n, l) => n + 1 + Math.floor(l.length / 48), 0)
-    const h = Math.min(260, Math.max(o.locked ? 40 : 64, lines * 20 + 12))
-    area.style.height = `${h}px`
     box.style.width = `${w}px`
     box.style.left = `${Math.max(g.root.scrollLeft + 60, Math.min(at.x, g.root.scrollLeft + g.root.clientWidth - w - 8))}px`
-    box.style.top = `${Math.max(g.root.scrollTop + 4, Math.min(at.y + at.height + 4, g.root.scrollTop + g.root.clientHeight - h - 130))}px`
   } else {
     area.className = `edit${o.end ? ' num' : ''}`
     Object.assign(area.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${at.width}px`, height: `${at.height}px` })
   }
-  /** As wide as the cell until the text needs more. */
+  /** As large as the cell until the text needs more. */
   const fit = () => {
-    if (card) return
+    if (card) {
+      area.style.height = '0'
+      area.style.height = `${Math.min(Math.max(area.scrollHeight, at.height), 320, g.root.clientHeight - 80)}px`
+      box.style.top = `${Math.max(g.root.scrollTop + 4, Math.min(at.y, g.root.scrollTop + g.root.clientHeight - box.offsetHeight - 8))}px`
+      return
+    }
     area.style.width = `${at.width}px`
     if (area.scrollWidth > area.clientWidth) area.style.width = `${Math.min(WIDE, area.scrollWidth + 2)}px`
   }
@@ -98,7 +102,7 @@ export function openValue(o: ValueBox): void {
     e.stopPropagation()
     const mod = e.metaKey || e.ctrlKey
     if (e.key === 'Escape') shut(undefined)
-    else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) shut(area.value, card && !mod ? 0 : 1)
+    else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) shut(area.value, o.locked || card && !mod ? 0 : 1)
     else if (e.key === 'Tab') shut(area.value, 0, e.shiftKey ? -1 : 1)
     else if (mod && e.key === 's') { shut(area.value); o.save?.() }
     else return
@@ -110,6 +114,8 @@ export function openValue(o: ValueBox): void {
   area.focus({ preventScroll: true })
   fit()
   // At the end, to go on writing. Typing without opening the cell first replaces what is in it.
-  area.setSelectionRange(area.value.length, area.value.length)
+  // One that can only be read is there to be copied.
+  if (o.locked && !card) area.select()
+  else area.setSelectionRange(area.value.length, area.value.length)
   if (card) area.scrollTop = 0
 }

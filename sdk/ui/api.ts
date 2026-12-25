@@ -4,13 +4,26 @@ import type { Change, Column, CountResult, ErrorBody, Info, QueryResult, Result,
 /** Sends one call and gives the answer, or throws an `ApiError`. */
 export type Transport = (name: string, body: unknown, signal?: AbortSignal) => Promise<any>
 
+/** What went wrong, out of the JSON some services wrap it in: `D1 API error 400: {"errors":[{"message":"no such column: x"}]}`. */
+function plain(message: string): string {
+  const json = /\{[\s\S]*\}/.exec(message)?.[0]
+  if (!json) return message
+  try {
+    const o = JSON.parse(json)
+    const said = o.errors?.[0]?.message ?? o.error?.message ?? o.message ?? o.error
+    return typeof said === 'string' && said ? said.replace(/(: | at offset \d+: )SQLITE_ERROR$/, '') : message
+  } catch {
+    return message
+  }
+}
+
 export class ApiError extends Error {
   status: number
   info: Partial<ErrorBody>
   /** Nothing answered: the server stopped, or the network did. */
   offline: boolean
   constructor(message: string, status = 0, info: Partial<ErrorBody> = {}, offline = false) {
-    super(message)
+    super(plain(message))
     this.status = status
     this.info = info
     this.offline = offline

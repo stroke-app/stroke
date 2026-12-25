@@ -1,10 +1,10 @@
 /** Serves the studio page. The files are built from `ui/` and packed, compressed, into `ui.ts` and `fonts.ts`. */
 import { MARK } from './mark.ts'
-import { css, fontNames, js, jsName, styleHash } from './ui.ts'
+import { codeName, css, fontNames, js, jsName, styleHash } from './ui.ts'
 
 /** The page and its script are the same for everyone, so they are unpacked once. */
 const bytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
-let packed: Uint8Array | null = null
+const packed = new Map<string, Uint8Array>()
 
 /**
  * The page can't know from the server where it is mounted: a framework may cut
@@ -80,13 +80,14 @@ export async function asset(request: Request, path: string): Promise<Response | 
   const name = path.slice(path.lastIndexOf('/') + 1)
   const face = (['sans', 'mono'] as const).find((k) => fontNames[k] === name)
   if (face) return new Response(bytes((await import('./fonts.ts'))[face]) as BodyInit, { headers: { ...KEEP, 'content-type': 'font/woff2' } })
-  if (name !== jsName) return /^studio-\w+\.js$/.test(name) ? new Response('This page is from an older version. Reload it.\n', { status: 404 }) : null
-  packed ??= bytes(js)
+  if (name !== jsName && name !== codeName) return /^studio-[\w-]+\.js$/.test(name) ? new Response('This page is from an older version. Reload it.\n', { status: 404 }) : null
+  if (!packed.has(name)) packed.set(name, bytes(name === jsName ? js : (await import('./code.ts')).code))
+  const file = packed.get(name)!
   const headers: Record<string, string> = { ...KEEP, 'content-type': 'text/javascript; charset=utf-8', vary: 'accept-encoding' }
   if (packs(request)) {
     headers['content-encoding'] = 'gzip'
     // Cloudflare would compress it a second time without `encodeBody`.
-    return new Response(packed as BodyInit, { headers, encodeBody: 'manual' } as ResponseInit)
+    return new Response(file as BodyInit, { headers, encodeBody: 'manual' } as ResponseInit)
   }
-  return new Response(new Blob([packed as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')), { headers })
+  return new Response(new Blob([file as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip')), { headers })
 }
