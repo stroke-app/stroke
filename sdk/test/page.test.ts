@@ -14,7 +14,13 @@ import { toNodeHandler } from '../src/integrations/node.ts'
 const { TEST_PLAYWRIGHT: lib, TEST_CHROME: executablePath, TEST_BROWSER: kind = 'chromium' } = process.env
 const chromium = kind === 'chromium'
 
-describe('page', { skip: !lib, concurrency: 4 }, () => {
+/** The SQL editor of the tab in front, once it is there. */
+const sqlOf = async (p: any, view = '.view:not([hidden]) ') => { const e = p.locator(`${view}.cm-content`); await e.waitFor(); return e }
+const fillSql = async (p: any, e: any, text: string) => { await e.click(); await p.keyboard.press('Control+KeyA'); await p.waitForTimeout(30); await p.keyboard.insertText(text) }
+const textOf = (e: any): Promise<string> => e.evaluate((x: any) => [...x.querySelectorAll('.cm-line')].map((l: any) => l.textContent).join('\n'))
+
+// WebKit draws every page in one process and without a graphics card here: with four large ones at once, a frame took seconds.
+describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
   let browser: any
   const servers: Server[] = []
   before(async () => {
@@ -80,7 +86,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await q.close()
     return t
   }
-  async function eventually(fn: () => unknown, ms = 3000) {
+  async function eventually<T>(fn: () => T | Promise<T>, ms = 3000): Promise<T> {
     const until = Date.now() + ms
     for (;;) {
       try { return await fn() } catch (e) { if (Date.now() > until) throw e }
@@ -300,11 +306,12 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
         await ready()
       }
       await (await cell(3, 'bio')).click({ button: 'right' })
-      await p.click('.menu >> text=Copy as JSON')
+      await p.hover('.menu >> text=Copy as')
+      await p.click('.menu >> text="JSON"')
       await p.waitForSelector('.toasts >> text=Copied 1 row')
       await eventually(async () => assert.deepEqual(JSON.parse(await pasted(p)), [{ bio: 'z'.repeat(3000) }]))
       await (await cell(2, 'name')).click({ button: 'right' })
-      await p.locator('.menu button').first().click()
+      await p.click('.menu [role=menuitem]:has(span:text-is("Copy"))')
       await eventually(async () => assert.equal(await pasted(p), 'user 2'))
     }
     await done()
@@ -503,27 +510,27 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ready()
     await p.keyboard.press('Alt+n')
     await p.keyboard.type('select 42')
-    const ed = p.locator(`${view}textarea[aria-label=SQL]`)
-    assert.equal(await ed.inputValue(), 'select 42')
-    await ed.fill('select name from users where id = 1;\n\nselect count(*) as n from posts;')
+    const ed = await sqlOf(p, view)
+    assert.equal(await textOf(ed), 'select 42')
+    await fillSql(p, ed, 'select name from users where id = 1;\n\nselect count(*) as n from posts;')
     await ed.press('Control+Enter')
     await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), '50'))
     await ed.press('Control+Shift+Enter')
     await p.click(`${view}.choose:has-text("Result")`)
     await p.click('.menu >> text=1. select name')
     await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), 'user 1'))
-    await ed.fill('selec 1')
+    await fillSql(p, ed, 'selec 1')
     await ed.press('Control+Enter')
     await p.waitForSelector('.note.bad')
     assert.match(await p.textContent(`${view}.note.bad`), /syntax/)
-    assert.equal(await p.textContent(`${view}.code .bad`), 'selec', 'the word it means is marked')
-    await ed.fill("insert into nokey values ('from the console')")
+    assert.equal(await p.textContent(`${view}.cm-content .bad`), 'selec', 'the word it means is marked')
+    await fillSql(p, ed, "insert into nokey values ('from the console')")
     await ed.press('Control+Enter')
     await p.waitForSelector('text=1 row changed')
     assert.equal(get('select count(*) n from nokey').n, 2)
     await p.click('[aria-label="Saved and earlier queries"]')
     await p.click('.menu >> text=select name from users')
-    assert.match(await ed.inputValue(), /^select name/)
+    assert.match(await textOf(ed), /^select name/)
     await done()
   })
 
@@ -532,7 +539,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await ready()
     await p.keyboard.press('Alt+KeyN')
     const run = async (sql: string) => {
-      await p.locator('.view:not([hidden]) textarea').click()
+      await (await sqlOf(p)).click()
       await p.keyboard.press('Control+KeyA')
       await p.keyboard.insertText(sql)
       await p.keyboard.press('Control+Enter')
@@ -545,6 +552,13 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await run("select name, age - 3 as score from users where id < 7")
     await p.waitForSelector('.chart .bars')
     assert.deepEqual(await p.locator('.chart .bars b').allTextContents(), ['-2', '-1', '0', '1', '2', '3'])
+    // Two series, piled up, with their names.
+    await run("select '2026-0' || (1 + id % 3) as month, vip, count(*) as people from (select id, id % 2 as v, case id % 2 when 0 then 'yes' else 'no' end as vip from users) group by 1, 2")
+    await p.click('.chart .choose:has-text("Not split")')
+    await p.click('.menu >> text=vip')
+    assert.deepEqual((await p.locator('.chart .legend li').allTextContents()).sort(), ['no', 'yes'])
+    await p.click('.chart [aria-label=Columns]')
+    assert.equal(await p.locator('.chart .line path[style*=fill]').count(), 6)
     // One column can't be drawn.
     await run('select name from users limit 3')
     await p.waitForSelector('footer:has-text("3 rows")')
@@ -558,7 +572,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     const copy = async (column: string) => {
       await ready()
       await (await cell(3, column)).click({ button: 'right' })
-      await p.click('.menu >> text=Copy as JSON')
+      await p.hover('.menu >> text=Copy as')
+      await p.click('.menu >> text="JSON"')
       await p.waitForSelector('.toasts >> text=/Copied 1 row|Not copied/')
       assert.equal(await p.locator('.toasts .bad').count(), 0)
     }
@@ -588,31 +603,168 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await done()
   })
 
-  it('draws the text it has, however long', async () => {
+  it('keeps what is typed while the editor is still on its way', async () => {
+    const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    let go = () => {}
+    const held = new Promise<void>((r) => { go = r })
+    await p.route(/studio-code-/, async (r: any) => { await held; await r.continue() })
+    await p.keyboard.press('Alt+n')
+    await p.waitForSelector(`${view}.ed textarea`)
+    await p.keyboard.type('select 42 as n')
+    for (let i = 0; i < 5; i++) await p.keyboard.press('ArrowLeft')
+    go()
+    const ed = await sqlOf(p, view)
+    assert.equal(await textOf(ed), 'select 42 as n')
+    await p.keyboard.type('0')
+    assert.equal(await textOf(ed), 'select 420 as n', 'the caret stays where it was')
+    await ed.press('Control+Enter')
+    await eventually(async () => assert.equal(await p.locator(`${view}.gw[aria-rowindex="1"] .gc`).first().textContent(), '420'))
+    await done()
+  })
+
+  it('opens a table from its name in SQL', async () => {
     const { p, ready, done, view } = await open('?table=users')
     await ready()
     await p.keyboard.press('Alt+n')
-    const ed = p.locator(`${view}textarea[aria-label=SQL]`)
-    const drawn = () => p.locator(`${view}.code pre`).evaluate((e: any) => e.textContent)
-    const same = async () => eventually(async () => assert.equal(await drawn(), `${await ed.inputValue()}\n`))
-    const text = `/* one\n\ntwo */ select 'a\n;\n<b>' as "x\ny";\n\n\n${'select 1;\n'.repeat(3)}${'-- a line\n'.repeat(90)}`
-    await ed.fill(text)
-    await same()
-    assert.equal(await p.locator(`${view}.code pre .c`).first().textContent(), '/* one')
-    assert.equal((await p.locator(`${view}.nums`).evaluate((e: any) => e.innerText)).trim().split(/\s+/).length, text.split('\n').length)
-    const high = (s: string) => p.locator(view + s).evaluate((e: any) => e.scrollHeight)
-    assert.equal(await high('.code pre'), await high('.nums'))
-    // The same line three times, one of them changed, and lines put in and taken out in the middle.
-    await ed.evaluate((e: any) => { const i = e.value.lastIndexOf('select 1'); e.setSelectionRange(i, i) })
-    await p.keyboard.type('x')
-    await same()
+    const ed = await sqlOf(p, view)
+    await fillSql(p, ed, 'select * from posts')
+    const box = (await p.locator(`${view}.cm-line`).boundingBox())!
+    const wide = await p.locator(`${view}.cm-line`).evaluate((e: any) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().width })
+    await p.mouse.click(box.x + wide - 4, box.y + 9, { modifiers: ['Control'] })
+    await p.keyboard.down('Control')
+    await p.mouse.click(box.x + wide - 4, box.y + 9)
+    await p.keyboard.up('Control')
+    await p.waitForSelector('.t[data-on]:has-text("posts")')
+    await done()
+  })
+
+  it('shows the row a key points at, a value and a row as JSON under the rows', async () => {
+    const { p, ready, done, cell, view } = await open('?table=posts')
+    await ready()
+    await (await cell(4, 'user_id')).click()
+    await p.click(`${view}[aria-label="Show the row this points at"]`)
+    const peek = p.locator(`${view}.peek`)
+    const first = (n: number) => peek.locator('.gw[aria-rowindex="1"] .gc').nth(n).textContent()
+    await eventually(async () => assert.deepEqual([await peek.locator('header b').textContent(), await first(1)], ['users', 'user 4']))
+    // It goes along with the selection.
+    await p.keyboard.press('ArrowDown')
+    await eventually(async () => assert.equal(await first(1), 'user 5'))
+    await p.keyboard.press('Control+e')
+    await eventually(async () => assert.equal(await peek.locator('pre').textContent(), '5'))
+    await p.keyboard.press('Alt+KeyJ')
+    await eventually(async () => assert.match((await peek.locator('.jtree').textContent())!, /title: "post 5"/))
     await p.keyboard.press('Escape')
+    await peek.waitFor({ state: 'detached' })
+    // With the key held, the click goes there.
+    await p.keyboard.down('Control')
+    await (await cell(3, 'user_id')).click()
+    await p.keyboard.up('Control')
+    await p.waitForSelector('.t[data-on]:has-text("users")')
+    await eventually(async () => assert.equal(await (await cell(1, 'name')).textContent(), 'user 3'))
+    // Back to where one was, and forward.
+    await p.click('[aria-label="Back"]')
+    await p.waitForSelector('.t[data-on]:has-text("posts")')
+    await p.click('[aria-label="Forward"]')
+    await p.waitForSelector('.t[data-on]:has-text("users")')
+    await done()
+  })
+
+  it('shows rows as JSON that folds', async () => {
+    const { p, ready, done, view } = await open('?table=users')
+    await ready()
+    await p.click(`${view}[role=tab]:has-text("JSON")`)
+    const tree = p.locator(`${view}.jtree`)
+    assert.match((await tree.textContent())!, /name: "user 1".*meta: \{ n: 1 \}/s)
+    await p.click(`${view}.json [aria-label="Expand all"]`)
+    assert.match((await tree.textContent())!, /meta: \{n: 1\}/)
+    await p.click(`${view}.json [aria-label="Collapse all"]`)
+    assert.equal((await tree.textContent())!, '[ 100 items ]')
+    await tree.locator('button').click()
+    assert.equal(await tree.locator('> button').count(), 101)
+    await done()
+  })
+
+  it('keeps a pinned column in view, and works on it', async () => {
+    const { p, ready, done, cell, view } = await open('?table=users', undefined, { viewport: { width: 760, height: 600 } })
+    await ready()
+    const name = p.locator(`${view}.gh .gc:has(b:text-is("name"))`)
+    await name.click({ button: 'right' })
+    await p.click('.menu >> text=Pin to the left')
+    const pinned = p.locator(`${view}.gn .gc`, { hasText: /^user 2$/ })
+    const at = (await pinned.boundingBox())!.x
+    await p.locator(`${view}.grid`).evaluate((e: any) => { e.scrollLeft = 300 })
+    await eventually(async () => assert.equal((await pinned.boundingBox())!.x, at))
+    await pinned.click()
     await p.keyboard.press('Enter')
+    const box = (await p.locator(`${view}textarea.edit`).boundingBox())!
+    assert.ok(Math.abs(box.x - at) < 1, 'it is edited where it stands')
+    await p.keyboard.press('Control+KeyA')
+    await p.keyboard.type('Pinned')
     await p.keyboard.press('Enter')
-    await same()
-    for (let i = 0; i < 3; i++) await p.keyboard.press('Backspace')
-    await same()
-    assert.equal(await ed.inputValue(), text)
+    await p.waitForSelector(`${view}.gn .gc.s-e:has-text("Pinned")`)
+    // The next column is the first that scrolls, and it comes out from under this one.
+    await p.keyboard.press('Home')
+    await p.keyboard.press('ArrowRight')
+    // Scrolled back by the key, and drawn in a frame after it.
+    const id = await eventually(async () => (await (await cell(3, 'id')).boundingBox())!)
+    assert.ok(id.x >= at + (await pinned.or(p.locator(`${view}.gn .gc`).first()).first().boundingBox())!.width - 1, 'not hidden under it')
+    await p.reload()
+    await ready()
+    assert.equal(await p.locator(`${view}.gh .gn .gc b`).textContent(), 'name', 'still pinned')
+    await done()
+  })
+
+  it('searches through a bridge that only takes conditions', async () => {
+    const { p, ready, done, view, shows } = await open('?table=posts')
+    await ready()
+    const wheres: string[] = []
+    await p.route(/api\/(info|rows)/, async (r: any) => {
+      if (/rows/.test(r.request().url())) { const b = r.request().postDataJSON(); assert.equal(b.search, undefined); wheres.push(b.where ?? ''); return r.continue() }
+      const a = await r.fetch()
+      const info = await a.json()
+      await r.fulfill({ response: a, json: { ...info, features: info.features.filter((f: string) => f !== 'filters') } })
+    })
+    await p.reload()
+    await ready()
+    await p.fill(`${view}[aria-label="Search rows"]`, "ST 4_'")
+    await p.waitForSelector(`${view}.note >> text=Nothing matches.`)
+    await p.fill(`${view}[aria-label="Search rows"]`, 'ST 42')
+    await shows(1, 'title', 'post 42')
+    assert.match(wheres.at(-1)!, /LOWER\(CAST\("title" AS TEXT\)\) LIKE '%st 42%'/)
+    await done()
+  })
+
+  it('has menus inside its menu, for the mouse and the keyboard', async () => {
+    const { p, ready, done, cell, view } = await open('?table=users')
+    await ready()
+    await (await cell(2, 'name')).click({ button: 'right' })
+    await p.hover('.menu >> text=Change text')
+    await p.click('.menu >> text=Upper case')
+    await eventually(async () => assert.equal(await (await cell(2, 'name')).textContent(), 'USER 2'))
+    await (await cell(3, 'name')).click({ button: 'right' })
+    await p.locator('.menu >> text=Filter').focus()
+    await p.locator('.menu [role=menuitem]:has-text("Filter")').focus()
+    await p.keyboard.press('ArrowRight')
+    await p.waitForSelector('.menu >> text=Only this name')
+    await p.keyboard.press('ArrowLeft')
+    await p.waitForSelector('.menu >> text=Only this name', { state: 'detached' })
+    await p.keyboard.press('Escape')
+    assert.equal(await p.locator('.menu').count(), 0)
+    assert.equal(await p.locator(`${view}.savebar b`).textContent(), '1')
+    await done()
+  })
+
+  it('shows the columns of a table in the sidebar, and opens one behind', async () => {
+    const { p, ready, done } = await open('?table=users')
+    await ready()
+    const posts = p.locator('.side nav > button', { hasText: 'posts' })
+    await posts.hover()
+    await posts.locator('.fold').click()
+    assert.deepEqual(await p.locator('.side .cols li span').allTextContents(), ['id', 'user_id', 'title'])
+    await posts.click({ modifiers: ['Control'] })
+    await p.waitForSelector('.t:not([data-on]):has-text("posts")')
+    assert.equal(await p.locator('.t[data-on]').textContent(), 'users')
     await done()
   })
 
@@ -689,21 +841,21 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     const { p, ready, done, view } = await open('?table=users')
     await ready()
     await p.keyboard.press('Alt+n')
-    const ed = p.locator(`${view}textarea[aria-label=SQL]`)
+    const ed = await sqlOf(p, view)
     await ed.focus()
     await p.keyboard.type('select u. from users u')
     for (let i = 0; i < ' from users u'.length; i++) await p.keyboard.press('ArrowLeft')
     await p.keyboard.type('na')
-    await p.waitForSelector('.complete')
+    await p.waitForSelector('.cm-tooltip-autocomplete')
     // Its names stand right under the word they are for.
-    const [list, text] = [(await p.locator('.complete li span').first().boundingBox())!, (await p.locator(`${view}.ed textarea`).boundingBox())!]
+    const [list, text] = [(await p.locator('.cm-tooltip-autocomplete li').first().boundingBox())!, (await p.locator(`${view}.cm-content`).boundingBox())!]
     assert.ok(list.y > text.y && list.y < text.y + 60 && list.x >= text.x && list.x < text.x + 200, JSON.stringify([list, text]))
     await p.keyboard.press('Tab')
-    assert.equal(await ed.inputValue(), 'select u.name from users u')
+    assert.equal(await textOf(ed), 'select u.name from users u')
     // WebKit without a window can't undo, not even typing.
     if (kind !== 'webkit') {
       await p.keyboard.press('Control+z')
-      assert.equal(await ed.inputValue(), 'select u.na from users u')
+      assert.equal(await textOf(ed), 'select u.na from users u')
     }
     await done()
   })
@@ -880,6 +1032,8 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     assert.deepEqual(await p.locator('[data-id="t:main.users"] .text a').evaluateAll((a: HTMLAnchorElement[]) => a.map((x) => x.href)), ['https://example.com/'])
     await p.click('.acts >> text=Diagram')
     await p.waitForSelector('.diagram .node')
+    // 306 tables on the screen for the first time: WebKit takes more than half a second for that frame, and a click before it finds nothing in place.
+    await eventually(async () => assert.ok(await p.evaluate(() => new Promise<number>((ok) => requestAnimationFrame((a) => requestAnimationFrame((b) => ok(b - a))))) < 100))
     await p.click('.side nav >> text=users')
     await eventually(async () => assert.equal(await p.locator('.book').isVisible(), true))
     await done()
@@ -991,7 +1145,7 @@ describe('page', { skip: !lib, concurrency: 4 }, () => {
     await p.click('.view:not([hidden]) [role=tab]:has-text("Structure")')
     await p.click('.side button:has-text("Diagram")')
     await p.keyboard.press('Alt+KeyN')
-    await p.locator('.view:not([hidden]) textarea').click()
+    await (await sqlOf(p)).click()
     await p.keyboard.insertText(`select '${evil}' as ${q} -- ${evil}`)
     await p.keyboard.press('Control+Enter')
     await ready()

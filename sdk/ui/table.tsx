@@ -6,7 +6,9 @@ import type { Cell, Column, Filter, FilterOp } from '../src/protocol.ts'
 import { copy, copyText, download, FORMATS, tableRef, writer, type Format } from './export.ts'
 import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './grid.ts'
 import type { CellRef } from './live.ts'
-import { Btn, Choose, Dialog, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
+import { asJson, Tree, type Json } from './json.tsx'
+import { Btn, Choose, Dialog, Ghosts, Icon, keys, menuUnder, openMenu, plural, type MenuEntry, type MenuItem } from './parts.tsx'
+import { Peek, type Peeked } from './peek.tsx'
 import { LOST, Rows } from './rows.ts'
 import { api, activeId, complain, host, info, openTable, set, inspector, paging, toast, touched, write, read, type Tab } from './state.ts'
 import { loadFile, pickFile } from './import.tsx'
@@ -32,7 +34,9 @@ const OPS: { op: FilterOp; label: string; sign: string }[] = [
 
 export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX.Element {
   const m = useMemo(() => new Rows(tab.id, tab.schema, tab.name, tab.view), [tab.id])
-  const view = useSignal<'rows' | 'structure'>('rows')
+  const view = useSignal<'rows' | 'json' | 'structure'>('rows')
+  const peek = useSignal<Peeked | null>(null)
+  const pinned = useSignal<Set<number>>(new Set())
   const at = useSignal<Pos | null>(null)
   const review = useSignal<string[] | null>(null)
   const pop = useSignal<{ x: number; y: number; i: number } | null>(null)
@@ -42,6 +46,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   const grid = useRef<Grid | null>(null)
   const can = m.editable
   const live = host.live
+  /** Text can be looked for: by the server, or with a condition where it speaks SQL. */
+  const looks = api.has('filters') || (api.has('where') && !/mongo|redis|elastic|dynamo|cassandra/.test(info.value?.engine ?? ''))
 
   const reload = (keep = false) => {
     if (!keepEdits()) return false
@@ -67,7 +73,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
   useEffect(() => {
     const g = new Grid(holder.current!, {
       more: () => void m.more(),
-      move: (p) => { at.value = p; live?.publish({ cell: ref(p) }) },
+      move: (p) => { at.value = p; if (p && peek.peek()) look(peek.peek()!.kind, p); live?.publish({ cell: ref(p) }) },
       sort: (c, add) => {
         const column = m.names[c]!
         const was = m.sort.value.find((s) => s.column === column)
@@ -101,13 +107,18 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
         m.put(cells)
         if (cells.length > 1) toast(`Pasted ${plural(cells.length, 'cell')}`, { action: { label: 'Undo', run: () => m.undoLast() } })
       },
-      follow: (p) => follow(p),
+      follow: (p, open) => (open ? follow(p) : look('rows', p)),
+      copy: (p) => void copy(m.whole(p.r, grid.current!.order[p.c]!).then(show)).then(() => toast('Copied'), (e) => complain('Not copied', e)),
       menu: (where, p, header) => openMenu(where, () => (header !== undefined ? headerMenu(header) : cellMenu(p!))),
       key: (e, p) => {
         const mod = e.metaKey || e.ctrlKey
         if (mod && e.key === 'z') { m.undoLast(); return true }
         if (mod && (e.key === 'Backspace' || e.key === 'Delete')) { removeRows(); return true }
         if (mod && e.key === 'c' && copyCut()) return true
+        if (mod && e.key === 'e' && p) { toggle('value', p); return true }
+        if (e.altKey && e.code === 'KeyJ' && p) { toggle('row', p); return true }
+        if (e.altKey && e.code === 'KeyD' && p) { m.editable ? void duplicate(selected()) : refuse(); return true }
+        if (e.key === 'Escape' && peek.value) { peek.value = null; return true }
         if (e.altKey && (e.key === 'PageDown' || e.key === 'PageUp') && paging.value) {
           const to = m.from.value + (e.key === 'PageDown' ? 1 : -1) * paging.value
           if (e.key === 'PageUp' ? to > -paging.value && m.from.value > 0 : !m.done) turn(to)
@@ -139,6 +150,8 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     g.setData(cols, { count: () => m.count_(), cell: (r, c) => m.cell(r, c), state: (r, c) => m.state(r, c), label: (r) => m.label(r), blank: (c) => blank(column(c)) }, m.kept, m.from.peek() > 0)
     const kept = read<string[]>(`${host.place}:hide:${tab.id}`, [])
     if (kept.length) g.setHidden((hidden.value = new Set(kept.map((n) => m.names.indexOf(n)).filter((i) => i >= 0))))
+    const stay = read<string[]>(`${host.place}:pin:${tab.id}`, [])
+    if (stay.length && !pinned.peek().size) g.setPinned((pinned.value = new Set(stay.map((n) => m.names.indexOf(n)).filter((i) => i >= 0))))
     g.setSort(m.sort.peek())
   }), [m])
   useEffect(() => effect(() => { m.tick.value; grid.current?.refresh() }), [m])
@@ -311,14 +324,38 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     return true
   }
 
-  function follow(p: Pos) {
+  /** The row a value points at, as what to look for and where. */
+  function target(p: Pos) {
     const name = m.names[grid.current!.order[p.c]!]!
     const fk = m.table?.foreignKeys.find((f) => f.columns.includes(name))
     if (!fk) return
     const filters: Filter[] = fk.refColumns.map((column, i) => ({ column, op: 'eq', value: m.cell(p.r, m.names.indexOf(fk.columns[i]!)) }))
     if (filters.some((f) => f.value == null)) return
-    openTable(fk.refSchema || m.schema, fk.refTable, { filters })
+    return { schema: fk.refSchema || m.schema, table: fk.refTable, filters }
   }
+  function follow(p: Pos) {
+    const t = target(p)
+    if (t) openTable(t.schema, t.table, { filters: t.filters })
+  }
+  /** A row as JSON, with a document in it as one. */
+  const asRow = (r: number): Json => Object.fromEntries(m.names.map((n, c) => [n, asJson(m.cell(r, c), column(c)?.type)]))
+  /** Under the rows: one thing about a cell. While it is open it goes along with the selection. */
+  function look(kind: Peeked['kind'], p: Pos) {
+    const c = grid.current!.order[p.c]!
+    const from = `row ${m.label(p.r)}`
+    if (kind === 'row') peek.value = { kind, value: asRow(p.r), from }
+    else if (kind === 'value') {
+      const put = () => { peek.value = { kind, name: m.names[c]!, type: tidy(column(c)?.type ?? ''), value: m.cell(p.r, c), from } }
+      put()
+      // A value that came cut short is asked for whole, and shown if it is still the one looked at.
+      if (m.state(p.r, c).includes('c')) void m.whole(p.r, c).then(() => { if (peek.value?.kind === 'value' && at.value?.r === p.r && at.value.c === p.c) put() }, () => {})
+    } else {
+      // On a value that points nowhere, what was shown stays.
+      const t = target(p)
+      if (t) peek.value = { kind, ...t, from: `for ${from}` }
+    }
+  }
+  const toggle = (kind: 'value' | 'row', p: Pos) => { peek.value?.kind === kind ? (peek.value = null) : look(kind, p) }
 
   function cellMenu(p: Pos): MenuEntry[] {
     const c = grid.current!.order[p.c]!
@@ -328,22 +365,52 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     const rows = selected()
     const id = m.row(p.r)
     const pointers = rows.length === 1 ? m.pointers(id) : []
-    const filters = api.has('filters')
+    const filters = api.has('filters') && id >= 0
+    const text = isText(col) && !col?.options && typeof v === 'string'
+    const write = m.editable && !col?.generated
+    const to = v != null ? target(p) : undefined
+    /** One value in every cell of the selection. */
+    const fill = (value: (r: number, c: number) => Cell | undefined) => () => {
+      const cells: [number, number, Cell][] = []
+      each(grid.current!.range!, (r, k) => { const x = value(r, k); if (x !== undefined) cells.push([r, k, x]) })
+      m.put(cells)
+    }
+    const recase = (label: string, f: (s: string) => string): MenuItem => ({ label, run: fill((r, k) => { const x = m.cell(r, k); return typeof x === 'string' && !m.state(r, k).includes('c') ? f(x) : undefined }) })
+    const only = (op: FilterOp, label: string): MenuItem => ({ label, run: () => addFilter({ column: n, op, value: m.original(id, c) }) })
+    const day = new Date()
+    const local = new Date(day.getTime() - day.getTimezoneOffset() * 60_000).toISOString()
+    const type = col?.type ?? ''
+    const made: MenuItem[] = [
+      ...(/uuid|char|text/i.test(type) ? [{ label: 'New UUID', run: fill(() => uuid()) }] : []),
+      ...(/time|char|text/i.test(type) ? [{ label: 'Now', run: fill(() => (/zone|tz/i.test(type) ? day.toISOString() : local.slice(0, 19).replace('T', ' '))) }] : []),
+      ...(/date|time|char|text/i.test(type) ? [{ label: 'Today', run: fill(() => local.slice(0, 10)) }] : []),
+      ...(/int|num|dec|real|double|float/i.test(type) ? [{ label: 'Random number', run: fill(() => Math.floor(Math.random() * 1000)) }, { label: 'Zero', run: fill(() => 0) }] : []),
+    ]
     return [
+      { label: 'Row details', icon: 'panel-right', hint: 'Space', run: () => set({ inspector: true }) },
+      { label: 'Expand value', icon: 'panel-bottom', hint: keys('Mod+E'), run: () => look('value', p) },
+      { label: 'Row as JSON', icon: 'braces', hint: keys('Alt+J'), run: () => look('row', p) },
+      ...(m.editable ? [{ label: 'Edit', icon: 'pencil' as const, hint: '↵', off: !!col?.generated, run: () => grid.current!.startEdit(p) }] : []),
+      '-',
       { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => { if (!copyCut()) copyText(grid.current!.text()) } },
-      ...FORMATS.map((f) => ({ label: `Copy as ${f.label}`, run: () => void copyAs(f.id) })),
-      ...(filters && id >= 0 ? ['-' as const,
-        { label: v == null ? `${n} is NULL` : `Only this ${n}`, icon: 'list-filter' as const, run: () => addFilter(v == null ? { column: n, op: 'null' } : { column: n, op: 'eq', value: m.original(id, c) }) },
-        { label: v == null ? `${n} isn't NULL` : `Not this ${n}`, run: () => addFilter(v == null ? { column: n, op: 'notNull' } : { column: n, op: 'neq', value: m.original(id, c) }) }] : []),
-      ...(m.table?.foreignKeys.some((f) => f.columns.includes(n)) && v != null ? ['-' as const, { label: 'Open the row it points at', icon: 'arrow-up-right' as const, hint: keys('Alt+Enter'), run: () => follow(p) }] : []),
-      ...(filters && pointers.length ? ['-' as const, ...pointers.slice(0, 8).map((x) => ({ label: `${x.name} with this row`, icon: 'arrow-up-right' as const, run: () => openTable(x.schema, x.name, { filters: x.filters }) }))] : []),
-      ...(m.editable ? ['-' as const,
-        { label: 'Edit', icon: 'pencil' as const, hint: '↵', off: !!col?.generated, run: () => grid.current!.startEdit(p) },
-        { label: 'Set NULL', off: !col?.nullable || !!col.generated, run: () => { const g = grid.current!.range!; const cells: [number, number, Cell][] = []; each(g, (r, k) => cells.push([r, k, null])); m.put(cells) } },
-        { label: rows.length > 1 ? `Duplicate ${rows.length} rows` : 'Duplicate row', icon: 'plus' as const, run: () => void duplicate(rows) },
+      { label: 'Copy as', icon: 'copy-plus', more: () => FORMATS.map((f) => ({ label: f.label, run: () => void copyAs(f.id) })) },
+      ...(filters ? [{ label: 'Filter', icon: 'list-filter' as const, more: () => (v == null ? [{ label: `${n} is NULL`, run: () => addFilter({ column: n, op: 'null' }) }, { label: `${n} isn't NULL`, run: () => addFilter({ column: n, op: 'notNull' }) }]
+        : [only('eq', `Only this ${n}`), only('neq', `Not this ${n}`), ...(isBool(col) || col?.options ? [] : text ? [only('contains', 'Contains this')] : ['-' as const, only('gte', 'This or more'), only('lte', 'This or less')]), ...(col?.nullable ? ['-' as const, { label: "Isn't NULL", run: () => addFilter({ column: n, op: 'notNull' }) }] : [])]) }] : []),
+      ...(write && text ? [{ label: 'Change text', icon: 'wand-sparkles' as const, more: () => [recase('Upper case', (s) => s.toUpperCase()), recase('Lower case', (s) => s.toLowerCase()), recase('Title Case', (s) => s.toLowerCase().replace(/(^|\s)\S/gu, (x) => x.toUpperCase())), recase('Trim spaces', (s) => s.trim())] }] : []),
+      ...(write && made.length ? [{ label: 'Fill in', icon: 'dices' as const, more: () => made }] : []),
+      ...(to ? ['-' as const, { label: `Preview ${to.table}`, icon: 'link' as const, run: () => look('rows', p) }, { label: `Open in ${to.table}`, icon: 'external-link' as const, hint: keys('Alt+Enter').replace('Enter', '↵'), run: () => follow(p) }] : []),
+      ...(filters && pointers.length ? [...(to ? [] : ['-' as const]), { label: 'Referenced by', icon: 'arrow-up-right' as const, more: () => pointers.map((x) => ({ label: x.name, hint: x.columns.join(', '), run: () => openTable(x.schema, x.name, { filters: x.filters }) })) }] : []),
+      '-',
+      { label: pinned.value.has(c) ? 'Unpin the column' : 'Pin the column', icon: pinned.value.has(c) ? 'pin-off' : 'pin', run: () => pin(c) },
+      ...(m.editable ? [
+        { label: 'Set NULL', icon: 'circle-slash' as const, off: !col?.nullable || !!col.generated, run: fill(() => null) },
+        '-' as const,
+        { label: 'New row', icon: 'plus' as const, run: addRow },
+        { label: rows.length > 1 ? `Duplicate ${rows.length} rows` : 'Duplicate row', icon: 'copy-plus' as const, hint: keys('Alt+D'), run: () => void duplicate(rows) },
         { label: m.gone.has(id) ? 'Keep' : rows.length > 1 ? `Delete ${rows.length} rows` : 'Delete row', icon: 'trash-2' as const, bad: true, hint: keys('Mod+Backspace').replace('Backspace', '⌫'), run: removeRows }] : []),
     ]
   }
+  const addRow = () => { m.add(); const g = grid.current!; g.root.scrollTop = 0; g.go({ r: 0, c: 0 }); g.root.focus() }
   async function duplicate(rs: number[]) {
     try {
       const copies: Record<string, unknown>[] = []
@@ -374,6 +441,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       '-',
       { label: 'Filter', icon: 'list-filter', off: !api.has('filters'), run: () => newFilter(column) },
       { label: 'Fit to the text', run: () => grid.current!.fit(c) },
+      { label: pinned.value.has(c) ? 'Unpin' : 'Pin to the left', icon: pinned.value.has(c) ? 'pin-off' : 'pin', run: () => pin(c) },
       { label: 'Hide', icon: 'eye', run: () => hide(c) },
       '-',
       { label: 'Copy name', icon: 'copy', run: () => copyText(column) },
@@ -386,6 +454,14 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     // By name: a column added later must not hide another one.
     write(`${host.place}:hide:${tab.id}`, [...next].map((i) => m.names[i]))
     grid.current!.setHidden(next)
+  }
+
+  const pin = (c: number) => {
+    const next = new Set(pinned.value)
+    next.has(c) ? next.delete(c) : next.add(c)
+    pinned.value = next
+    write(`${host.place}:pin:${tab.id}`, [...next].map((i) => m.names[i]))
+    grid.current!.setPinned(next)
   }
 
   const draft = useMemo(() => signal<Filter>({ column: '', op: 'eq', value: '' }), [])
@@ -464,19 +540,19 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     <div class="tab">
       <div class="tools">
         <div class="seg" role="tablist" aria-label="View">
-          {(['rows', 'structure'] as const).map((v) => <button key={v} type="button" role="tab" aria-selected={view.value === v} onClick={() => (view.value = v)}>{v === 'rows' ? 'Rows' : 'Structure'}</button>)}
+          {([['rows', 'Table'], ['json', 'JSON'], ['structure', 'Structure']] as const).map(([v, l]) => <button key={v} type="button" role="tab" aria-selected={view.value === v} onClick={() => (view.value = v)}>{l}</button>)}
         </div>
-        {view.value === 'rows' && <>
+        {view.value !== 'structure' && <>
           <div class="find-rows" ref={bar}>
             {(api.has('filters') || api.has('where')) && <label class={`field${sqlWhere.value ? ' mono' : ''}`} for={fieldId}>
-              {api.has('where') && api.has('filters')
+              {api.has('where') && looks
                 ? <button type="button" class="kind" title={sqlWhere.value ? 'Search as text' : 'Write a condition in SQL'} onClick={flip}>{sqlWhere.value ? 'WHERE' : <Icon name="search" />}</button>
                 : <Icon name="search" />}
               <input id={fieldId} autocomplete="off" key={String(sqlWhere.value)} spellcheck={false} defaultValue={sqlWhere.value ? m.where.peek() : m.search.peek()}
-                placeholder={sqlWhere.value ? "status = 'paid' and total > 100" : api.has('filters') ? 'Search rows' : 'SQL condition'} aria-label={sqlWhere.value ? 'Condition in SQL' : 'Search rows'}
-                onInput={(e) => { if (!sqlWhere.value && api.has('filters')) onSearch(e.currentTarget.value) }}
+                placeholder={sqlWhere.value ? "status = 'paid' and total > 100" : looks ? 'Search rows' : 'Condition'} aria-label={sqlWhere.value ? 'Condition in SQL' : 'Search rows'}
+                onInput={(e) => { if (!sqlWhere.value && looks) onSearch(e.currentTarget.value) }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') { if (!api.has('filters')) sqlWhere.value = true; onSearch(e.currentTarget.value) }
+                  if (e.key === 'Enter') { if (!looks) sqlWhere.value = true; onSearch(e.currentTarget.value) }
                   if (e.key === 'ArrowDown' || e.key === 'Escape') { e.preventDefault(); grid.current?.root.focus(); if (!grid.current?.focus) grid.current?.go({ r: 0, c: 0 }) }
                 }} />
             </label>}
@@ -493,33 +569,35 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
             </>}
           </div>
           <span class="gap" />
-          {can && <Btn icon="plus" class="line" label="Add a row" onClick={() => { m.add(); grid.current!.root.scrollTop = 0; grid.current!.go({ r: 0, c: 0 }); grid.current!.root.focus() }}>Row</Btn>}
-          <Btn icon="columns-3" label="Columns" on={hidden.value.size > 0} onClick={(e) => menuUnder(e, () => m.names.map((name, c) => ({ label: name, checked: !hidden.value.has(c), stay: true, run: () => hide(c) })), m.names.length > 10)} />
+          {can && <Btn icon="plus" class="line" label="Add a row" onClick={() => { view.value = 'rows'; addRow() }}>Row</Btn>}
+          {view.value === 'rows' && <Btn icon="columns-3" label="Columns" on={hidden.value.size > 0} onClick={(e) => menuUnder(e, () => m.names.map((name, c) => ({ label: name, checked: !hidden.value.has(c), stay: true, run: () => hide(c) })), m.names.length > 10)} />}
           <Btn icon="download" label="Export and import" onClick={(e) => menuUnder(e, () => [{ title: total ? `All ${total.about ? 'about ' : ''}${plural(total.n, 'row')}${m.filters.value.length || m.search.value || m.where.value ? ' that match' : ''}` : 'All rows' }, ...FORMATS.map((f) => ({ label: f.label, run: () => void exportAll(f.id) })), ...(can && api.has('save') ? [{ title: 'Into this table' }, { label: 'Import CSV or JSON', icon: 'upload' as const, run: () => pickFile(m.schema, m.name) }] : [])])} />
           <Btn icon="refresh-cw" label="Reload" class={m.loading.value ? 'spin' : ''} onClick={() => reload(true)} />
-          <Btn icon="panel-right" label="Row details" combo="Space" on={inspector.value} onClick={() => set({ inspector: !inspector.value })} />
+          {view.value === 'rows' && <Btn icon="panel-right" label="Row details" combo="Space" on={inspector.value} onClick={() => set({ inspector: !inspector.value })} />}
         </>}
       </div>
       <div class="split" hidden={view.value !== 'rows'}>
         <div class="pane">
-          <div class="holder" ref={holder} onDragOver={(e) => { if (can) e.preventDefault() }} onDrop={(e) => { const f = e.dataTransfer?.files[0]; if (!can || !f) return; e.preventDefault(); void loadFile(f, m.schema, m.name) }} />
+          <div class="stage"><div class="holder" ref={holder} onDragOver={(e) => { if (can) e.preventDefault() }} onDrop={(e) => { const f = e.dataTransfer?.files[0]; if (!can || !f) return; e.preventDefault(); void loadFile(f, m.schema, m.name) }} />
           {m.error.value ? <div class="note bad"><Icon name="triangle-alert" /><pre>{m.error.value}</pre><Btn onClick={() => void m.reload(true)}>Try again</Btn></div>
-            : m.loading.value && !m.count_() ? <div class="ghosts" aria-hidden="true">{Array.from({ length: 14 }, (_, i) => <i key={i} style={{ width: `${38 + ((i * 37) % 45)}%` }} />)}</div>
+            : m.loading.value && !m.count_() ? <Ghosts columns={(m.table?.columns ?? []).map((c) => ({ name: c.name, type: tidy(c.type) }))} />
             : !m.count_() && <div class="note"><p>{m.filters.value.length || m.search.value || m.where.value ? 'Nothing matches.' : 'No rows yet.'}</p>{m.filters.value.length > 0 && <Btn onClick={() => { m.filters.value = []; void m.reload() }}>Clear the filters</Btn>}</div>}
           {n > 0 && <div class="savebar" role="status">
             <span><b>{n}</b> {n === 1 ? 'change' : 'changes'}</span>
             {api.has('save') && <Btn onClick={() => void api.save(m.pending(), true).then((r) => (review.value = r.sql ?? []), (e) => complain('Not possible', e))}>Review SQL</Btn>}
             <Btn onClick={() => m.discard()}>Discard</Btn>
             <Btn class="main" disabled={m.saving.value} onClick={save}>{m.saving.value ? 'Saving' : 'Save'} <kbd>{keys('Mod+S')}</kbd></Btn>
-          </div>}
+          </div>}</div>
+          {peek.value && <Peek of={peek.value} close={() => { peek.value = null; grid.current!.root.focus({ preventScroll: true }) }} />}
         </div>
         {inspector.value && <Inspector m={m} r={p ? p.r : loaded || m.added.length ? 0 : -1} />}
       </div>
+      {view.value === 'json' && <JsonRows m={m} row={asRow} />}
       {view.value === 'structure' && <Structure schema={tab.schema} name={tab.name} />}
-      {view.value === 'rows' && <footer>
+      {view.value !== 'structure' && <footer>
         <Pager m={m} turn={turn} />
         <span class="gap" />
-        <Selection grid={grid.current} p={p} />
+        {view.value === 'rows' && <Selection grid={grid.current} p={p} />}
         {m.why && <button type="button" class="badge" title={m.why} onClick={refuse}><Icon name="lock" />Read-only</button>}
       </footer>}
       {pop.value && <FilterPop at={pop.value} draft={draft} columns={m.columns} close={() => (pop.value = null)} apply={(f) => applyFilter(f, pop.value!.i)} />}
@@ -531,6 +609,16 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
       </Dialog>}
     </div>
   )
+}
+
+const uuid = (): string => crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0]! & (15 >> (Number(c) / 4)))).toString(16))
+
+/** The rows of this page as JSON, edits included. */
+function JsonRows({ m, row }: { m: Rows; row: (r: number) => Json }) {
+  m.tick.value
+  m.fresh.value
+  const n = m.count_()
+  return <div class="rows-json">{n ? <Tree v={Array.from({ length: n }, (_, r) => r).filter((r) => !m.gone.has(m.row(r))).map(row)} bar /> : <div class="note"><p>{m.loading.value ? '' : 'No rows.'}</p></div>}</div>
 }
 
 /** What a new row gets in a column nobody filled in. */

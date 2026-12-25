@@ -33,11 +33,11 @@ const OPEN: Record<Client, { from: string; make: (url: string, get: (name: strin
   '@prisma/adapter-pg': { from: `import { PrismaPg } from '@prisma/adapter-pg'`, make: (url) => `new PrismaPg({ connectionString: ${url} })` },
 }
 
-/** The file with the studio in it. */
-function studioFile(p: Project): string {
+/** The studio, in a file of its own or, for a framework whose routes stay on the server, in the route. */
+function studioFile(p: Project, route?: { entry: string; before?: string }): string {
   const env = envOf(p)
   const sure = p.typescript ? '!' : ''
-  const imports = [`import { createStudio } from 'stroke-studio'`]
+  const imports = [route ? `import { studio } from 'stroke-studio/${route.entry}'` : `import { createStudio } from 'stroke-studio'`]
   let db: string
   let password = env.get('STUDIO_PASSWORD')
   if (p.d1) {
@@ -53,7 +53,7 @@ function studioFile(p: Project): string {
   }
   return `${imports.join('\n')}
 
-export const studio = createStudio({
+${route ? `${route.before ?? ''}export const { GET, POST } = studio` : 'export const studio = createStudio'}({
   db: ${db},
   password: ${password},
   // People can look and run SELECT. This lets them edit too:
@@ -80,29 +80,30 @@ export function planFor(p: Project, mount: string): Plan {
     install,
     ...more,
   })
-  /** A route that is all in one export. */
-  const route = (entry: string, fn: string, line = `export const { GET, POST } = ${fn}(studio)`) => (studio: string) => `import { ${fn} } from 'stroke-studio/${entry}'\nimport { studio } from '${studio}'\n\n${line}`
+  /** The studio and its route in one file. */
+  const whole = (path: string, entry: string, before?: string, files: [string, string][] = [], more: Partial<Plan> = {}): Plan => ({ files: [[path, studioFile(p, { entry, before })], ...files], env: p.d1 ? '.dev.vars' : '.env', install, ...more })
+  /** A route next to it, where the bundler has to be able to leave the studio out of the page. */
+  const route = (entry: string, line = 'export const { GET, POST } = mount(studio)') => (studio: string) => `import { studio as mount } from 'stroke-studio/${entry}'\nimport { studio } from '${studio}'\n\n${line}`
   /** For apps whose routes are code: the lines, and nothing written into it. */
   const byHand = (code: string, where = 'the file where your app is made') => plan(`${src}studio.${ext}`, [], { add: { where, code } })
   const own = `import { studio } from './studio.js'\n`
-  const node = `import { toNodeHandler } from 'stroke-studio/node'\n${own}\n`
+  const node = (entry = 'node') => `import { studio as mount } from 'stroke-studio/${entry}'\n${own}\n`
 
   switch (p.framework) {
     case 'next': {
       const app = p.has('src/app') || (p.has('src') && !p.has('app')) ? 'src/' : ''
-      return plan(`${app}lib/studio.${ext}`, [[`${app}app/${at}/[[...path]]/route.${ext}`, route('next-js', 'toNextJsHandler')]], { env: '.env.local' })
+      return whole(`${app}app/${at}/[[...path]]/route.${ext}`, 'next-js', '', [], { env: '.env.local' })
     }
     case 'svelte-kit': {
       // SvelteKit 3 has only the variables that are listed in this file.
       const list = variablesOf(p).map((name) => `  ${name}: {},\n`).join('')
       const listed = p.major('@sveltejs/kit') < 3 || p.has('src/env.ts') || p.has('src/env.js')
-      return plan(`src/lib/server/studio.${ext}`, [
-        [`src/routes/${at}/[...path]/+server.${ext}`, route('svelte-kit', 'toSvelteKitHandler')],
-        ...(listed ? [] : [[`src/env.${ext}`, () => `import { defineEnvVars } from '@sveltejs/kit/env'\n\nexport const variables = defineEnvVars({\n${list}})`] as [string, () => string]]),
-      ], p.major('@sveltejs/kit') >= 3 && listed ? { add: { where: `defineEnvVars() in src/env.${ext}, unless they are there`, code: list.replace(/^ {2}/gm, '').trimEnd() } } : {})
+      return whole(`src/routes/${at}/[...path]/+server.${ext}`, 'svelte-kit', '',
+        listed ? [] : [[`src/env.${ext}`, `import { defineEnvVars } from '@sveltejs/kit/env'\n\nexport const variables = defineEnvVars({\n${list}})\n`]],
+        p.major('@sveltejs/kit') >= 3 && listed ? { add: { where: `defineEnvVars() in src/env.${ext}, unless they are there`, code: list.replace(/^ {2}/gm, '').trimEnd() } } : {})
     }
     case 'astro':
-      return plan(`src/lib/studio.${ext}`, [[`src/pages/${at}/[...path].${ext}`, route('astro', 'toAstroHandler', 'export const prerender = false\nexport const { GET, POST } = toAstroHandler(studio)')]])
+      return whole(`src/pages/${at}/[...path].${ext}`, 'astro', 'export const prerender = false\n')
     case 'nuxt':
       return plan(`server/utils/studio.${ext}`, [
         [`server/routes/${at}/[...path].${ext}`, () => 'export default defineEventHandler((event) => studio.handler(toWebRequest(event), event))'],
@@ -110,33 +111,33 @@ export function planFor(p: Project, mount: string): Plan {
       ])
     case 'solid-start':
       return plan(`src/lib/studio.${ext}`, [
-        [`src/routes/${at}/[...path].${ext}`, route('solid-start', 'toSolidStartHandler')],
+        [`src/routes/${at}/[...path].${ext}`, route('solid-start')],
         [`src/routes/${at}/index.${ext}`, () => `// The route next to this one doesn't answer ${mount} itself.\nexport { GET, POST } from './[...path]'`],
       ])
     case 'tanstack-start': {
       const router = p.read('package.json').includes('"@tanstack/solid-start"') ? '@tanstack/solid-router' : '@tanstack/react-router'
       return plan(`src/lib/studio.${ext}`, [[`src/routes/${at}/$.${ext}`, (studio) => `import { createFileRoute } from '${router}'
-import { toTanStackStartHandler } from 'stroke-studio/tanstack-start'
+import { studio as mount } from 'stroke-studio/tanstack-start'
 import { studio } from '${studio}'
 
-export const Route = createFileRoute('${mount}/$')({ server: { handlers: toTanStackStartHandler(studio) } })`]])
+export const Route = createFileRoute('${mount}/$')({ server: { handlers: mount(studio) } })`]])
     }
     case 'react-router': {
       const file = `app/routes/${at.replaceAll('/', '.')}.$.${ext}`
       const routes = `app/routes.${ext}`
-      return plan(`app/studio.server.${ext}`, [[file, route('react-router', 'toReactRouterHandler', 'const { loader, action } = toReactRouterHandler(studio)\nexport { loader, action }')]],
+      return plan(`app/studio.server.${ext}`, [[file, route('react-router', 'const { loader, action } = mount(studio)\nexport { loader, action }')]],
         p.read(routes).includes('flatRoutes') ? {} : { add: { where: routes, code: `route('${at}/*', '${file.slice(4)}'),` } })
     }
     case 'nest':
-      return byHand(`${node}app.use('${mount}', toNodeHandler(studio))`, `src/main.${ext}, before app.listen()`)
+      return byHand(`${node('express')}app.use('${mount}', mount(studio))`, `src/main.${ext}, before app.listen()`)
     case 'express':
-      return byHand(`${node}app.use('${mount}', toNodeHandler(studio))`)
+      return byHand(`${node('express')}app.use('${mount}', mount(studio))`)
     case 'koa':
-      return byHand(`${node}const handle = toNodeHandler(studio)\nrouter.all(['${mount}', '${mount}/{*path}'], async (ctx) => {\n  ctx.respond = false\n  await handle(ctx.req, ctx.res)\n})`)
+      return byHand(`${node()}const handle = mount(studio)\nrouter.all(['${mount}', '${mount}/{*path}'], async (ctx) => {\n  ctx.respond = false\n  await handle(ctx.req, ctx.res)\n})`)
     case 'fastify':
-      return byHand(`import { toFastifyPlugin } from 'stroke-studio/fastify'\n${own}\napp.register(toFastifyPlugin(studio), { prefix: '${mount}' })`)
+      return byHand(`import { studio as mount } from 'stroke-studio/fastify'\n${own}\napp.register(mount(studio), { prefix: '${mount}' })`)
     case 'hono':
-      return byHand(`${own}\napp.all('${mount}/*', (c) => studio.handler(c.req.raw, c))`)
+      return byHand(`import { studio as mount } from 'stroke-studio/hono'\n${own}\napp.all('${mount}/*', mount(studio))`)
     case 'elysia':
       return byHand(`${own}\napp.mount('${mount}', studio.handler)`)
     case 'bun':
@@ -144,6 +145,6 @@ export const Route = createFileRoute('${mount}/$')({ server: { handlers: toTanSt
     case 'workers':
       return byHand(`${own}\n// In fetch(request, env, ctx), before anything else:\nif (new URL(request.url).pathname.startsWith('${mount}')) return studio.handler(request, env)`, 'your Worker')
     default:
-      return byHand(`${node}createServer(toNodeHandler(studio)).listen(3000)`, 'your server')
+      return byHand(`${node()}createServer(mount(studio)).listen(3000)`, 'your server')
   }
 }

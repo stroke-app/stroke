@@ -102,22 +102,16 @@ npx -y stroke-studio init
 By hand, in Next.js:
 
 ```ts
-// studio.ts
-import { createStudio } from "stroke-studio";
+// app/studio/[[...path]]/route.ts
+import { studio } from "stroke-studio/next-js";
 
-export const studio = createStudio({
+export const { GET, POST } = studio({
   db: process.env.DATABASE_URL, // or the app's own pool, Drizzle, Prisma, D1
   password: process.env.STUDIO_PASSWORD, // at least 8 characters
 });
 ```
 
-```ts
-// app/studio/[[...path]]/route.ts
-import { toNextJsHandler } from "stroke-studio/next-js";
-import { studio } from "@/studio";
-
-export const { GET, POST } = toNextJsHandler(studio);
-```
+Both options can go: `studio()` reads `DATABASE_URL` and `STUDIO_PASSWORD`. Every framework has an entry like it: `stroke-studio/hono`, `/express`, `/fastify`, `/svelte-kit`, `/astro`, `/react-router`, `/tanstack-start`, `/solid-start` and `/node`. `node_modules/stroke-studio/AGENTS.md` has the whole API.
 
 - It is read-only until you set `write: true`.
 - On Vercel or Cloudflare, pass a client and not an address. A bundler can't see the driver the studio would import.

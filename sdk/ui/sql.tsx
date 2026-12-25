@@ -5,12 +5,14 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 import type { QueryResult } from '../src/protocol.ts'
 import { kindOf, splitSql } from '../src/sql.ts'
 import { ApiError } from './api.ts'
-import { Chart, plots } from './chart.tsx'
+import { Chart, drawing, plots, type Drawn } from './chart.tsx'
 import { coloured, dialect, Editor, type EditorHandle } from './editor.tsx'
 import { copyText, download, FORMATS, typed, writer, type Format } from './export.ts'
-import { Grid, show } from './grid.ts'
+import { Grid, show, type Pos } from './grid.ts'
 import type { IconName } from './icons.ts'
-import { Btn, Choose, hold, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
+import { asJson, Tree, type Json } from './json.tsx'
+import { Peek, type Peeked } from './peek.tsx'
+import { Btn, Choose, Ghosts, hold, Icon, keys, menuUnder, openMenu, plural, type MenuEntry } from './parts.tsx'
 import { activeId, api, complain, host, info, learnAll, read, reloadTables, schema, tables, tabs, toast, touched, write, type Tab } from './state.ts'
 import { pretty, tidy } from './text.ts'
 import { openValue } from './value.ts'
@@ -28,6 +30,7 @@ const remember = (sql: string) => {
   write(`${host.place}:history`, history.value)
 }
 
+type View = 'table' | 'json' | 'chart'
 interface Ran { sql: string; result?: QueryResult; error?: ApiError; from: number }
 
 export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Element {
@@ -35,7 +38,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
   const ed = useRef<EditorHandle | null>(null)
   const ran = useSignal<Ran[]>([])
   const pick = useSignal(0)
-  const chart = useSignal(false)
+  const as = useSignal<View>('table')
   const busy = useSignal(false)
   const stop = useRef<AbortController | null>(null)
   const split = useSignal(read(`${host.store}:split`, 36))
@@ -149,11 +152,11 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
         onText={(t) => { if (!tab.shared) write(store, t, 'sessionStorage') }} /></div>
       <div class="grip" role="separator" aria-orientation="horizontal" onMouseDown={drag} onDblClick={() => { split.value = 36; write(`${host.store}:split`, 36) }} />
       <div class={`results${busy.value ? ' busy' : ''}`}>
-        {!r ? <Start put={put} run={(k) => { put(k); void run(true) }} />
+        {!r ? busy.value ? <Ghosts /> : <Start put={put} run={(k) => { put(k); void run(true) }} />
           : r.error ? <div class="note bad"><Icon name="triangle-alert" /><pre>{r.error.message}</pre>
             {r.error.info.detail && <p>{r.error.info.detail}</p>}{r.error.info.hint && <p>{r.error.info.hint}</p>}
             {bad >= 0 && <Btn onClick={() => ed.current!.show(bad)}>Go to line {ed.current!.text().slice(0, bad).split('\n').length}</Btn>}</div>
-          : result ? <Results key={pick.value} r={result} chart={chart} />
+          : result ? <Results key={pick.value} r={result} as={as} />
           : <div class="note"><p>{r.result!.command ?? 'Done'}{r.result!.rowCount != null && `, ${plural(r.result!.rowCount, 'row')} changed`}</p></div>}
       </div>
       <footer>
@@ -162,7 +165,7 @@ export function SqlTab({ tab }: { tab: Extract<Tab, { kind: 'sql' }> }): JSX.Ele
         {busy.value ? <span>Running</span> : !r && <span>{runs} runs the statement the cursor is in</span>}
         {info.value?.readonly && <span class="badge"><Icon name="lock" />Read-only</span>}
         <span class="gap" />
-        {result && plots(result) && <div class="seg" role="tablist" aria-label="Result as">{([['Table', false], ['Chart', true]] as const).map(([l, v]) => <button key={l} type="button" role="tab" aria-selected={chart.value === v} onClick={() => (chart.value = v)}>{l}</button>)}</div>}
+        {result && <div class="seg" role="tablist" aria-label="Result as">{([['Table', 'table'], ['JSON', 'json'], ...(plots(result) ? [['Chart', 'chart'] as const] : [])] as const).map(([l, v]) => <button key={l} type="button" role="tab" aria-selected={as.value === v} onClick={() => (as.value = v)}>{l}</button>)}</div>}
         {result && <Btn icon="download" label="Export the result" onClick={(e) => menuUnder(e, () => FORMATS.map((f) => ({ label: f.label, run: () => { const x = out(result, f.id, result.rows); download(`${tab.title}.${x.w.ext}`, [x.text], x.w.type) } })))} />}
       </footer>
     </div>
@@ -205,24 +208,42 @@ const out = (r: QueryResult, f: Format, rows: QueryResult['rows'], cols = r.colu
   return { w, text: w.head + w.rows(rows.map((x) => cols.map((c) => x[c]!)), true) + w.foot }
 }
 
-function Results({ r, chart }: { r: QueryResult; chart: Signal<boolean> }) {
+function Results({ r, as }: { r: QueryResult; as: Signal<View> }) {
+  const peek = useSignal<Peeked | null>(null)
+  const drawn = useRef<{ of: string; now: Signal<Drawn> } | null>(null)
   const can = plots(r)
   const holder = useRef<HTMLDivElement>(null)
   const grid = useRef<Grid | null>(null)
   const types = r.types?.map(tidy) ?? []
+  const row = (y: number): Json => Object.fromEntries(r.columns.map((n, x) => [n, asJson(r.rows[y]![x], types[x])]))
+  const look = (kind: Peeked['kind'], p: Pos) => {
+    const from = `row ${p.r + 1}`
+    const c = grid.current!.order[p.c]!
+    peek.value = kind === 'row' ? { kind, value: row(p.r), from } : { kind: 'value', name: r.columns[c]!, type: types[c] ?? '', value: r.rows[p.r]![c], from }
+  }
+  const toggle = (kind: 'value' | 'row', p: Pos) => { peek.value?.kind === kind ? (peek.value = null) : look(kind, p) }
   useEffect(() => {
     const g = new Grid(holder.current!, {
+      copy: (p) => copyText(show(r.rows[p.r]![p.c]), 'Copied'),
+      move: (p) => { if (p && peek.peek()) look(peek.peek()!.kind, p) },
+      key: (e, p) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'e' && p) toggle('value', p)
+        else if (e.altKey && e.code === 'KeyJ' && p) toggle('row', p)
+        else if (e.key === 'Escape' && peek.peek()) peek.value = null
+        else return false
+        return true
+      },
       edit: (p, at) => {
         const v = r.rows[p.r]![p.c]
         openValue({ grid: g, at, name: r.columns[p.c]!, type: types[p.c] ?? '', text: v == null ? '' : pretty(show(v), types[p.c]), label: `${r.columns[p.c]}, row ${p.r + 1}`, locked: true, placeholder: v == null ? 'NULL' : '', done: () => g.root.focus({ preventScroll: true }) })
       },
       menu: (at, p, h) => openMenu(at, () => (h !== undefined ? [{ label: 'Copy name', icon: 'copy', run: () => copyText(r.columns[h]!) }, { label: 'Fit to the text', run: () => g.fit(h) }] : [
         { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => copyText(g.text()) },
-        ...FORMATS.map((f) => ({ label: `Copy as ${f.label}`, run: () => {
+        { label: 'Copy as', icon: 'copy-plus', more: () => FORMATS.map((f) => ({ label: f.label, run: () => {
           const s = g.range!
           copyText(out(r, f.id, r.rows.slice(s.r0, s.r1 + 1), Array.from({ length: s.c1 - s.c0 + 1 }, (_, i) => s.c0 + i)).text)
-        } })),
-        ...(p ? ['-' as const, { label: 'Show the whole value', hint: '↵', run: () => g.startEdit(p) }] : []),
+        } })) },
+        ...(p ? ['-' as const, { label: 'Expand value', icon: 'panel-bottom' as const, hint: keys('Mod+E'), run: () => look('value', p) }, { label: 'Row as JSON', icon: 'braces' as const, hint: keys('Alt+J'), run: () => look('row', p) }] : []),
       ])),
     }, 'Result')
     grid.current = g
@@ -231,8 +252,13 @@ function Results({ r, chart }: { r: QueryResult; chart: Signal<boolean> }) {
   useEffect(() => {
     grid.current!.setData(r.columns.map((n, i) => ({ name: n, type: types[i] ?? '' })), { count: () => r.rows.length, cell: (y, x) => r.rows[y]![x] })
   }, [r])
-  return <div class="pane"><div class="holder" ref={holder} />
-    {chart.value && can && <Chart key={r.columns.join()} r={r} can={can} />}
-    {!r.rows.length && <div class="note"><p>No rows.</p></div>}
+  // The same columns again keep the chart as it was made.
+  const same = r.columns.join('\n')
+  if (can && drawn.current?.of !== same) drawn.current = { of: same, now: signal(drawing(r, can)) }
+  return <div class="pane"><div class="stage"><div class="holder" ref={holder} />
+    {as.value === 'chart' && can && <Chart key={same} r={r} can={can} now={drawn.current!.now} />}
+    {as.value === 'json' && r.rows.length > 0 && <div class="rows-json over"><Tree v={r.rows.map((_, y) => row(y))} bar /></div>}
+    {!r.rows.length && <div class="note"><p>No rows.</p></div>}</div>
+    {as.value === 'table' && peek.value && <Peek of={peek.value} close={() => { peek.value = null; grid.current!.root.focus({ preventScroll: true }) }} />}
   </div>
 }

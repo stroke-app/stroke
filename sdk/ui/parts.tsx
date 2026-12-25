@@ -43,7 +43,9 @@ export interface MenuItem {
   label: string
   icon?: IconName
   hint?: string
-  run: () => void
+  run?: () => void
+  /** Opens beside it. */
+  more?: () => MenuEntry[]
   bad?: boolean
   checked?: boolean
   off?: boolean
@@ -70,63 +72,109 @@ export function Choose<const T extends string | number | undefined>({ label, now
   return <button type="button" class="choose" aria-haspopup="menu" aria-label={children ? undefined : `${label}: ${text ?? now}`} title={children ? label : undefined} onClick={(e) => menuUnder(e, () => of.map(([l, v]) => ({ label: l, checked: v === now, run: () => set(v) })))}><span>{children ?? text ?? now}</span><Icon name="chevrons-up-down" /></button>
 }
 
+/** Rows on their way: the names there will be, and under them bars about as wide as such values are. */
+export function Ghosts({ columns = [] }: { columns?: { name: string; type: string }[] }): JSX.Element {
+  const all = columns.length ? columns : [70, 150, 190, 110, 90, 160].map((w) => ({ name: '', type: '', w }))
+  const of = all.map((c) => {
+    const [least, most, end] = /int|num|dec|real|double|float|money/i.test(c.type) ? [18, 40, true] : /bool/i.test(c.type) ? [26, 32, false] : /date|time/i.test(c.type) ? [96, 120, false] : /uuid/i.test(c.type) ? [150, 170, false] : /json|text|char/i.test(c.type) ? [60, 150, false] : [40, 110, false]
+    return { ...c, least, most, end, w: 'w' in c ? c.w as number : Math.max(76, most + 40, c.name.length * 7 + c.type.length * 6 + 46) }
+  })
+  return <div class="ghosts" aria-hidden="true">
+    <div>{<i class="n" />}{of.map((c, i) => <span key={i} style={{ width: `${c.w}px` }}>{c.name ? <b>{c.name}</b> : <i style={{ width: '46%' }} />}{c.type && <small>{c.type}</small>}</span>)}</div>
+    {Array.from({ length: 24 }, (_, r) => <div key={r}><i class="n" />{of.map((c, i) => <span key={i} class={c.end ? 'num' : ''} style={{ width: `${c.w}px` }}><i style={{ width: `${c.least + ((r * 37 + i * 53) % (c.most - c.least + 1))}px` }} /></span>)}</div>)}
+  </div>
+}
+
 const typed = signal('')
+/** The entry whose own menu is open beside it, and where. */
+const beside = signal<{ of: number; x: number; y: number; left: number; items: MenuEntry[]; keys: boolean } | null>(null)
+
 export function Menu(): JSX.Element | null {
   const m = menu.value
   const box = useRef<HTMLDivElement>(null)
+  const second = useRef<HTMLDivElement>(null)
+  const wait = useRef(0)
+  const press = useRef<(e: KeyboardEvent) => void>(() => {})
+  const entries = (e: Element | null) => [...(e?.querySelectorAll<HTMLElement>('[role^=menuitem]:not([disabled])') ?? [])]
   useLayoutEffect(() => {
     const e = box.current
     if (!m || !e) return
     typed.value = ''
+    beside.value = null
     const { width, height } = e.getBoundingClientRect()
     e.style.left = `${Math.max(6, Math.min(m.x, innerWidth - width - 6))}px`
     e.style.top = `${Math.max(6, Math.min(m.up ? m.y - height : m.y, innerHeight - height - 6))}px`
-    ;(e.querySelector<HTMLElement>('input') ?? e.querySelector<HTMLElement>('[aria-checked=true]') ?? e.querySelector<HTMLElement>('[role^=menuitem]:not([disabled])'))?.focus({ preventScroll: true })
+    ;(e.querySelector<HTMLElement>('input') ?? e.querySelector<HTMLElement>('[aria-checked=true]') ?? entries(e)[0])?.focus({ preventScroll: true })
     // On the window: a menu opened with the mouse may not get the focus, and has to close on Escape anyway.
     const down = (k: KeyboardEvent) => press.current(k)
     addEventListener('keydown', down, true)
-    return () => removeEventListener('keydown', down, true)
+    return () => { removeEventListener('keydown', down, true); clearTimeout(wait.current) }
   }, [m])
-  const press = useRef<(e: KeyboardEvent) => void>(() => {})
+  const s = beside.value
+  useLayoutEffect(() => {
+    const e = second.current
+    if (!s || !e) return
+    const { width, height } = e.getBoundingClientRect()
+    // To the other side when there is no room.
+    e.style.left = `${s.x + width + 6 > innerWidth ? Math.max(6, s.left - width - 2) : s.x + 2}px`
+    e.style.top = `${Math.max(6, Math.min(s.y - 4, innerHeight - height - 6))}px`
+    if (s.keys) entries(e)[0]?.focus({ preventScroll: true })
+  }, [s])
   if (!m) return null
   const shut = (back = true) => {
-    menu.value = null
+    menu.value = beside.value = null
     if (back) m.from?.focus({ preventScroll: true })
   }
   const q = typed.value.toLowerCase()
   const items = m.items().filter((i) => !q || (typeof i === 'object' && 'label' in i && i.label.toLowerCase().includes(q)))
-  const step = (d: number) => {
-    const all = [...box.current!.querySelectorAll<HTMLElement>('[role^=menuitem]:not([disabled])')]
-    const i = all.indexOf(document.activeElement as HTMLElement)
-    all[(i + d + all.length) % all.length]?.focus()
+  const unfold = (n: number, by: HTMLElement, i: MenuItem, keyed = false) => {
+    const b = by.getBoundingClientRect()
+    const o = box.current!.getBoundingClientRect()
+    beside.value = { of: n, x: o.right, left: o.left, y: b.top, items: i.more!(), keys: keyed }
   }
   press.current = (e) => {
     const k = e.key
+    const inside = second.current?.contains(document.activeElement)
+    const all = entries(inside ? second.current : box.current)
+    const step = (d: number) => { all[(all.indexOf(document.activeElement as HTMLElement) + d + all.length) % all.length]?.focus() }
     if (k === 'Escape' || k === 'Tab') shut()
     else if (k === 'ArrowDown') step(1)
     else if (k === 'ArrowUp') step(-1)
-    else if (k === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') box.current!.querySelector<HTMLElement>('[role^=menuitem]:not([disabled])')?.click()
+    else if (k === 'ArrowLeft' && inside) { entries(box.current).find((x) => x.getAttribute('aria-expanded') === 'true')?.focus(); beside.value = null }
+    else if (k === 'ArrowRight' && !inside && document.activeElement?.hasAttribute('aria-haspopup')) (document.activeElement as HTMLElement).click()
+    else if (k === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') all[0]?.click()
     else return e.stopPropagation()
     e.preventDefault()
     e.stopPropagation()
   }
-  const icons = items.some((i) => typeof i === 'object' && 'icon' in i && i.icon)
+  const list = (of: MenuEntry[], deep: boolean) => {
+    const icons = of.some((i) => typeof i === 'object' && 'icon' in i && i.icon)
+    return of.map((i, n) => i === '-' ? <hr key={n} /> : 'title' in i ? <p key={n}>{i.title}</p> : (
+      <button key={n} type="button" role={i.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={i.checked} aria-haspopup={i.more ? 'menu' : undefined} aria-expanded={i.more ? s?.of === n && !deep : undefined} disabled={i.off} class={i.bad ? 'bad' : ''} tabIndex={-1}
+        onMouseEnter={(e) => {
+          const by = e.currentTarget
+          if (!m.search) by.focus({ preventScroll: true })
+          if (deep) return clearTimeout(wait.current)
+          // A moment, so that going over to the open one past its neighbours doesn't close it.
+          clearTimeout(wait.current)
+          if (i.more || s) wait.current = window.setTimeout(() => { i.more ? unfold(n, by, i) : (beside.value = null) }, i.more && !s ? 60 : 160)
+        }}
+        onClick={(e) => { if (i.more) return unfold(n, e.currentTarget, i, !e.detail); if (!i.stay) shut(); i.run?.(); if (i.stay) menu.value = { ...m } }}>
+        {i.icon ? <Icon name={i.icon} /> : (icons || i.checked !== undefined) && <Icon name="check" class={i.checked ? '' : 'no'} />}
+        <span>{i.label}</span>{i.hint && <kbd>{i.hint}</kbd>}{i.more && <Icon name="chevron-right" class="on" />}
+      </button>
+    ))
+  }
   return (
     <div class="veil" onMouseDown={(e) => e.target === e.currentTarget && shut(false)} onContextMenu={(e) => { e.preventDefault(); shut() }}>
       <div ref={box} class="menu" role="menu">
         {m.search && <input class="find" autocomplete="off" placeholder="Find" aria-label="Find in the menu" value={typed.value} onInput={(e) => (typed.value = e.currentTarget.value)} />}
         <div class="items">
-          {items.map((i, n) => i === '-' ? <hr key={n} /> : 'title' in i ? <p key={n}>{i.title}</p> : (
-            <button key={n} type="button" role={i.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={i.checked} disabled={i.off} class={i.bad ? 'bad' : ''} tabIndex={-1}
-              onMouseEnter={(e) => { if (!m.search) e.currentTarget.focus({ preventScroll: true }) }}
-              onClick={() => { if (!i.stay) shut(); i.run(); if (i.stay) menu.value = { ...m } }}>
-              {i.icon ? <Icon name={i.icon} /> : (icons || i.checked !== undefined) && <Icon name="check" class={i.checked ? '' : 'no'} />}
-              <span>{i.label}</span>{i.hint && <kbd>{i.hint}</kbd>}
-            </button>
-          ))}
+          {list(items, false)}
           {!items.length && <p>Nothing matches.</p>}
         </div>
       </div>
+      {s && <div ref={second} class="menu" role="menu"><div class="items">{list(s.items, true)}</div></div>}
     </div>
   )
 }
