@@ -1,9 +1,9 @@
 {
   "name": "strokedb",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Open your project's database in Stroke (desktop app or web studio), or reach it from the Stroke phone app with strokedb pair",
   "license": "SEE LICENSE IN LICENSE",
-  "homepage": "https://stroke.click/studio",
+  "homepage": "https://studio.stroke.click",
   "repository": {
     "type": "git",
     "url": "https://github.com/stroke-app/stroke",

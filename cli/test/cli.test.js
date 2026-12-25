@@ -267,7 +267,8 @@ test('share: sealed calls round-trip with the link key and fail with another', a
   assert.deepEqual(await open(key, sealed), { path: '/tables', body: {} })
   const other = await importKey(newShare().key)
   await assert.rejects(() => open(other, sealed))
-  assert.equal(shareUrl({ studio: 'https://stroke.click/studio', room: a.room, key: a.key }), `https://stroke.click/studio#relay=${a.room}&key=${a.key}`)
+  assert.equal(shareUrl({ room: a.room, key: a.key }), `https://studio.stroke.click/#relay=${a.room}&key=${a.key}`)
+  assert.equal(shareUrl({ studio: 'http://localhost:3000/studio', room: a.room, key: a.key }), `http://localhost:3000/studio#relay=${a.room}&key=${a.key}`)
 })
 
 test('sqlite: a read-only engine refuses writes at the file level', async () => {

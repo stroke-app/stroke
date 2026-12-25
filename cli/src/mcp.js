@@ -146,7 +146,7 @@ export async function runMcp({ uri, engine: engineId, name, write = false, studi
         const { share, presence } = await ensureShare()
         const watching = presence.here
         await presence.openTable(ref)
-        const web = `${shareUrl({ studio, room: share.room, key: share.key })}&${new URLSearchParams({ open: ref })}`
+        const web = `${shareUrl({ room: share.room, key: share.key })}&${new URLSearchParams({ open: ref })}`
         const app = `stroke://studio?${new URLSearchParams({ relay: share.room, key: share.key, open: ref })}`
         return [
           watching

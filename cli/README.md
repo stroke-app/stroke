@@ -7,7 +7,7 @@ npx strokedb
 ```
 
 - **Stroke installed?** The app opens with a New Connection form filled in from your project. Check it and press Connect.
-- **No app?** [stroke.click/studio](https://stroke.click/studio) opens in your browser: rows you can search, filter and edit, a SQL console, a diagram, and CSV or JSON in and out (PostgreSQL, MySQL, MariaDB and SQLite).
+- **No app?** [The web studio](https://studio.stroke.click) opens in your browser: rows you can search, filter and edit, a SQL console, a diagram, and CSV or JSON in and out (PostgreSQL, MySQL, MariaDB and SQLite).
 
 ## Where it finds the database
 
@@ -49,7 +49,7 @@ SQLite in the web studio needs Node 22.5 or newer.
 
 ## Sharing (Labs)
 
-`npx strokedb --share` prints a second link that opens the studio on any device, for anyone you send it to, while the command runs.
+`npx strokedb --share` prints a second link, on studio.stroke.click, that opens the studio on any device, for anyone you send it to, while the command runs.
 
 - It goes through a relay at stroke.click: this command holds a connection open to it, and the studio page sends its calls there. Nothing has to be reachable from the internet.
 - End-to-end encrypted. Every call is AES-256-GCM with a key that exists only in the link's `#fragment`; the relay passes ciphertext along and can't read it.

@@ -6,13 +6,11 @@
   import SquareTerminal from '@lucide/svelte/icons/square-terminal'
   import Search from '@lucide/svelte/icons/search'
   import Star from '@lucide/svelte/icons/star'
-  import Copy from '@lucide/svelte/icons/copy'
   import Route from '@lucide/svelte/icons/route'
   import HardDrive from '@lucide/svelte/icons/hard-drive'
   import Waypoints from '@lucide/svelte/icons/waypoints'
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal'
   import Check from '@lucide/svelte/icons/check'
-  import Lock from '@lucide/svelte/icons/lock'
   import * as Popover from '$lib/components/ui/popover/index.js'
   import BrandIcon from '$lib/components/BrandIcon.svelte'
   import { hasBrand } from '$lib/brand-icons.js'
@@ -26,7 +24,6 @@
     PROVIDER_MODELS,
   } from '$lib/stores/ai-settings.js'
   import { localAgents, refreshLocalAgents, profileAgent, agentPrefs, EFFORTS, AGENTS_WITH_EFFORT } from '$lib/local-agents.js'
-  import { readOnlyMode } from '$lib/stores/read-only.js'
 
   let {
     /** @type {() => void} */
@@ -36,7 +33,7 @@
   /**
    * One pickable model, whether a saved HTTP profile or an agent CLI's model.
    * @typedef {{ key: string, group: string, label: string, provider: string, brand: string, tag: string, note: string, active: boolean, pick: () => void }} Entry
-   * @typedef {{ key: string, label: string, brand: string, agent?: import('$lib/api.js').AgentInfo }} Group
+   * @typedef {{ key: string, label: string }} Group
    */
 
   const FAVORITES_KEY = 'stroke:ai-favorite-models'
@@ -117,10 +114,10 @@
     const out = []
     for (const p of $aiProfiles) {
       if (profileAgent(p) || out.some((g) => g.key === `p:${p.provider}`)) continue
-      out.push({ key: `p:${p.provider}`, label: PROVIDERS.find((x) => x.id === p.provider)?.label ?? p.provider, brand: p.provider })
+      out.push({ key: `p:${p.provider}`, label: PROVIDERS.find((x) => x.id === p.provider)?.label ?? p.provider })
     }
     for (const a of $localAgents) {
-      out.push({ key: `a:${a.id}`, label: a.name, brand: brandOf(`agent:${a.id}`), agent: a })
+      out.push({ key: `a:${a.id}`, label: a.name })
     }
     return out
   })
@@ -169,37 +166,34 @@
   let expanded = $state(/** @type {Set<string>} */ (new Set()))
 
   /**
-   * What the list shows: favourites first (when any), then one section per
-   * provider in the order they were added. A search flattens everything into
-   * one section of matches.
-   * @typedef {{ key: string, label: string, brand: string, agent?: import('$lib/api.js').AgentInfo, rows: Entry[], more: number }} Section
+   * What the list shows: starred models first, then each provider's in the
+   * order they were added. A search looks through every model at once.
+   * @typedef {{ key: string, label: string, rows: Entry[], more: number }} Section
    */
   const sections = $derived.by(() => {
     const q = query.trim().toLowerCase()
     if (q) {
       const rows = entries.filter((e) => `${e.label} ${e.provider} ${e.tag} ${e.note}`.toLowerCase().includes(q))
-      return /** @type {Section[]} */ ([{ key: 'search', label: '', brand: '', rows, more: 0 }])
+      return /** @type {Section[]} */ ([{ key: 'search', label: '', rows, more: 0 }])
     }
     /** @type {Section[]} */
-    const out = []
-    const favs = entries.filter((e) => favorites.has(e.key))
-    if (favs.length) out.push({ key: 'fav', label: 'Favourites', brand: '', rows: favs, more: 0 })
+    const out = [{ key: 'fav', label: '', rows: entries.filter((e) => favorites.has(e.key)), more: 0 }]
     for (const g of groups) {
-      const all = entries.filter((e) => e.group === g.key)
-      if (!all.length && !(g.agent && g.agent.status !== 'ready')) continue
+      const all = entries.filter((e) => e.group === g.key && !favorites.has(e.key))
       // The active model always shows, even past the cap.
       const open = expanded.has(g.key) || all.length <= GROUP_CAP + 1
       let rows = open ? all : all.slice(0, GROUP_CAP)
       const act = all.find((e) => e.active)
       if (act && !rows.includes(act)) rows = [...rows, act]
-      out.push({ key: g.key, label: g.label, brand: g.brand, agent: g.agent, rows, more: all.length - rows.length })
+      out.push({ key: g.key, label: g.label, rows, more: all.length - rows.length })
     }
-    // Agents that can't run yet go last: one line each, below what can be picked.
-    const ready = (/** @type {Section} */ x) => !x.agent || x.agent.status === 'ready'
-    return [...out.filter(ready), ...out.filter((x) => !ready(x))]
+    return out
   })
   /** Every row in order, for the keyboard. */
   const flat = $derived(sections.flatMap((s) => s.rows))
+  const indexOf = $derived(new Map(flat.map((e, i) => [e.key, i])))
+  /** Agents that can't run yet: a line each, below what can be picked. */
+  const waiting = $derived(query.trim() ? [] : $localAgents.filter((a) => a.status !== 'ready'))
 
   // Effort belongs to the model, so it is picked beside it (T3's Reasoning column).
   const hasEffort = $derived(!!activeAgent && AGENTS_WITH_EFFORT.has(activeAgent))
@@ -210,11 +204,12 @@
   function setEffort(id) {
     agentPrefs.update((p) => ({ ...p, effort: /** @type {any} */ (id) }))
   }
-  // Shown in the footer: what the agent may run. Read-only connection wins.
-  const accessLabel = $derived(
-    $readOnlyMode || !activeAgent ? ($readOnlyMode ? 'Read only' : '')
-      : ({ read: 'Read only', write: 'Read & write', modify: 'Modify schema', dangerous: 'Full access' })[$agentPrefs.access] ?? 'Read only'
-  )
+  /** The quiet word after a model: what it is good at, or whose it is when the
+   *  name doesn't say. @param {Entry} e */
+  function noteOf(e) {
+    const note = e.note || (e.label === e.provider ? '' : e.provider)
+    return e.label.toLowerCase().includes(note.toLowerCase()) ? '' : note
+  }
 
   function openPicker() {
     query = ''
@@ -288,8 +283,9 @@
     {#if hasEffort}<span class="shrink-0">{effortLabel}</span>{/if}
   </Popover.PopoverTrigger>
 
-  <Popover.PopoverContent side="top" align="end" sideOffset={8} class="flex max-h-[min(30rem,70vh)] w-[22rem] flex-col overflow-hidden p-0">
-    <label data-slot="menu-search" class="search-shell m-1.5 flex h-8 shrink-0 items-center gap-2 px-2.5">
+  <Popover.PopoverContent side="top" align="end" sideOffset={8} collisionPadding={12} class="flex max-h-[min(24rem,var(--bits-popover-content-available-height,70vh))] w-[22rem] flex-col overflow-hidden">
+    <!-- A plain line to type on: no box inside the box. -->
+    <label class="flex h-10 shrink-0 items-center gap-2.5 px-3.5">
       <Search class="size-3.5 shrink-0 text-muted-foreground" />
       <input
         bind:this={searchEl}
@@ -307,124 +303,109 @@
       />
     </label>
 
+    <!-- One list. The mark on each row says whose model it is, so a provider
+         with one model doesn't need a heading of its own. -->
     <div id="ai-model-list" class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5" role="listbox" aria-label="Models">
-      {#if flat.length === 0 && !sections.some((s) => s.agent && s.agent.status !== 'ready')}
+      {#if flat.length === 0 && !waiting.length}
         <p class="px-2 py-6 text-center text-ui-2xs text-muted-foreground">
           {query.trim() ? 'No model matches.' : 'No models yet. Add one in Manage models.'}
         </p>
       {/if}
       {#each sections as sec (sec.key)}
-        {#if sec.label}
-          <div class="flex h-7 items-center gap-1.5 px-2 pt-1.5 text-ui-3xs font-medium text-muted-foreground">
-            {#if sec.key === 'fav'}
-              <Star class="size-3 shrink-0 fill-current" />
-            {:else}
-              {@render mark(sec.brand, 'size-3 shrink-0')}
-            {/if}
-            <span class="truncate">{sec.label}</span>
-            {#if sec.agent && sec.agent.status !== 'ready'}
-              {@const agent = sec.agent}
-              <span class="ml-auto shrink-0 font-normal">{agent.status === 'missing' ? 'Not installed' : 'Sign in first'}</span>
-              {#if agent.setup}
-                <button
-                  type="button"
-                  class="flex h-5 shrink-0 items-center gap-1 rounded px-1.5 font-normal text-foreground/90 hover:bg-accent"
-                  title={`${agent.setup.command}\nRun it in a terminal, then reopen this menu.`}
-                  onclick={() => agent.setup && copyCommand(agent.id, agent.setup.command)}
-                >
-                  {#if copied === agent.id}<Check class="size-3 shrink-0" />Copied{:else}<Copy class="size-3 shrink-0" />{agent.status === 'missing' ? 'Copy install' : 'Copy sign-in'}{/if}
-                </button>
-              {/if}
-            {/if}
-          </div>
-        {/if}
-        {#each sec.rows as e (sec.key + e.key)}
-          {@const i = flat.indexOf(e, sections.slice(0, sections.indexOf(sec)).reduce((n, x) => n + x.rows.length, 0))}
+        {#each sec.rows as e (e.key)}
+          {@const i = indexOf.get(e.key) ?? 0}
           <div
             id="ai-model-opt-{i}"
             role="option"
             tabindex="-1"
             aria-selected={i === highlight}
             aria-current={e.active ? 'true' : undefined}
-            title={[e.provider, e.note || e.tag].filter(Boolean).join(' · ')}
+            title={[e.label, e.provider, e.note || e.tag].filter(Boolean).join(' · ')}
             class={cn(
-              "group flex h-8 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2",
+              "group flex h-8 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2",
               i === highlight && "bg-accent",
             )}
             onmouseenter={() => { highlightMoved = true; highlight = i }}
             onclick={() => choose(e)}
             onkeydown={(ev) => ev.key === 'Enter' && choose(e)}
           >
-            {#if query.trim() || sec.key === 'fav'}
-              {@render mark(e.brand, 'size-3.5 shrink-0 text-muted-foreground')}
+            {@render mark(e.brand, 'size-3.5 shrink-0 text-muted-foreground')}
+            <span class={cn("min-w-0 truncate text-ui-xs text-foreground", e.active && "font-medium")}>{e.label}</span>
+            {#if noteOf(e)}
+              <span class="min-w-0 shrink-[4] truncate text-ui-2xs text-muted-foreground">{noteOf(e)}</span>
             {/if}
-            <span class={cn("min-w-0 truncate text-ui-xs", e.active ? "font-medium text-foreground" : "text-foreground/90")}>{e.label}</span>
-            {#if (e.tag || e.note) && !e.label.toLowerCase().includes((e.tag || e.note).toLowerCase())}
-              <span class="min-w-0 shrink truncate text-ui-3xs text-muted-foreground">{e.tag || e.note}</span>
-            {/if}
-            <span class="flex-1"></span>
             <button
               type="button"
               class={cn(
-                "flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground",
+                "-me-0.5 ms-auto flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground",
                 favorites.has(e.key) ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
               )}
               aria-label={favorites.has(e.key) ? `Unstar ${e.label}` : `Star ${e.label}`}
               onclick={(ev) => { ev.stopPropagation(); toggleFavorite(e.key) }}
             >
-              <Star class={cn("size-3 shrink-0", favorites.has(e.key) && "fill-current text-foreground")} />
+              <Star class={cn("size-3 shrink-0", favorites.has(e.key) && "fill-current")} />
             </button>
-            <Check class={cn("size-3.5 shrink-0 text-primary", !e.active && "invisible")} aria-hidden="true" />
+            {#if e.active}<Check class="size-3.5 shrink-0 text-foreground" aria-hidden="true" />{/if}
           </div>
         {/each}
         {#if sec.more > 0}
           <button
             type="button"
-            class="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-ui-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            class="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-ui-xs text-muted-foreground hover:bg-accent hover:text-foreground"
             onclick={() => (expanded = new Set([...expanded, sec.key]))}
           >
             <ChevronDown class="size-3.5 shrink-0" />
-            {sec.more} more
+            {sec.more} more from {sec.label}
           </button>
         {/if}
       {/each}
-    </div>
-
-    {#if hasEffort}
-      <!-- Reasoning belongs to the chosen model: one row under the list. -->
-      <div class="flex shrink-0 items-center gap-2 border-t border-border/50 px-2.5 py-1.5">
-        <span class="shrink-0 text-ui-2xs text-muted-foreground">Reasoning</span>
-        <div class="ml-auto flex items-center gap-0.5 rounded-md bg-muted/40 p-0.5" role="radiogroup" aria-label="Reasoning effort">
-          {#each EFFORTS as ef (ef.id)}
-            {@const on = $agentPrefs.effort === ef.id}
+      {#each waiting as agent (agent.id)}
+        <div class="flex h-8 items-center gap-2.5 px-2 text-ui-xs text-muted-foreground">
+          {@render mark(brandOf(`agent:${agent.id}`), 'size-3.5 shrink-0')}
+          <span class="min-w-0 truncate">{agent.name}</span>
+          {#if agent.setup}
             <button
               type="button"
-              role="radio"
-              aria-checked={on}
-              title={ef.label}
-              class={cn("h-6 rounded px-1.5 text-ui-3xs transition-colors", on ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
-              onclick={() => setEffort(ef.id)}
-            >{EFFORT_SHORT[ef.id] ?? ef.label}</button>
-          {/each}
+              class="ml-auto shrink-0 rounded-sm text-ui-2xs hover:text-foreground"
+              title={`${agent.setup.command}\nRun it in a terminal, then reopen this menu.`}
+              onclick={() => agent.setup && copyCommand(agent.id, agent.setup.command)}
+            >{copied === agent.id ? 'Copied' : agent.status === 'missing' ? 'Copy install command' : 'Copy sign-in command'}</button>
+          {:else}
+            <span class="ml-auto shrink-0 text-ui-2xs">{agent.status === 'missing' ? 'Not installed' : 'Sign in first'}</span>
+          {/if}
         </div>
-      </div>
-    {/if}
+      {/each}
+    </div>
 
-    <div class="flex h-8 shrink-0 items-center gap-2 border-t border-border/50 px-1.5">
+    <div class="shrink-0 border-t border-border/50 p-1.5">
+      {#if hasEffort}
+        <!-- Belongs to the chosen model. The words are the control: the one in
+             use is dark, the rest are quiet. -->
+        <div class="flex h-8 items-center justify-between px-2" role="radiogroup" aria-label="Reasoning effort">
+          <span class="text-ui-xs text-muted-foreground">Reasoning</span>
+          <div class="-mr-1.5 flex items-center">
+            {#each EFFORTS as ef (ef.id)}
+              {@const on = $agentPrefs.effort === ef.id}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={on}
+                title={ef.label}
+                class={cn("h-6 rounded-md px-1.5 text-ui-2xs", on ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground")}
+                onclick={() => setEffort(ef.id)}
+              >{EFFORT_SHORT[ef.id] ?? ef.label}</button>
+            {/each}
+          </div>
+        </div>
+      {/if}
       <button
         type="button"
-        class="flex h-6 items-center gap-1.5 rounded-md px-1.5 text-ui-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        class="flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-ui-xs text-muted-foreground hover:bg-accent hover:text-foreground"
         onclick={() => { open = false; onopenSettings() }}
       >
         <Settings2 class="size-3.5 shrink-0" />
-        <span>Manage models</span>
+        Manage models
       </button>
-      {#if accessLabel}
-        <!-- What the agent may run. Full access is the one that warrants colour. -->
-        <span class={cn("ml-auto flex items-center gap-1 px-1.5 text-ui-2xs", $agentPrefs.access === 'dangerous' && activeAgent && !$readOnlyMode ? "text-warning" : "text-muted-foreground")} title="What the agent may run">
-          <Lock class="size-3 shrink-0" aria-hidden="true" />{accessLabel}
-        </span>
-      {/if}
     </div>
   </Popover.PopoverContent>
 </Popover.Popover>

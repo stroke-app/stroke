@@ -21,6 +21,14 @@ import { joinPresence } from '$lib/share-presence.js'
 import { toB64u, fromB64u, rand, seal, unseal } from '$lib/relay-seal.js'
 
 export const STUDIO_ORIGIN = 'https://stroke.click'
+/** Where a shared link opens: the studio at its own address. The relay stays on stroke.click. */
+const SHARE_PAGE = 'https://studio.stroke.click/'
+
+/** @param {{ origin: string, room: string, key: string }} o */
+export function shareLink({ origin, room, key }) {
+  const page = origin === STUDIO_ORIGIN ? SHARE_PAGE : `${origin}/studio`
+  return `${page}#${new URLSearchParams({ relay: room, key })}`
+}
 const VERSION = '0.2.0'
 const FEATURES = ['structure', 'where', 'edit', 'rowCounts']
 
@@ -188,7 +196,7 @@ export async function startShare(o) {
   const sharedConsole = createSharedConsole(presence, { name: o.me || 'Host', color: presence.color })
 
   return {
-    link: `${origin}/studio#${new URLSearchParams({ relay: room, key: keyText })}`,
+    link: shareLink({ origin, room, key: keyText }),
     write: o.write,
     presence,
     sharedConsole,

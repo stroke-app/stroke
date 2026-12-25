@@ -25,8 +25,15 @@ export function newShare() {
   }
 }
 
+/**
+ * Where shared links open: the studio at an address of its own. The relay itself
+ * stays on stroke.click, and so do links to a studio on this machine (the bridge
+ * answers only that origin). STROKE_STUDIO_URL replaces both, for testing.
+ */
+export const sharePage = () => process.env.STROKE_STUDIO_URL || 'https://studio.stroke.click/'
+
 /** The link someone else opens. Everything after # stays in their browser. */
-export function shareUrl({ studio, room, key }) {
+export function shareUrl({ studio = sharePage(), room, key }) {
   return `${studio}#${new URLSearchParams({ relay: room, key })}`
 }
 
