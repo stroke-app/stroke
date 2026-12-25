@@ -735,6 +735,47 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     await done()
   })
 
+  it('says a thing once, folds the others behind, and waits for the pointer', async () => {
+    const { p, ready, done, cell, view } = await open('?table=users', { auth: false }, chromium ? { permissions: ['clipboard-write'] } : {})
+    await ready()
+    const all = p.locator('.toasts > div:not(.gone)')
+    await (await cell(1, 'name')).click()
+    for (let i = 0; i < 3; i++) { await p.keyboard.press('Control+Backspace'); await p.waitForTimeout(60) }
+    await eventually(async () => assert.equal(await all.count(), 1))
+    await (await cell(3, 'name')).hover()
+    await p.click(`${view}.gl.cp`)
+    await p.click(`${view}.gl.cp`)
+    await eventually(async () => assert.equal(await all.count(), 2))
+    const tops = async () => (await all.evaluateAll((x: any[]) => x.map((e) => e.getBoundingClientRect().top))) as number[]
+    await eventually(async () => { const [a, b] = await tops(); assert.ok(b! > a! - 20 && b! < a! + 10, `folded: ${a} ${b}`) })
+    const at = (await all.first().boundingBox())!
+    await rest(p, at.x + 12, at.y + 12, async () => { const [a, b] = await tops(); assert.ok(b! < a! - 30, `open: ${a} ${b}`) })
+    await p.waitForTimeout(3600)
+    assert.equal(await all.count(), 2, 'they stay under the pointer')
+    await all.last().getByLabel('Dismiss').click()
+    await eventually(async () => assert.equal(await all.count(), 1))
+    await p.mouse.move(400, 300)
+    await eventually(async () => assert.equal(await p.locator('.toasts > div').count(), 0), 5000)
+    await done()
+  })
+
+  it('opens a short value that can only be read in its cell, and unfolds a long one', async () => {
+    const { p, ready, done, cell, view } = await open('?table=users', { auth: false })
+    await ready()
+    const c = await cell(2, 'name')
+    const at = (await c.boundingBox())!
+    await c.dblclick()
+    const box = p.locator(`${view}textarea.edit`)
+    const is = (await box.boundingBox())!
+    assert.ok(Math.abs(is.x - at.x) < 1 && Math.abs(is.y - at.y) < 1 && Math.abs(is.width - at.width) < 1, 'it is the cell')
+    assert.equal(await box.evaluate((e: any) => e.value.slice(e.selectionStart, e.selectionEnd)), 'user 2')
+    await p.keyboard.press('Escape')
+    await (await cell(3, 'bio')).dblclick()
+    await p.waitForSelector(`${view}.edit.long textarea`)
+    assert.equal(await p.locator(`${view}.edit.long button`).allTextContents().then((t: string[]) => t.join()), 'Copy,Close')
+    await done()
+  })
+
   it('has menus inside its menu, for the mouse and the keyboard', async () => {
     const { p, ready, done, cell, view } = await open('?table=users')
     await ready()

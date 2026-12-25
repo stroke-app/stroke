@@ -235,7 +235,7 @@ function Results({ r, as }: { r: QueryResult; as: Signal<View> }) {
       },
       edit: (p, at) => {
         const v = r.rows[p.r]![p.c]
-        openValue({ grid: g, at, name: r.columns[p.c]!, type: types[p.c] ?? '', text: v == null ? '' : pretty(show(v), types[p.c]), label: `${r.columns[p.c]}, row ${p.r + 1}`, locked: true, placeholder: v == null ? 'NULL' : '', done: () => g.root.focus({ preventScroll: true }) })
+        openValue({ grid: g, at, end: g.numeric[g.order[p.c]!], text: v == null ? '' : pretty(show(v), types[p.c]), label: `${r.columns[p.c]}, row ${p.r + 1}`, locked: true, placeholder: v == null ? 'NULL' : '', done: () => g.root.focus({ preventScroll: true }) })
       },
       menu: (at, p, h) => openMenu(at, () => (h !== undefined ? [{ label: 'Copy name', icon: 'copy', run: () => copyText(r.columns[h]!) }, { label: 'Fit to the text', run: () => g.fit(h) }] : [
         { label: 'Copy', icon: 'copy', hint: keys('Mod+C'), run: () => copyText(g.text()) },
