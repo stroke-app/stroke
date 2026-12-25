@@ -2,8 +2,9 @@
 import { batch, signal, type Signal } from '@preact/signals'
 import type { Cell, Change, Column, Filter, RowsRequest, SchemaTable, Sort, Values } from '../src/protocol.ts'
 import { ApiError } from './api.ts'
+import { ident, literal } from './export.ts'
 import { plural } from './parts.tsx'
-import { api, complain, find, idOf, keyOf, learn, reloadTables, paging, tables, toast, toasts, tabs, unsaved, type TableView } from './state.ts'
+import { api, complain, find, idOf, info, keyOf, learn, reloadTables, paging, tables, toast, toasts, tabs, unsaved, type TableView } from './state.ts'
 
 const FIRST = 100
 const NEXT = 400
@@ -108,7 +109,19 @@ export class Rows {
     return 'No primary key, so rows can only be changed with SQL'
   }
 
+  /** Text to look for, as a condition: a bridge that doesn't search by itself takes one. */
+  private wanted(): string {
+    const e = info.value?.engine ?? ''
+    const as = /mysql|maria/.test(e) ? 'CHAR' : /mssql/.test(e) ? 'NVARCHAR(4000)' : /oracle/.test(e) ? 'VARCHAR2(4000)' : /clickhouse|spanner|bigquery/.test(e) ? 'STRING' : 'TEXT'
+    const text = this.search.value.trim().toLowerCase()
+    const like = literal(`%${text.replace(/[%_!]/g, '!$&')}%`) + (/[%_!]/.test(text) ? " ESCAPE '!'" : '')
+    const over = this.columns.filter((c) => !/blob|bytea|binary|image|vector|geo/i.test(c.type))
+    return over.length ? `(${over.map((c) => `LOWER(CAST(${ident(c.name)} AS ${as})) LIKE ${like}`).join(' OR ')})` : ''
+  }
+
   private scope() {
+    const find = this.search.value.trim()
+    if (find && !api.has('filters')) return { schema: this.schema, table: this.name, where: this.wanted() }
     return {
       schema: this.schema,
       table: this.name,

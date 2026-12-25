@@ -68,18 +68,11 @@ function Colour({ title, note, now, set: put }: { title: string; note: string; n
   </span></Row>
 }
 
-/** The studio, very small. */
-function Tiny({ mode, l }: { mode: Mode; l: Look }) {
-  const s = shades(pairOf(l, mode), l.contrast)
-  const bar = (w: string, c = s.fill2) => <u style={{ width: w, background: c }} />
-  return <span class="tiny" style={{ background: s.bg, borderColor: s.line }}>
-    <i style={{ background: s['side-bg'], borderColor: s.line }}>{bar('60%', s.faint)}{bar('100%', s.fill)}{bar('100%')}{bar('100%', s.fill)}{bar('100%', s.fill)}</i>
-    <span><b style={{ borderColor: s.line }}>{bar('22%')}{bar('14%', s.fill)}<u style={{ width: '13%', marginInlineStart: 'auto', background: s.accent }} /></b>
-      {[62, 48, 70, 40].map((w) => <b key={w} style={{ borderColor: s.grid }}>{bar('10%', s.faint)}{bar(`${w * 0.5}%`)}{bar(`${(110 - w) * 0.35}%`)}</b>)}</span>
-  </span>
+/** A theme as a strip of the colours it paints with, as wide as it uses them. */
+function Strip({ of, l, mode }: { of: ThemeName; l: Look; mode: Mode }) {
+  const s = shades(THEMES[of][mode], l.contrast)
+  return <span>{([['bg', 5], ['side-bg', 3], ['faint', 1], ['text', 1], ['accent', 2]] as const).map(([k, n]) => <i key={k} style={{ flexGrow: n, background: s[k] }} />)}</span>
 }
-/** A theme as a small round sample of its two colours. */
-const orb = ([bg, accent]: readonly [string, string]) => ({ background: `radial-gradient(circle at 74% 22%, ${accent}, transparent 64%), radial-gradient(circle at 16% 92%, ${accent}66, transparent 58%), ${bg}` })
 
 function Appearance() {
   const l = look.value
@@ -88,21 +81,17 @@ function Appearance() {
   const own = !!(l[mode]?.background || l[mode]?.accent)
   const paint = (p: Look['light']) => restyle({ [mode]: { ...l[mode], ...p } })
   return <>
-    <section><header><h3>Color scheme</h3></header>
-      <div class="modes" role="radiogroup" aria-label="Color scheme" onKeyDown={(e) => step(e)}>
-        {([['System', undefined], ['Light', 'light'], ['Dark', 'dark']] as const).map(([label, v]) => <button key={label} type="button" role="radio" aria-checked={l.mode === v} tabIndex={l.mode === v ? 0 : -1} onClick={() => restyle({ mode: v })}>
-          <span class="shot">{v !== 'dark' && <Tiny mode="light" l={l} />}{v !== 'light' && <Tiny mode="dark" l={l} />}</span>{label}</button>)}
-      </div>
-    </section>
-    <section><header><h3>Themes</h3></header>
+    <Group title="Theme" side={<div class="seg modes" role="radiogroup" aria-label="Light or dark" onKeyDown={(e) => step(e)}>
+      {([['System', undefined, 'monitor'], ['Light', 'light', 'sun'], ['Dark', 'dark', 'moon']] as const).map(([label, v, icon]) => <button key={label} type="button" role="radio" aria-checked={l.mode === v} tabIndex={l.mode === v ? 0 : -1} onClick={() => restyle({ mode: v })}><Icon name={icon} />{label}</button>)}
+    </div>}>
       <div class="themes" role="radiogroup" aria-label="Theme" onKeyDown={(e) => step(e, 3)}>
         {(Object.keys(THEMES) as ThemeName[]).map((id) => {
           const on = (l.theme ?? 'stroke') === id
           return <button key={id} type="button" role="radio" aria-checked={on && !own} tabIndex={on ? 0 : -1} onClick={() => restyle({ theme: id, light: {}, dark: {} })}>
-            <span><i style={orb(THEMES[id].light)} /><i style={orb(THEMES[id].dark)} /></span>{THEMES[id].label}{on && !own && <Icon name="check" />}</button>
+            <Strip of={id} l={l} mode={mode} /><b>{THEMES[id].label}{on && !own && <Icon name="check" />}</b></button>
         })}
       </div>
-    </section>
+    </Group>
     <Group title={`Colors in ${mode} mode`}>
       <Colour title="Background" note="Panels, lines and text are worked out from it, and text stays readable." now={background} set={(v) => paint({ background: v })} />
       <Colour title="Accent" note="The main button, the selected cell and links." now={accent} set={(v) => paint({ accent: v })} />
@@ -177,8 +166,8 @@ const wear = (v: unknown) => restyle({ ...Object.fromEntries(Object.keys(setting
 
 const KEYS: [string, [string, string][]][] = [
   ['Anywhere', [['Mod+K', 'Go to anything'], ['/', 'Find a table'], ['Mod+B', 'Show or hide the sidebar'], ['Mod+,', 'Settings'], ['Alt+N', 'New SQL console'], ['Alt+W', 'Close the tab'], ['Alt+1', 'First tab, and so on to 9'], ['Alt+[', 'Tab before, and ] for the next']]],
-  ['Rows', [['↵', 'Edit the cell'], ['Space', 'Row details, or flip a true or false'], ['Mod+C', 'Copy the selection'], ['Mod+V', 'Paste into cells'], ['⌫', 'Clear to NULL'], ['Mod+⌫', 'Delete the rows'], ['Mod+Z', 'Undo an edit'], ['Mod+S', 'Save the edits'], ['Alt+↵', 'Open the row it points at'], ['Alt+PageDown', 'Next page, and PageUp for the one before'], ['Mod+F', 'Search rows']]],
-  ['SQL', [['Mod+↵', 'Run the statement or the selection'], ['Mod+Shift+↵', 'Run everything'], ['Ctrl+Space', 'Suggest'], ['Mod+/', 'Comment the line']]],
+  ['Rows', [['↵', 'Edit the cell'], ['Space', 'Row details, or flip a true or false'], ['Mod+C', 'Copy the selection'], ['Mod+V', 'Paste into cells'], ['⌫', 'Clear to NULL'], ['Mod+⌫', 'Delete the rows'], ['Mod+Z', 'Undo an edit'], ['Mod+S', 'Save the edits'], ['Alt+↵', 'Open the row it points at'], ['Mod+E', 'The whole value, under the rows'], ['Alt+J', 'The row as JSON'], ['Alt+D', 'Duplicate the rows'], ['Alt+PageDown', 'Next page, and PageUp for the one before'], ['Mod+F', 'Search rows']]],
+  ['SQL', [['Mod+↵', 'Run the statement or the selection'], ['Mod+Shift+↵', 'Run everything'], ['Ctrl+Space', 'Suggest'], ['Mod+/', 'Comment the line'], ['Mod+F', 'Find and replace'], ['Mod+D', 'Also select the next one like it']]],
 ]
 const Keys = () => <>{KEYS.map(([t, list]) => <Group key={t} title={t}>{list.map(([k, d]) => <Row key={k} title={d}><kbd>{keys(k)}</kbd></Row>)}</Group>)}</>
 

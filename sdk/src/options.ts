@@ -24,14 +24,17 @@ export interface StudioOptions<Context = any, Plugins extends readonly StudioPlu
    * from `pg`, `postgres`, `mysql2` or `mariadb`, a SQLite library, a D1
    * binding, Neon, PlanetScale, Drizzle, Prisma, TypeORM, Knex, Sequelize), or
    * a function that returns one, for example `(env) => env.DB` on Cloudflare.
+   * Left out, it is the address in `DATABASE_URL`, `POSTGRES_URL`, `MYSQL_URL`
+   * or `TURSO_DATABASE_URL`, whichever is set first.
    */
-  db: string | object | undefined | ((context: Context) => unknown)
+  db?: string | object | undefined | ((context: Context) => unknown)
   /**
    * Who gets in. Runs before every call. The second argument is what the
    * framework has: Hono's context, or the Node request with your session on it.
    * `false` turns the check off, for development or behind a proxy that signs
    * people in. Then whoever reaches the server gets in: a request made by hand
-   * can claim any host. One of `auth`, `password` and `users` is required.
+   * can claim any host. With none of `auth`, `password` and `users`, the
+   * password is `STUDIO_PASSWORD`, and without that the studio doesn't start.
    */
   auth?: false | ((request: Request, context: Context) => AuthResult | Promise<AuthResult>)
   /** Or one password for the studio, at least 8 characters. The page asks for it and keeps a signed cookie for a week. */
@@ -88,6 +91,25 @@ export interface ReferenceOptions<Context = any, Plugins extends readonly Studio
   data?: boolean
 }
 
+/** The app's environment, on servers that have one. */
+const env = (): Record<string, string | undefined> => (globalThis as any).process?.env ?? {}
+
+/**
+ * What was left out, from the environment. Only what was left out: a `db` or a
+ * `password` that is there and empty is a variable that isn't set, and taking
+ * another in its place could open the wrong database, or the right one to anybody.
+ */
+export function fromEnv(options: StudioOptions, given: StudioOptions): StudioOptions {
+  const out = { ...options }
+  if (!('db' in given) && out.db === undefined) {
+    const { DATABASE_URL, POSTGRES_URL, MYSQL_URL, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN } = env()
+    out.db = DATABASE_URL || POSTGRES_URL || MYSQL_URL || (TURSO_DATABASE_URL && `${TURSO_DATABASE_URL}${TURSO_AUTH_TOKEN ? `?authToken=${encodeURIComponent(TURSO_AUTH_TOKEN)}` : ''}`)
+    if (!out.db && !isBuilding()) throw new Error('stroke-studio: no database. Set DATABASE_URL, or pass one: `db: pool`, or `db: (env) => env.DB` on Cloudflare.')
+  }
+  if (!('password' in given) && out.auth === undefined && !out.password && !out.users) out.password = env().STUDIO_PASSWORD
+  return out
+}
+
 /** Refuses what would leave the studio open by mistake, when it is made and not when somebody asks. */
 /** Next.js runs every route while it builds, often on a machine that has no secrets. What it made there never serves anyone. */
 export const isBuilding = (): boolean => (globalThis as any).process?.env?.NEXT_PHASE === 'phase-production-build'
@@ -96,7 +118,7 @@ export function checkAccess(options: Pick<StudioOptions, 'auth' | 'password' | '
   const { auth, password, users } = options
   // A missing environment variable must not leave the studio open, so an
   // undefined password is an error even with nothing else set.
-  if (auth === undefined && !password && !users?.length) throw new Error('stroke-studio: say who gets in. Set `password`, `users`, or `auth: (request) => ...`, or `auth: false` for a studio anyone who reaches the route can use.')
+  if (auth === undefined && !password && !users?.length) throw new Error('stroke-studio: say who gets in. Set STUDIO_PASSWORD, or pass `password`, `users` or `auth: (request) => ...`. `auth: false` lets in everyone who reaches the route.')
   if ('password' in options && !password && auth !== false) throw new Error('stroke-studio: `password` is empty. Is the environment variable set?')
   if (password && password.length < 8) throw new Error('stroke-studio: `password` needs at least 8 characters.')
   if (password && users) throw new Error('stroke-studio: set `password` or `users`, not both.')

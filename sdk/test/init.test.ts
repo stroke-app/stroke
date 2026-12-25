@@ -25,22 +25,22 @@ function app(deps: string[], files: Record<string, string> = {}, git = false) {
 describe('stroke-studio init', () => {
   it('puts each file where its framework looks for it', () => {
     const at = (deps: string[], files: Record<string, string> = { 'tsconfig.json': '{}', 'src/x': '' }, path?: string) => app(deps, files).run({ path }).paths
-    assert.deepEqual(at(['next', 'pg'], { 'tsconfig.json': '{}', 'app/page.tsx': '' }), ['lib/studio.ts', 'app/studio/[[...path]]/route.ts'])
-    assert.deepEqual(at(['next', 'pg'], { 'src/app/page.jsx': '' }), ['src/lib/studio.js', 'src/app/studio/[[...path]]/route.js'])
-    assert.deepEqual(at(['next', 'pg'], { 'src/app/page.jsx': '' }, 'admin/db/'), ['src/lib/studio.js', 'src/app/admin/db/[[...path]]/route.js'])
-    assert.deepEqual(at(['@sveltejs/kit@^2.5.0', 'pg']), ['src/lib/server/studio.ts', 'src/routes/studio/[...path]/+server.ts'])
-    assert.deepEqual(at(['@sveltejs/kit@^3.0.0', 'pg']), ['src/lib/server/studio.ts', 'src/routes/studio/[...path]/+server.ts', 'src/env.ts'])
+    assert.deepEqual(at(['next', 'pg'], { 'tsconfig.json': '{}', 'app/page.tsx': '' }), ['app/studio/[[...path]]/route.ts'])
+    assert.deepEqual(at(['next', 'pg'], { 'src/app/page.jsx': '' }), ['src/app/studio/[[...path]]/route.js'])
+    assert.deepEqual(at(['next', 'pg'], { 'src/app/page.jsx': '' }, 'admin/db/'), ['src/app/admin/db/[[...path]]/route.js'])
+    assert.deepEqual(at(['@sveltejs/kit@^2.5.0', 'pg']), ['src/routes/studio/[...path]/+server.ts'])
+    assert.deepEqual(at(['@sveltejs/kit@^3.0.0', 'pg']), ['src/routes/studio/[...path]/+server.ts', 'src/env.ts'])
     assert.deepEqual(at(['nuxt', 'pg']), ['server/utils/studio.ts', 'server/routes/studio/[...path].ts', 'server/routes/studio/index.ts'])
     assert.deepEqual(at(['@react-router/dev', 'pg'], {}, '/admin/db'), ['app/studio.server.js', 'app/routes/admin.db.$.js'])
     // An app on Next.js with a server of its own is still one on Next.js.
-    assert.deepEqual(at(['express', 'next', 'pg'], {}), ['lib/studio.js', 'app/studio/[[...path]]/route.js'])
+    assert.deepEqual(at(['express', 'next', 'pg'], {}), ['app/studio/[[...path]]/route.js'])
     assert.deepEqual(at(['express', 'pg']), ['src/studio.ts'])
   })
 
   it('imports the studio from where it wrote it', () => {
-    const { run, read } = app(['next', 'pg'], { 'src/app/page.jsx': '' })
+    const { run, read } = app(['@react-router/dev', 'pg'])
     run({ path: '/admin/db' })
-    assert.match(read('src/app/admin/db/[[...path]]/route.js'), /from '\.\.\/\.\.\/\.\.\/\.\.\/lib\/studio'/)
+    assert.match(read('app/routes/admin.db.$.js'), /from '\.\.\/studio\.server'/)
   })
 
   it('uses the client and the variable that are there', () => {
@@ -59,9 +59,9 @@ describe('stroke-studio init', () => {
   })
 
   it('leaves what is there as it is, however often it runs', () => {
-    const a = app(['next', 'pg'], { 'lib/studio.js': 'mine', '.env.local': 'A=1' })
-    assert.match(a.run().said, /kept +lib\/studio\.js/)
-    assert.equal(a.read('lib/studio.js'), 'mine')
+    const a = app(['next', 'pg'], { 'app/studio/[[...path]]/route.js': 'mine', '.env.local': 'A=1' })
+    assert.match(a.run().said, /kept +app\/studio/)
+    assert.equal(a.read('app/studio/[[...path]]/route.js'), 'mine')
     const env = a.read('.env.local')
     assert.match(env, /^A=1\nSTUDIO_PASSWORD=[\w-]{20}\n$/)
     a.run()
@@ -70,8 +70,8 @@ describe('stroke-studio init', () => {
 
   it('writes nothing with --dry', () => {
     const a = app(['next', 'pg'])
-    assert.match(a.run({ dry: true }).said, /would write lib\/studio\.js/)
-    assert.throws(() => a.read('lib/studio.js'))
+    assert.match(a.run({ dry: true }).said, /would write app\/studio/)
+    assert.throws(() => a.read('app/studio/[[...path]]/route.js'))
     assert.throws(() => a.read('.env.local'))
   })
 

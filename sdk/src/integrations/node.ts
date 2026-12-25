@@ -1,6 +1,6 @@
 import { StudioError } from '../error.ts'
 import { failure, MAX_BODY } from '../respond.ts'
-import type { Mountable } from './shared.ts'
+import { made, type Given } from './shared.ts'
 
 export type NodeHandler = (req: any, res: any, next?: (error?: unknown) => void) => Promise<void>
 
@@ -9,13 +9,16 @@ export type NodeHandler = (req: any, res: any, next?: (error?: unknown) => void)
  * request goes to `auth`, with the session the app put on it.
  *
  * ```ts
- * app.use('/studio', toNodeHandler(studio))
+ * import { studio } from 'stroke-studio/node'
+ *
+ * createServer(studio({ db, password })).listen(3000)
  * ```
  */
-export function toNodeHandler(studio: Mountable): NodeHandler {
+export function studio(options?: Given): NodeHandler {
+  const { handler } = made(options)
   return async (req, res, next) => {
     try {
-      await send(res, await studio.handler(await toRequest(req, res), req))
+      await send(res, await handler(await toRequest(req, res), req))
     } catch (error) {
       if (error instanceof StudioError && !res.headersSent) await send(res, failure(error))
       else if (next) next(error)
@@ -24,6 +27,9 @@ export function toNodeHandler(studio: Mountable): NodeHandler {
     }
   }
 }
+
+/** The same, under the name it had first. */
+export const toNodeHandler: typeof studio = studio
 
 /** Express cuts the route off `url`, and keeps the whole in `originalUrl`. */
 export async function toRequest(req: any, res: any, parsed: unknown = req.body): Promise<Request> {

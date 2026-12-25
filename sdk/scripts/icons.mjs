@@ -2,10 +2,10 @@
 // Usage: node scripts/icons.mjs <path to lucide-react>
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-const names = 'code-xml chevrons-up-down type rows-3 braces chevron-left chevron-right chevrons-left chevrons-right sun moon monitor search table eye terminal x plus refresh-cw panel-left panel-right key-round arrow-up-right chevron-down play download trash-2 list-filter check copy palette settings square history bookmark workflow lock log-out columns-3 arrow-up arrow-down triangle-alert keyboard list-tree minus scan pencil upload ellipsis database link book-open'.split(' ')
+const names = 'code-xml chevrons-up-down type rows-3 braces chevron-left chevron-right chevrons-left chevrons-right sun moon monitor search table eye terminal x plus refresh-cw panel-left panel-right key-round arrow-up-right chevron-down play download trash-2 list-filter check copy palette settings square history bookmark workflow lock log-out columns-3 arrow-up arrow-down triangle-alert keyboard list-tree minus scan pencil upload ellipsis database link book-open panel-bottom pin pin-off wand-sparkles dices circle-slash square-check copy-plus external-link chart-line chart-column chart-area chart-scatter chart-bar unfold-vertical eye-off fold-vertical'.split(' ')
 const out = {}
 for (const n of names) {
-  const { __iconNode: node } = await import(join(resolve(process.argv[2]), 'dist/esm/icons', `${n}.js`))
+  const { __iconNode: node } = await import(join(resolve(process.argv[2]), 'dist/esm/icons', `${n}.mjs`))
   out[n] = node.map(([tag, a]) => {
     if (tag === 'path') return a.d
     if (tag === 'line') return `M${a.x1} ${a.y1}L${a.x2} ${a.y2}`

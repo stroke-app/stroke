@@ -3,8 +3,10 @@ import type { Caller, CoreApi } from './api.ts'
 import { CALLS, createDispatcher } from './calls.ts'
 import { AppError } from './error.ts'
 import { createHandler, type Handler } from './handler.ts'
-import { checkAccess, isBuilding, type ReferenceOptions, type StudioOptions } from './options.ts'
+import { checkAccess, fromEnv, isBuilding, type ReferenceOptions, type StudioOptions } from './options.ts'
 import type { Asker, PluginApi, StudioPlugin } from './plugins.ts'
+import type { Cell } from './protocol.ts'
+import { tableOf, type Table } from './table.ts'
 
 /** The studio's calls, and those its plugins add, for the app's own code. */
 export type StudioApi<Plugins extends readonly StudioPlugin[] = readonly StudioPlugin[]> = CoreApi & PluginApi<Plugins>
@@ -16,6 +18,11 @@ export interface Studio<Plugins extends readonly StudioPlugin[] = readonly Studi
   fetch: Handler
   /** The studio's calls without HTTP, with their types: `studio.api.rows({ schema: 'public', table: 'users', limit: 10 })`. */
   api: StudioApi<Plugins>
+  /**
+   * One table for the app's own code, with rows as objects:
+   * `await studio.table('orders').find({ where: { status: 'paid' }, sort: '-created_at' })`.
+   */
+  table<Row = Record<string, Cell>>(name: string): Table<Row>
   /** One call by its name, for a page that reaches you over a socket or RPC (`mountStudio` in `stroke-studio/client`). */
   call(name: string, body?: unknown, by?: Caller): Promise<unknown>
   /** Closes connections the studio opened itself. */
@@ -26,16 +33,16 @@ export interface Studio<Plugins extends readonly StudioPlugin[] = readonly Studi
  * A database studio on a route of your own backend.
  *
  * ```ts
- * import { Hono } from 'hono'
  * import { createStudio } from 'stroke-studio'
  *
- * const studio = createStudio({ db: process.env.DATABASE_URL, password: process.env.STUDIO_PASSWORD, write: true })
- *
- * const app = new Hono()
- * app.all('/studio/*', (c) => studio.handler(c.req.raw, c))
+ * export const studio = createStudio({ db: pool, password: process.env.STUDIO_PASSWORD, write: true })
  * ```
+ *
+ * Without options it opens `DATABASE_URL` and asks for `STUDIO_PASSWORD`.
+ * `studio.handler` takes a `Request` and gives a `Response`. For a framework,
+ * the entry with its name does the rest: `stroke-studio/next-js` and so on.
  */
-export function createStudio<Context = any, const Plugins extends readonly StudioPlugin[] = readonly StudioPlugin[]>(options: StudioOptions<Context, Plugins>): Studio<Plugins> {
+export function createStudio<Context = any, const Plugins extends readonly StudioPlugin[] = readonly StudioPlugin[]>(options: StudioOptions<Context, Plugins> = {}): Studio<Plugins> {
   return create(options)
 }
 
@@ -49,20 +56,21 @@ export function createStudio<Context = any, const Plugins extends readonly Studi
  * app.all('/docs/*', (c) => docs.handler(c.req.raw, c))
  * ```
  */
-export function createReference<Context = any, const Plugins extends readonly StudioPlugin[] = readonly StudioPlugin[]>(options: ReferenceOptions<Context, Plugins>): Studio<Plugins> {
+export function createReference<Context = any, const Plugins extends readonly StudioPlugin[] = readonly StudioPlugin[]>(options: ReferenceOptions<Context, Plugins> = {}): Studio<Plugins> {
   const { data = false, ...rest } = options
   // Whatever a caller without types adds, it stays read-only.
   return create({ ...rest, write: false, sql: false }, { data })
 }
 
 function create<Plugins extends readonly StudioPlugin[]>(given: StudioOptions<any, Plugins>, reference?: { data: boolean }): Studio<Plugins> {
-  const options = settle(given, reference)
+  let options = settle(given, reference)
   try {
+    options = fromEnv(options, given)
     checkAccess(options)
   } catch (error) {
     if (!isBuilding()) throw error
     const shut = async (): Promise<never> => { throw error }
-    return { handler: shut, fetch: shut, api: {} as StudioApi<Plugins>, call: shut, close: async () => {} }
+    return { handler: shut, fetch: shut, api: {} as StudioApi<Plugins>, table: () => { throw error }, call: shut, close: async () => {} }
   }
   const rules = {
     write: options.write ?? false,
@@ -90,7 +98,8 @@ function create<Plugins extends readonly StudioPlugin[]>(given: StudioOptions<an
   }
 
   const handler = createHandler(options, rules, { may, call: calls.call, reference: !!reference })
-  return { handler, fetch: handler, api: apiFor() as StudioApi<Plugins>, call, close: calls.close }
+  const api = apiFor()
+  return { handler, fetch: handler, api: api as StudioApi<Plugins>, table: (name) => tableOf(api, name), call, close: calls.close }
 }
 
 /** The app's options, over those its plugins bring. */

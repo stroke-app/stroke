@@ -3,3 +3,4 @@ dist
 src/ui.ts
 src/fonts.ts
 *.tgz
+src/code.ts
