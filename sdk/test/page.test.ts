@@ -480,6 +480,45 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     await done()
   })
 
+  it('makes the row details wider, and walks the rows from there', async () => {
+    const { p, cell, ready, done, view } = await open('?table=users')
+    await ready()
+    await (await cell(2, 'name')).click()
+    await p.keyboard.press('Space')
+    const pane = p.locator(`${view}.inspect`)
+    const wide = async () => Math.round((await pane.boundingBox())!.width)
+    assert.equal(await wide(), 300)
+    const at = (await pane.boundingBox())!
+    await p.mouse.move(at.x, at.y + 200)
+    await p.mouse.down()
+    await p.mouse.move(at.x - 120, at.y + 210, { steps: 4 })
+    await p.mouse.up()
+    assert.equal(await wide(), 420)
+    await p.locator(`${view}.inspect header`, { hasText: 'Row 2' }).waitFor()
+    await pane.getByLabel('Row below').click()
+    await p.locator(`${view}.inspect header`, { hasText: 'Row 3' }).waitFor()
+    await pane.getByLabel('Row above').click()
+    await pane.getByLabel('Row above').click()
+    await p.locator(`${view}.inspect header`, { hasText: 'Row 1' }).waitFor()
+    assert.equal(await pane.getByLabel('Row above').isDisabled(), true)
+    // Kept, and back to its usual width with two presses.
+    await p.reload()
+    await ready()
+    assert.equal(await wide(), 420)
+    await pane.locator('.size').dblclick({ position: { x: 5, y: 200 } })
+    await eventually(async () => assert.equal(await wide(), 300))
+    await pane.locator('.size').press('ArrowLeft')
+    await eventually(async () => assert.equal(await wide(), 316))
+    // The sidebar the same way.
+    const side = p.locator('.side')
+    const w = async () => Math.round((await side.boundingBox())!.width)
+    await side.locator('.size').press('ArrowRight')
+    await eventually(async () => assert.equal(await w(), 256))
+    await side.locator('.size').dblclick({ position: { x: 5, y: 200 } })
+    await eventually(async () => assert.equal(await w(), 240))
+    await done()
+  })
+
   it('edits in the row details', async () => {
     const { p, cell, shows, ready, done } = await open('?table=users')
     await ready()
@@ -750,6 +789,18 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     await eventually(async () => { const [a, b] = await tops(); assert.ok(b! > a! - 20 && b! < a! + 10, `folded: ${a} ${b}`) })
     const at = (await all.first().boundingBox())!
     await rest(p, at.x + 12, at.y + 12, async () => { const [a, b] = await tops(); assert.ok(b! < a! - 30, `open: ${a} ${b}`) })
+    // A press leaves it where it is, and one that pulls takes it along.
+    const lies = async () => { const b = (await all.first().boundingBox())!; return [b.x, b.y, b.width, b.height].map(Math.round) }
+    const before = await lies()
+    await p.mouse.down()
+    assert.deepEqual(await lies(), before, 'pressed')
+    const q = (await all.first().boundingBox())!
+    await p.mouse.move(q.x + 42, q.y + 12, { steps: 3 })
+    const by = await lies()
+    assert.ok(by[0]! > before[0]! + 10 && by[0]! < before[0]! + 45 && by[1] === before[1] && by[2] === before[2] && by[3] === before[3], `pulled: ${before} ${by}`)
+    await p.mouse.move(q.x + 12, q.y + 12, { steps: 3 })
+    await p.mouse.up()
+    await eventually(async () => assert.deepEqual(await lies(), before))
     await p.waitForTimeout(3600)
     assert.equal(await all.count(), 2, 'they stay under the pointer')
     await all.last().getByLabel('Dismiss').click()
@@ -954,7 +1005,7 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
   it('shows what can not be edited, and why', async () => {
     const a = await open('?table=nokey')
     await a.ready()
-    assert.match(await a.p.getAttribute(`${a.view}footer .badge`, 'title'), /No primary key/)
+    assert.match(await a.p.getAttribute(`${a.view}footer .ro`, 'title'), /No primary key/)
     await (await a.cell(1, 'v')).click()
     await a.p.keyboard.press('Delete')
     await a.shows(1, 'v', 'x')
@@ -962,6 +1013,11 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     const b = await open('?table=users', { auth: false })
     await b.ready()
     assert.match(await b.p.textContent(`${b.view}footer`), /Read-only/)
+    assert.equal(await b.p.locator('text=Read-only').count(), 1, 'said once')
+    // The sidebar ends in line with the footer.
+    const mid = (q: string) => b.p.locator(q).evaluate((e: Element) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2 })
+    const [side, foot] = [await mid('.side .foot [aria-label=Settings]'), await mid(`${b.view}footer .ro`)]
+    assert.ok(Math.abs(side - foot) <= 1, `${side} and ${foot}`)
     assert.equal(await b.p.locator('[title="Add a row"]').count(), 0)
     await b.done()
   })

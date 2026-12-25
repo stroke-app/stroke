@@ -6,11 +6,11 @@ import type { Cell, Column, Filter, FilterOp } from '../src/protocol.ts'
 import { copy, copyText, download, FORMATS, tableRef, writer, type Format } from './export.ts'
 import { Grid, show, type GridColumn, type Mark, type Pos, type Range } from './grid.ts'
 import type { CellRef } from './live.ts'
-import { asJson, Tree, type Json } from './json.tsx'
-import { Btn, Choose, Dialog, Ghosts, Icon, keys, menuUnder, openMenu, plural, type MenuEntry, type MenuItem } from './parts.tsx'
+import { asJson, jsonText, Tree, type Json } from './json.tsx'
+import { Btn, Choose, Dialog, Ghosts, hold, Icon, keys, menuUnder, openMenu, plural, type MenuEntry, type MenuItem } from './parts.tsx'
 import { Peek, type Peeked } from './peek.tsx'
 import { LOST, Rows } from './rows.ts'
-import { api, activeId, complain, host, info, openTable, set, inspector, paging, toast, touched, write, read, type Tab } from './state.ts'
+import { api, activeId, complain, host, info, openTable, set, inspector, paging, rowWide, toast, touched, write, read, type Tab } from './state.ts'
 import { loadFile, pickFile } from './import.tsx'
 import { Structure } from './structure.tsx'
 import { isBool, isText, pretty, tidy, truthy } from './text.ts'
@@ -60,7 +60,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
     void m.reload(false, Math.max(0, from))
     grid.current!.root.focus({ preventScroll: true })
   }
-  const refuse = () => toast('These rows are read-only', { detail: m.why })
+  const refuse = () => toast('Read-only', { detail: m.why, icon: 'lock' })
   const paged = useRef(paging.value)
   useSignalEffect(() => {
     const n = paging.value
@@ -590,7 +590,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
           </div>}</div>
           {peek.value && <Peek of={peek.value} close={() => { peek.value = null; grid.current!.root.focus({ preventScroll: true }) }} />}
         </div>
-        {inspector.value && <Inspector m={m} r={p ? p.r : loaded || m.added.length ? 0 : -1} />}
+        {inspector.value && <Inspector m={m} r={p ? p.r : loaded || m.added.length ? 0 : -1} json={asRow} go={(by) => grid.current!.go({ r: (p?.r ?? 0) + by, c: p?.c ?? 0 })} />}
       </div>
       {view.value === 'json' && <JsonRows m={m} row={asRow} />}
       {view.value === 'structure' && <Structure schema={tab.schema} name={tab.name} />}
@@ -598,7 +598,7 @@ export function TableTab({ tab }: { tab: Extract<Tab, { kind: 'table' }> }): JSX
         <Pager m={m} turn={turn} />
         <span class="gap" />
         {view.value === 'rows' && <Selection grid={grid.current} p={p} />}
-        {m.why && <button type="button" class="badge" title={m.why} onClick={refuse}><Icon name="lock" />Read-only</button>}
+        {m.why && <button type="button" class="ro" title={m.why} onClick={refuse}><Icon name="lock" />Read-only</button>}
       </footer>}
       {pop.value && <FilterPop at={pop.value} draft={draft} columns={m.columns} close={() => (pop.value = null)} apply={(f) => applyFilter(f, pop.value!.i)} />}
       {review.value && <Dialog title="Review SQL" class="review" close={() => (review.value = null)}>
@@ -681,17 +681,40 @@ function FilterPop({ at, draft, columns, close, apply }: { at: { x: number; y: n
 }
 
 /** One row, field by field, and the rows elsewhere that point at it. */
-function Inspector({ m, r }: { m: Rows; r: number }) {
+/** Least, usual and most width of the row panel. */
+const ROW = [240, 300, 720] as const
+function Inspector({ m, r, go, json }: { m: Rows; r: number; go: (by: number) => void; json: (r: number) => Json }) {
+  const fit = (w: number) => Math.round(Math.max(ROW[0], Math.min(ROW[2], w)))
+  // While it is held only the panel is sized. What it came to is kept when it is let go.
+  const size = (e: PointerEvent) => {
+    if (e.button) return
+    e.preventDefault()
+    const pane = (e.currentTarget as Element).closest<HTMLElement>('.inspect')!
+    const free = hold(pane, 'col-resize')
+    const [x, from] = [e.clientX, pane.offsetWidth]
+    // The rows keep some room beside it.
+    const most = pane.parentElement!.clientWidth - 200
+    let to = from
+    const move = (v: PointerEvent) => { to = Math.min(most, fit(from + x - v.clientX)); if (Math.abs(to - ROW[1]) < 6) to = ROW[1]; pane.style.width = `${to}px` }
+    const up = () => { free(); removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); set({ row: fit(to) }) }
+    addEventListener('pointermove', move)
+    addEventListener('pointerup', up)
+    addEventListener('pointercancel', up)
+  }
   m.tick.value
   m.fresh.value
   const id = r < 0 || r >= m.count_() ? null : m.row(r)
   return (
-    <aside class="inspect" aria-label="Row details">
-      <header><b>{id === null ? 'Row' : id < 0 ? 'New row' : `Row ${m.label(r)}`}</b><span class="gap" /><Btn icon="x" label="Close" onClick={() => set({ inspector: false })} /></header>
+    <aside class="inspect" aria-label="Row details" style={{ width: `${rowWide.value}px` }}>
+      <div class="size" role="separator" aria-orientation="vertical" aria-label="Width of the row" aria-valuenow={rowWide.value} aria-valuemin={ROW[0]} aria-valuemax={ROW[2]} tabIndex={0} onPointerDown={size} onDblClick={() => set({ row: ROW[1] })}
+        onKeyDown={(e) => { const d = e.key === 'ArrowLeft' ? 16 : e.key === 'ArrowRight' ? -16 : 0; if (d) { e.preventDefault(); set({ row: fit(rowWide.value + d) }) } }} />
+      <header><b>{id === null ? 'Row' : id < 0 ? 'New row' : `Row ${m.label(r)}`}</b><span class="gap" />
+        <Btn icon="arrow-up" label="Row above" disabled={r < 1} onClick={() => go(-1)} /><Btn icon="arrow-down" label="Row below" disabled={r < 0 || r >= m.count_() - 1} onClick={() => go(1)} />
+        <Btn icon="copy" label="Copy as JSON" disabled={id === null} onClick={() => copyText(jsonText(json(r)), 'Copied')} /><Btn icon="x" label="Close" onClick={() => set({ inspector: false })} /></header>
       {id === null ? <p class="quiet">Pick a row to see all of it.</p> : <div class="fields">
         {m.names.map((name, c) => <Field key={name} m={m} r={r} c={c} name={name} />)}
         {api.has('filters') && m.pointers(id).length > 0 && <section>
-          <h2>Points here</h2>
+          <h2>Referenced by</h2>
           {m.pointers(id).map((x) => <button key={x.name + x.columns} type="button" class="to" onClick={() => openTable(x.schema, x.name, { filters: x.filters })}><Icon name="table" /><span>{x.name}</span><small>{x.columns.join(', ')}</small><Icon name="arrow-up-right" /></button>)}
         </section>}
       </div>}

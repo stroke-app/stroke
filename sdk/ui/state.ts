@@ -1,4 +1,5 @@
 /** What the page is showing. One studio per page, so plain module state. */
+import type { IconName } from './icons.ts'
 import { batch, computed, effect, signal, type ReadonlySignal, type Signal } from '@preact/signals'
 import type { Look } from '../src/look.ts'
 import type { Column, ErrorBody, Filter, Info, SchemaTable, Sort } from '../src/protocol.ts'
@@ -75,6 +76,8 @@ export interface Settings {
   sidebar: boolean
   side: number
   inspector: boolean
+  /** Width of the row panel. */
+  row: number
   /** Rows on a page. 0 is one long list that loads as it is scrolled. */
   page: number
   /** Which agent the reference says how to set up. */
@@ -82,12 +85,13 @@ export interface Settings {
   /** Whose code the reference shows. */
   client?: string
 }
-const DEFAULTS: Settings = { look: {}, sidebar: true, side: 240, inspector: false, page: 100 }
+const DEFAULTS: Settings = { look: {}, sidebar: true, side: 240, inspector: false, row: 300, page: 100 }
 export const settings: Signal<Settings> = signal(DEFAULTS)
 /** Only what the frame of the page needs: any other setting may change without drawing all of it. */
 export const open: ReadonlySignal<boolean> = computed(() => settings.value.sidebar)
 export const side: ReadonlySignal<number> = computed(() => settings.value.side)
 export const inspector: ReadonlySignal<boolean> = computed(() => settings.value.inspector)
+export const rowWide: ReadonlySignal<number> = computed(() => settings.value.row)
 export const paging: ReadonlySignal<number> = computed(() => settings.value.page)
 export function set(patch: Partial<Settings>): void {
   settings.value = { ...settings.value, ...patch }
@@ -243,7 +247,7 @@ export async function learnAll(): Promise<void> {
 }
 
 /* Toasts. `left` is how long it still has, `n` how often it was said, and `gone` that it is on its way out. */
-export interface Toast { id: number; text: string; detail?: string; bad?: boolean; action?: { label: string; run: () => void }; left: number; n: number; gone?: boolean }
+export interface Toast { id: number; text: string; detail?: string; icon?: IconName; bad?: boolean; action?: { label: string; run: () => void }; left: number; n: number; gone?: boolean }
 export const toasts: Signal<Toast[]> = signal([])
 let seq = 0
 /** The same thing said again is the same toast with its time back, and not one more. */
