@@ -796,8 +796,7 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     assert.deepEqual(await lies(), before, 'pressed')
     const q = (await all.first().boundingBox())!
     await p.mouse.move(q.x + 42, q.y + 12, { steps: 3 })
-    const by = await lies()
-    assert.ok(by[0]! > before[0]! + 10 && by[0]! < before[0]! + 45 && by[1] === before[1] && by[2] === before[2] && by[3] === before[3], `pulled: ${before} ${by}`)
+    await eventually(async () => { const by = await lies(); assert.ok(by[0]! > before[0]! + 10 && by[0]! < before[0]! + 45 && by[1] === before[1] && by[2] === before[2] && by[3] === before[3], `pulled: ${before} ${by}`) })
     await p.mouse.move(q.x + 12, q.y + 12, { steps: 3 })
     await p.mouse.up()
     await eventually(async () => assert.deepEqual(await lies(), before))
