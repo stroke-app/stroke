@@ -54,13 +54,15 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   import Braces from "@lucide/svelte/icons/braces";
   import CheckSquare from "@lucide/svelte/icons/check-square";
   import PanelRight from "@lucide/svelte/icons/panel-right";
+  import ArrowUpRight from "@lucide/svelte/icons/arrow-up-right";
+  import { altLetter } from "$lib/alt-letter.js";
   import PanelBottom from "@lucide/svelte/icons/panel-bottom";
   import Pin from "@lucide/svelte/icons/pin";
   import PinOff from "@lucide/svelte/icons/pin-off";
   import Table2 from "@lucide/svelte/icons/table-2";
   import TableLoading from "./TableLoading.svelte";
   import ExternalLink from "@lucide/svelte/icons/external-link";
-  import {
+  import { referencesToRow,
     findForeignKeyForColumn,
     foreignKeyTargetLabel,
   } from "$lib/foreign-key-nav.js";
@@ -263,7 +265,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
      * @type {{ name: string, tableName: string, columns: string, indexType: string, isUnique: boolean, isPrimary: boolean }[]}
      */
     indexes = [],
-    /** Column names pinned to the left. Bindable so the parent can persist. */
+    /** Every foreign key that points at this table, for "Referenced by" in the cell menu. @type {any[]} */
+    referencedBy = [],
+    /** The cell menu opened: the parent loads `referencedBy` if it has not. */
+    onneedreferences = () => {},
+    /** Column names pinned to the left, kept per table. */
     pinnedColumns = $bindable(/** @type {Set<string>} */ (new Set())),
     /** Active sort. null = unsorted. */
     rowSort = /** @type {{ column: string, direction: 'asc' | 'desc' } | null} */ (null),
@@ -1239,6 +1245,9 @@ import FilterX from "@lucide/svelte/icons/filter-x";
   const menuForeignKey = $derived(
     menuColName ? findForeignKeyForColumn(foreignKeys, menuColName) : null,
   );
+  /** The tables that point at the row under the menu. */
+  const menuReferences = $derived(contextMenuOpen && !contextIsHeader
+    ? referencesToRow(referencedBy, schema, columns, rows[contextRowIdx]) : []);
   const menuEditable = $derived(canEditColumn(contextColIdx));
   const menuColPinned = $derived(pinnedColumns.has(menuColName));
   /**
@@ -3705,6 +3714,14 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     });
   });
 
+  // The row panel follows the row cursor too. Only a click moved it before, so
+  // walking the rows with the arrows left it on the row it was opened from.
+  $effect(() => {
+    const r = focusedRow;
+    if (inspectorRow === null || r === null || rows[r] === undefined) return;
+    if (untrack(() => inspectorRow) !== r) inspectorRow = r;
+  });
+
   /**
    * The row-JSON dock follows the row cursor, the way the cell dock follows the
    * cell one. Moving down the grid with it open used to leave it on the row it
@@ -4153,6 +4170,21 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         const parsed = raw ? JSON.parse(raw) : [];
         columnOrder = Array.isArray(parsed) ? parsed : [];
       } catch { columnOrder = []; }
+    });
+  });
+  // Pinned columns, kept per table the same way. They used to live only in this
+  // component, which every table tab shares: a pin was gone after a restart, and
+  // pinning `id` in one table pinned it in the next one too.
+  const _colPinsKey = $derived(tableName ? `stroke:colpins:${connectionId}\x00${schema}\x00${tableName}` : '');
+  $effect.pre(() => {
+    const key = _colPinsKey;
+    untrack(() => {
+      let names = [];
+      try {
+        const parsed = key ? JSON.parse(localStorage.getItem(key) ?? '[]') : [];
+        if (Array.isArray(parsed)) names = parsed.filter((n) => typeof n === 'string');
+      } catch {}
+      if (names.length || pinnedColumns.size) pinnedColumns = new Set(names);
     });
   });
   function persistColumnOrder() {
@@ -5408,6 +5440,11 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     if (next.has(colName)) next.delete(colName)
     else next.add(colName)
     pinnedColumns = next
+    if (!_colPinsKey) return
+    try {
+      if (next.size) localStorage.setItem(_colPinsKey, JSON.stringify([...next]))
+      else localStorage.removeItem(_colPinsKey)
+    } catch {}
   }
 
   /** Sort by a column with an explicit direction, guarding against pending edits. */
@@ -6176,12 +6213,19 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // Alt+J: the whole row as JSON in the dock. Alt+Space steps into it, the
     // same as it does for a cell, and Escape closes it.
-    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "j" || e.key === "J")) {
-      if (!editingCell && focusedRow !== null) {
-        e.preventDefault();
-        openRowJson(focusedRow);
-        return;
-      }
+    const alt = altLetter(e);
+    if (alt === "j" && !editingCell && focusedRow !== null) {
+      e.preventDefault();
+      openRowJson(focusedRow);
+      return;
+    }
+
+    // Alt+I: the row panel, on and off. While it is open it follows the cursor.
+    if (alt === "i" && !editingCell && !embedded && focusedRow !== null) {
+      e.preventDefault();
+      if (inspectorRow === null) inspectorRow = focusedRow;
+      else inspectorRow = null;
+      return;
     }
 
     // Space previews the focused cell, full size. It is a printable character,
@@ -6269,13 +6313,13 @@ import FilterX from "@lucide/svelte/icons/filter-x";
     // Alt+A, which opens the filter menu: same family, one step shorter,
     // and Alt+E is the other half of the pair. Handled before the switch so a
     // plain `f` or `e` still reaches type-to-edit.
-    if (!editingCell && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "f" || e.key === "F" || e.key === "e" || e.key === "E")) {
+    if (!editingCell && (alt === "f" || alt === "e")) {
       if (focusedRow !== null && focusedCol !== null) {
         const ai = visToActualColIdx(focusedCol);
         const col = columns[ai];
         if (ai >= 0 && col) {
           e.preventDefault();
-          onfilterbyvalue(col.name, rows[focusedRow]?.[ai], e.key === "e" || e.key === "E");
+          onfilterbyvalue(col.name, rows[focusedRow]?.[ai], alt === "e");
           return;
         }
       }
@@ -6283,7 +6327,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
 
     // Alt+D copies the focused row into the insert draft, beside the Alt+F /
     // Alt+E pair - all three act on what the cursor is standing on.
-    if (!editingCell && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "d" || e.key === "D")) {
+    if (!editingCell && alt === "d") {
       if (focusedRow !== null) {
         e.preventDefault();
         if (readonly) { if (isReadOnly()) guardWrite('duplicate rows'); return; }
@@ -9495,6 +9539,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       contextMenuOpen = open;
       if (open) {
         armMenuSelectGuard();
+        if (!contextIsHeader && hasTableContext) onneedreferences();
       } else {
         suppressMenuSelect = false;
       }
@@ -10592,23 +10637,24 @@ import FilterX from "@lucide/svelte/icons/filter-x";
       {:else}
         <ContextMenu.Item onSelect={() => runMenuAction(() => openInInspector(contextRowIdx))}>
           <PanelRight />
-          Open row
+          Row details
+          <ContextMenu.Shortcut combo="Alt+I" />
         </ContextMenu.Item>
         <!-- The cell, full size, in the bottom dock. It had a keyboard binding
              and no way to ask for it with the pointer, which is the hand that is
              already on a cell when you find out 28px was not enough of it. -->
         <ContextMenu.Item onSelect={() => runMenuAction(() => openCellEditor(contextRowIdx, contextColIdx))}>
           <PanelBottom />
-          Preview cell
+          Expand value
           <ContextMenu.Shortcut combo="Space" />
         </ContextMenu.Item>
-        <!-- The whole row, as JSON, in the same dock. Beside Preview cell
+        <!-- The whole row, as JSON, in the same dock. Beside Expand value
              because it is the same question asked of the row instead of the
              cell, and it had the same problem: a binding and no way to reach it
              with the hand already holding the pointer. -->
         <ContextMenu.Item onSelect={() => runMenuAction(() => openRowJson(contextRowIdx))}>
           <Braces />
-          Preview row JSON
+          Row as JSON
           <ContextMenu.Shortcut combo="Alt+J" />
         </ContextMenu.Item>
         {#if menuForeignKey}
@@ -10645,6 +10691,25 @@ import FilterX from "@lucide/svelte/icons/filter-x";
             Open in new tab
             {#if !menuCellNull}<ContextMenu.Shortcut combo="Shift+Enter" />{/if}
           </ContextMenu.Item>
+        {/if}
+        {#if menuReferences.length > 0}
+          <ContextMenu.Sub>
+            <ContextMenu.SubTrigger>
+              <ArrowUpRight />
+              Referenced by
+            </ContextMenu.SubTrigger>
+            <ContextMenu.SubContent class="app-scroll max-h-[60vh] min-w-52 overflow-y-auto">
+              {#each menuReferences as ref (ref.key)}
+                <ContextMenu.Item
+                  disabled={ref.empty}
+                  onSelect={() => runMenuAction(() => openReverseFkFullView(contextRowIdx, ref.rel))}
+                >
+                  <span data-slot="menu-label">{ref.label}</span>
+                  <span class="ml-auto max-w-40 truncate pl-4 text-ui-2xs text-muted-foreground">{ref.columns}</span>
+                </ContextMenu.Item>
+              {/each}
+            </ContextMenu.SubContent>
+          </ContextMenu.Sub>
         {/if}
         <ContextMenu.Separator />
         <ContextMenu.Item onSelect={() => runMenuAction(() => toggleColumnPin(menuColName))}>
@@ -10811,7 +10876,7 @@ import FilterX from "@lucide/svelte/icons/filter-x";
         {#if showRowExpand}
           <ContextMenu.Item onSelect={() => runMenuAction(() => toggleRowExpand(contextRowIdx))}>
             <Braces />
-            {isRowExpanded(contextRowIdx) ? "Collapse row JSON" : "Expand"}
+            {isRowExpanded(contextRowIdx) ? "Collapse row" : "Expand row in place"}
             <ContextMenu.Shortcut combo="Mod+E" />
           </ContextMenu.Item>
         {/if}

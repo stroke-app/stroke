@@ -43,6 +43,9 @@
   import { formatCompactCount } from '$lib/table-list.js'
   import { cellLinkHref, cellUrlType } from '$lib/cell-display.js'
   import ExternalLink from '@lucide/svelte/icons/external-link'
+  import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right'
+  import Table2 from '@lucide/svelte/icons/table-2'
+  import { referencesToRow } from '$lib/foreign-key-nav.js'
 
   /**
    * @typedef {{ kind: 'cell', rowIdx: number, colIdx: number } | { kind: 'row', rowIdx: number } | { kind: 'rows', rowIndices: number[] }} InspectorTarget
@@ -57,6 +60,14 @@
     onsave = null,
     /** Bumped by the parent when a row changes in place (`rows` is $state.raw). */
     dataVersion = 0,
+    /** Rows on the pages before this one, so the title has the grid's number. */
+    rowNumberOffset = 0,
+    /** The table's own schema: a name from another one carries its schema. */
+    schema = '',
+    /** Foreign keys that point at this table. @type {any[]} */
+    referencedBy = [],
+    /** Open one of them, on the rows that point here. @type {(rel: any, newTab: boolean) => void} */
+    onopenreference = () => {},
   } = $props()
 
   const initialLayout = loadLayout()
@@ -74,6 +85,9 @@
   let fieldErrors = $state({})
   /** @type {Map<number, ReturnType<typeof setTimeout>>} */
   const debounceTimers = new Map()
+  /** Fields typed in since they were last saved. Leaving any other field saves
+   *  nothing: a field can show less than the value holds. @type {Set<number>} */
+  const typed = new Set()
 
   const meta = $derived.by(() => {
     void dataVersion
@@ -95,9 +109,9 @@
     if (target.kind === 'row') {
       const record = rowToRecord(columns, rows[target.rowIdx] ?? [])
       return {
-        title: 'Row',
-        subtitle: `${columns.length} fields`,
-        badge: `Row ${target.rowIdx + 1}`,
+        title: `Row ${(rowNumberOffset + target.rowIdx + 1).toLocaleString()}`,
+        subtitle: '',
+        badge: null,
         normalText: formatNormalRecord(record),
         jsonText: formatJsonValue(record),
       }
@@ -158,7 +172,9 @@
       const editable = canEdit && !isPk && isEditableType(dataType) && !oversizeCellInfo(raw) && full.length <= INLINE_EDIT_MAX
       const isJsonType = normalType.startsWith('json')
       const isTextType = /^(text|varchar|char|character|string|citext|uuid|name)/.test(normalType)
-      const isMultiline = typeof raw === 'object' && raw !== null
+      // A one-line field drops the line breaks of what it is given, so text with
+      // any goes in a taller one.
+      const isMultiline = (typeof raw === 'object' && raw !== null) || full.length > 60 || full.includes('\n')
       const nullable = col.nullable !== false
       const initialEditStr = editable ? valueToEditString(raw) : ''
       return {
@@ -182,8 +198,16 @@
     })
   })
 
+  const references = $derived.by(() => {
+    void dataVersion
+    return target?.kind === 'row' ? referencesToRow(referencedBy, schema, columns, rows[target.rowIdx]) : []
+  })
+
+  /** A few fields are all on the screen; a search over them is only in the way. */
+  const SEARCH_FROM = 12
+
   const filteredFields = $derived(
-    fieldSearch
+    fieldSearch && fields.length >= SEARCH_FROM
       ? fields.filter(
           (f) =>
             f.name.toLowerCase().includes(fieldSearch.toLowerCase()) ||
@@ -203,6 +227,7 @@
     return () => {
       for (const t of debounceTimers.values()) clearTimeout(t)
       debounceTimers.clear()
+      typed.clear()
     }
   })
 
@@ -255,6 +280,7 @@
    * @param {boolean} [force] skip change-detection (used for dropdown actions)
    */
   async function saveField(colIdx, rawStr, force = false) {
+    typed.delete(colIdx)
     if (!onsave || target?.kind !== 'row') return
     const col = columns[colIdx]
     if (!col) return
@@ -302,6 +328,7 @@
    * @param {string} rawStr
    */
   function scheduleFieldSave(colIdx, rawStr) {
+    typed.add(colIdx)
     const existing = debounceTimers.get(colIdx)
     if (existing) clearTimeout(existing)
     const t = setTimeout(() => {
@@ -321,12 +348,13 @@
       e.preventDefault()
       const existing = debounceTimers.get(colIdx)
       if (existing) { clearTimeout(existing); debounceTimers.delete(colIdx) }
-      void saveField(colIdx, el.value)
+      if (typed.has(colIdx)) void saveField(colIdx, el.value)
       el.blur()
     }
     if (e.key === 'Escape') {
       const existing = debounceTimers.get(colIdx)
       if (existing) { clearTimeout(existing); debounceTimers.delete(colIdx) }
+      if (typed.delete(colIdx)) el.value = fields.find((f) => f.colIdx === colIdx)?.initialEditStr ?? ''
       el.blur()
     }
   }
@@ -340,7 +368,7 @@
     const existing = debounceTimers.get(colIdx)
     if (existing) { clearTimeout(existing); debounceTimers.delete(colIdx) }
     const el = /** @type {HTMLInputElement | HTMLTextAreaElement} */ (e.currentTarget)
-    void saveField(colIdx, el.value)
+    if (typed.has(colIdx)) void saveField(colIdx, el.value)
   }
 
   /**
@@ -388,23 +416,31 @@
       }}
     />
     <aside
-      class="flex h-full min-w-0 flex-1 flex-col border-l border-border bg-sidebar text-sidebar-foreground"
+      class="flex h-full min-w-0 flex-1 flex-col bg-sidebar text-sidebar-foreground"
     >
-      <header
-        class="studio-chrome flex shrink-0 items-start gap-2 border-b border-sidebar-border px-3 py-2.5"
-        data-studio-chrome
-      >
-        <div class="min-w-0 flex-1">
-          <p class="truncate font-mono text-ui-sm font-medium text-foreground">{meta.title}</p>
-          <p class="truncate font-mono text-ui-2xs text-muted-foreground">{meta.subtitle}</p>
-          {#if meta.badge}
-            <p class="mt-0.5 font-mono text-ui-2xs text-muted-foreground">{meta.badge}</p>
-          {/if}
+      <header class="studio-chrome flex h-10 shrink-0 items-center gap-1 pl-4 pr-2" data-studio-chrome>
+        <div class="flex min-w-0 flex-1 items-baseline gap-2">
+          <p class="truncate text-ui-sm font-semibold tabular-nums text-foreground">{meta.title}</p>
+          {#if meta.subtitle}<p class="truncate text-ui-2xs text-muted-foreground">{meta.subtitle}</p>{/if}
+          {#if meta.badge}<p class="shrink-0 text-ui-2xs text-muted-foreground">{meta.badge}</p>{/if}
         </div>
+        {#if target.kind === 'row'}
+          <button
+            type="button"
+            class="inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-foreground {viewMode === 'json' ? 'bg-accent text-foreground' : 'text-muted-foreground'}"
+            title="Row as JSON"
+            aria-label="Row as JSON"
+            aria-pressed={viewMode === 'json'}
+            onclick={() => { viewMode = viewMode === 'json' ? 'details' : 'json'; if (viewMode === 'details') saveLayout({ inspectorView: 'normal' }) }}
+          >
+            <Braces class="size-3.5 shrink-0" />
+          </button>
+        {/if}
         <button
           type="button"
           class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           title="Copy JSON"
+          aria-label="Copy JSON"
           onclick={copyJson}
         >
           <Copy class="size-3.5 shrink-0" />
@@ -413,6 +449,7 @@
           type="button"
           class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           title="Close panel (Esc)"
+          aria-label="Close panel"
           onclick={onclose}
         >
           <X class="size-3.5 shrink-0" />
@@ -420,24 +457,21 @@
       </header>
 
       <Tabs.Root bind:value={viewMode} class="flex min-h-0 flex-1 flex-col">
-        <Tabs.List class="studio-chrome mx-2 mt-2 h-8 w-auto shrink-0" data-studio-chrome>
-          {#if target?.kind === 'row'}
-            <Tabs.Trigger value="details" class="px-3 text-ui-xs">Details</Tabs.Trigger>
-            <Tabs.Trigger value="json" class="px-3 text-ui-xs">JSON</Tabs.Trigger>
-          {:else}
+        {#if target.kind !== 'row'}
+        <Tabs.List class="studio-chrome mx-2 h-8 w-auto shrink-0" data-studio-chrome>
             <Tabs.Trigger value="normal" class="px-3 text-ui-xs">Normal</Tabs.Trigger>
             <Tabs.Trigger value="json" class="px-3 text-ui-xs">JSON</Tabs.Trigger>
             {#if hasPreview}
               <Tabs.Trigger value="preview" class="px-3 text-ui-xs">Preview</Tabs.Trigger>
             {/if}
-          {/if}
         </Tabs.List>
+        {/if}
 
         <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
           {#if viewMode === 'details' && target?.kind === 'row'}
             <div class="flex min-h-0 flex-1 flex-col">
-              <!-- Search -->
-              <div class="shrink-0 px-2.5 pb-1.5 pt-2">
+              {#if fields.length >= SEARCH_FROM}
+              <div class="shrink-0 px-2.5 pb-1.5">
                 <div class="relative flex items-center">
                   <Search class="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
                   <input
@@ -450,26 +484,25 @@
                   />
                 </div>
               </div>
+              {/if}
 
-              <!-- Field list -->
-              <div class="app-scroll flex-1 overflow-y-auto px-1.5 pb-3">
+              <!-- Field list: the name on the left, the value beside it. -->
+              <div class="app-scroll flex-1 overflow-y-auto px-2 pb-3">
                 {#key target.rowIdx}
                   {#each filteredFields as field (field.colIdx)}
-                    <!-- The record view's row, stacked for a narrow panel: name, key and
-                         type on one line, the value under it as text that becomes a
-                         field only on hover and focus. -->
-                    <div class={`group/field rounded-md px-1 py-1 transition-colors hover:bg-muted/25${fields.length > 100 ? ' [content-visibility:auto] [contain-intrinsic-size:auto_46px]' : ''}`}>
-                      <div class="flex h-5 items-center gap-1.5 px-1.5">
-                        <span class="min-w-0 truncate font-mono text-ui-xs text-foreground/90">{field.name}</span>
+                    <!-- The value is text that becomes a field on hover and focus. The
+                         type is on the name's tooltip. -->
+                    <div class={`group/field relative grid grid-cols-[minmax(5rem,36%)_minmax(0,1fr)] items-start gap-x-2 rounded-md py-0.5 transition-colors hover:bg-muted/25${fields.length > 100 ? ' [content-visibility:auto] [contain-intrinsic-size:auto_32px]' : ''}`}>
+                      <div class="flex h-7 min-w-0 items-center gap-1.5 pl-2" title={`${field.name}  ${field.dataType}`}>
+                        <span class="min-w-0 truncate text-ui-sm text-muted-foreground">{field.name}</span>
                         {#if field.isPk}
                           <KeyRound class="size-3 shrink-0 text-warning" aria-label="Primary key, cannot be changed" />
                         {/if}
-                        <span class="ml-auto min-w-0 shrink truncate text-ui-2xs text-muted-foreground" title={field.dataType}>{field.dataType}</span>
 
                         {#if field.editable}
                           <DropdownMenu.Root>
                             <DropdownMenu.Trigger
-                              class="opacity-0 ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground group-hover/field:opacity-100"
+                              class="absolute right-1 top-1.5 z-10 inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-sidebar text-muted-foreground opacity-0 transition-colors hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/field:opacity-100 data-[state=open]:opacity-100"
                               aria-label="Field actions"
                             >
                               <Ellipsis class="size-3 shrink-0" />
@@ -523,7 +556,7 @@
                           <!-- Non-editable: copy only -->
                           <button
                             type="button"
-                            class="hit-area opacity-0 ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground group-hover/field:opacity-100"
+                            class="absolute right-1 top-1.5 z-10 inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-sidebar text-muted-foreground opacity-0 transition-colors hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/field:opacity-100 data-[state=open]:opacity-100"
                             title="Copy value"
                             onclick={() => copyFieldValue(field)}
                           >
@@ -532,18 +565,18 @@
                         {/if}
                       </div>
 
-                      <!-- Value control -->
+                      <div class="min-w-0">
                       {#if !field.editable}
                         <!-- Read-only -->
                         <div
-                          class="w-full px-1.5 font-mono text-ui-xs leading-5 {field.isNull || field.isEmpty ? 'text-muted-foreground' : 'text-foreground'} {field.isMultiline ? 'line-clamp-6 whitespace-pre-wrap break-all' : 'line-clamp-2 break-all'}"
+                          class="w-full border border-transparent px-1.5 py-[3px] text-ui-sm leading-5 {field.isNull || field.isEmpty ? 'text-muted-foreground' : 'text-foreground'} {field.isMultiline ? 'line-clamp-6 whitespace-pre-wrap wrap-anywhere' : 'truncate'}"
                           title={field.displayValue}
                         >{#if field.isNull}<span class="rounded-sm bg-muted/60 px-1 text-ui-2xs">NULL</span>{:else if field.isEmpty}<span class="rounded-sm bg-muted/60 px-1 text-ui-2xs">empty</span>{:else}{field.displayValue}{/if}</div>
 
                       {:else if field.isBoolean}
                         <div class="relative">
                           <FieldSelect
-                            class="h-6 w-full bg-transparent text-ui-xs"
+                            class="h-7 w-full border-transparent! bg-transparent! px-1.5 text-ui-sm shadow-none hover:border-field-border!"
                             value={field.initialEditStr}
                             disabled={savingFields[field.colIdx]}
                             onchange={(v) => void saveField(field.colIdx, v)}
@@ -563,7 +596,7 @@
                       {:else if field.enumValues}
                         <div class="relative">
                           <FieldSelect
-                            class="h-6 w-full bg-transparent text-ui-xs"
+                            class="h-7 w-full border-transparent! bg-transparent! px-1.5 text-ui-sm shadow-none hover:border-field-border!"
                             value={field.initialEditStr}
                             disabled={savingFields[field.colIdx]}
                             onchange={(v) => void saveField(field.colIdx, v)}
@@ -583,10 +616,10 @@
                         <div class="relative">
                           <textarea
                             value={field.initialEditStr}
-                            rows={Math.min(6, Math.max(2, (field.initialEditStr.match(/\n/g)?.length ?? 0) + 1))}
+                            rows={Math.min(8, Math.max(1, (field.initialEditStr.match(/\n/g)?.length ?? 0) + 1, Math.ceil(field.initialEditStr.length / 34)))}
                             disabled={savingFields[field.colIdx]}
                             placeholder={field.isNull ? 'NULL' : ''}
-                            class="no-field-frame block w-full resize-none py-0.5 rounded-sm border bg-transparent px-1.5 font-mono text-ui-xs leading-5 text-foreground shadow-none outline-none transition-colors placeholder:text-muted-foreground hover:border-field-border hover:bg-background/40 focus:border-ring/70 focus:bg-background/60 disabled:opacity-50 {fieldErrors[field.colIdx] ? 'border-destructive' : 'border-transparent'}"
+                            class="no-field-frame block w-full resize-none py-1 rounded-md border bg-transparent px-1.5 text-ui-sm leading-5 text-foreground shadow-none outline-none transition-colors placeholder:text-muted-foreground hover:border-field-border hover:bg-background/40 focus:border-ring/70 focus:bg-background/60 disabled:opacity-50 {fieldErrors[field.colIdx] ? 'border-destructive' : 'border-transparent'}"
                             oninput={(e) => scheduleFieldSave(field.colIdx, /** @type {HTMLTextAreaElement} */ (e.currentTarget).value)}
                             onblur={(e) => handleFieldBlur(field.colIdx, e)}
                             onkeydown={(e) => handleFieldKeydown(field.colIdx, e)}
@@ -603,7 +636,7 @@
                             value={field.initialEditStr}
                             disabled={savingFields[field.colIdx]}
                             placeholder={field.isNull ? 'NULL' : ''}
-                            class="no-field-frame block h-6 w-full rounded-sm border bg-transparent px-1.5 font-mono text-ui-xs leading-5 text-foreground shadow-none outline-none transition-colors placeholder:text-muted-foreground hover:border-field-border hover:bg-background/40 focus:border-ring/70 focus:bg-background/60 disabled:opacity-50 {fieldErrors[field.colIdx] ? 'border-destructive' : 'border-transparent'}"
+                            class="no-field-frame block h-7 w-full rounded-md border bg-transparent px-1.5 text-ui-sm leading-5 text-foreground shadow-none outline-none transition-colors placeholder:text-muted-foreground hover:border-field-border hover:bg-background/40 focus:border-ring/70 focus:bg-background/60 disabled:opacity-50 {fieldErrors[field.colIdx] ? 'border-destructive' : 'border-transparent'}"
                             oninput={(e) => scheduleFieldSave(field.colIdx, /** @type {HTMLInputElement} */ (e.currentTarget).value)}
                             onblur={(e) => handleFieldBlur(field.colIdx, e)}
                             onkeydown={(e) => handleFieldKeydown(field.colIdx, e)}
@@ -617,6 +650,7 @@
                       {#if fieldErrors[field.colIdx]}
                         <p class="mt-0.5 px-1.5 text-ui-2xs text-destructive">{fieldErrors[field.colIdx]}</p>
                       {/if}
+                      </div>
                     </div>
                   {/each}
 
@@ -624,6 +658,27 @@
                     <p class="py-8 text-center text-ui-sm text-muted-foreground">No fields match "{fieldSearch}"</p>
                   {/if}
                 {/key}
+
+                <!-- The other end of a foreign key: which tables have rows for this one. -->
+                {#if references.length > 0 && !fieldSearch}
+                  <section class="mt-4">
+                    <h3 class="px-2 pb-1 text-ui-2xs font-medium text-muted-foreground">Referenced by</h3>
+                    {#each references as ref (ref.key)}
+                      <button
+                        type="button"
+                        class="group/ref flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui-sm text-foreground transition-colors hover:bg-muted/40 disabled:pointer-events-none disabled:opacity-50"
+                        disabled={ref.empty}
+                        title="Open the rows of {ref.label} that point here"
+                        onclick={(e) => onopenreference(ref.rel, e.metaKey || e.ctrlKey)}
+                      >
+                        <Table2 class="size-3.5 shrink-0 text-muted-foreground" />
+                        <span class="min-w-0 truncate">{ref.label}</span>
+                        <span class="min-w-0 flex-1 truncate text-ui-2xs text-muted-foreground">{ref.columns}</span>
+                        <ArrowUpRight class="size-3.5 shrink-0 text-muted-foreground group-hover/ref:text-foreground" />
+                      </button>
+                    {/each}
+                  </section>
+                {/if}
               </div>
             </div>
 

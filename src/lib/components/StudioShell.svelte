@@ -2171,6 +2171,13 @@
   const incomingForeignKeys = $derived(
     $appRelationColumns && activeSchema && activeTable ? (incomingFkCache.get(`${activeSchema}.${activeTable}`) ?? []) : []
   )
+  /** The same keys for the cell menu and the row panel, which show them with the
+   *  relation columns turned off too. Those load when first asked for. */
+  const referencedBy = $derived(activeSchema && activeTable ? (incomingFkCache.get(`${activeSchema}.${activeTable}`) ?? []) : [])
+  function needReferences() {
+    if (activeSchema && activeTable) void loadIncomingForeignKeys(activeSchema, activeTable)
+  }
+  $effect(() => { if (inspectorTarget) needReferences() })
   /** Virtual rel column labels for the toolbar columns dropdown.
    *  Must enumerate ALL incoming FK tables - no cap - so every rel column
    *  the DataTable can ever render is always reachable in the show/hide panel.
@@ -5100,12 +5107,9 @@ let rowSearch = $state('')
     )
   }
 
+  /** Only the panel goes: the cursor and the checked rows stay where they are. */
   function closeInspector() {
-    focusedRow = null
-    focusedCol = null
     inspectorRow = null
-    selected = new Set()
-    editingCell = null
   }
 
   /** @type {HTMLDivElement | null} */
@@ -13175,6 +13179,8 @@ let rowSearch = $state('')
                 foreignKeys={gridData.foreignKeys}
                 rowNumberOffset={gridData.rowNumberOffset}
                 incomingForeignKeys={gridData.incomingForeignKeys}
+                {referencedBy}
+                onneedreferences={needReferences}
                 onfetchrelatedrows={handleFetchRelatedRows}
                 onfetchcellvalue={dbType === 'postgres' ? handleFetchCellValue : null}
                 onloadcellvalue={dbType === 'postgres' ? handleLoadCellValue : null}
@@ -13345,6 +13351,10 @@ let rowSearch = $state('')
                 {primaryKey}
                 target={inspectorTarget}
                 {dataVersion}
+                rowNumberOffset={gridData.rowNumberOffset}
+                schema={activeSchema}
+                {referencedBy}
+                onopenreference={(rel, newTab) => void handleFollowForeignKey({ rowIdx: inspectorTarget?.rowIdx ?? -1, colIdx: 0, reverseRel: rel, newTab })}
                 onclose={closeInspector}
                 onsave={handleSaveCell}
               />{/await}{/if}
