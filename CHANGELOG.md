@@ -4,6 +4,12 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.11.0] - 2026-12-25
+
+### Changes
+- **Libraries** - Updated DOMPurify, cookie, es-toolkit and cross-spawn to their latest compatible releases.
+
+
 ## [3.10.9] - 2026-12-24
 
 ### Changes
