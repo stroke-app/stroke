@@ -2,7 +2,7 @@
   // Reusable searchable dropdown: a Popover anchored to a trigger, containing a
   // cmdk Command (search input + filtered, keyboard-navigable list). The input
   // auto-focuses on open; ArrowUp/Down move the highlight, Enter selects, Tab /
-  // Shift+Tab also move the highlight, Esc closes. Used by the table toolbar's
+  // Shift+Tab also move the highlight (or go to `ontab`), Esc closes. Used by the table toolbar's
   // Sort / Columns / Filter menus.
   import { Command, Popover } from "bits-ui";
   // Rows moving under a resting pointer must not take the highlight: see command-item.svelte.
@@ -47,6 +47,9 @@
     /** As high as this many rows whatever the list holds, for a menu whose header
      *  changes the list: it would grow and shrink under the pointer. */
     minRows = 0,
+    /** Tab (1) and Shift+Tab (-1), for a menu with tabs in its header. Without it
+     *  they move the highlight, like the arrows. @type {((by: 1 | -1) => void) | null} */
+    ontab = null,
   } = $props();
 
   let search = $state("");
@@ -138,7 +141,7 @@
     return () => cancelAnimationFrame(raf);
   });
 
-  /** Esc closes; Tab / Shift+Tab map onto the Command's Arrow navigation. */
+  /** Esc closes; Tab / Shift+Tab go to `ontab`, or map onto the Command's Arrow navigation. */
   function onInputKeydown(/** @type {KeyboardEvent} */ e) {
     if (e.key === "Escape") {
       // Close here and stop it bubbling to the app's global Escape handler
@@ -162,6 +165,7 @@
     }
     if (e.key !== "Tab") return;
     e.preventDefault();
+    if (ontab) { ontab(e.shiftKey ? -1 : 1); return true; }
     const el = /** @type {HTMLElement} */ (e.currentTarget);
     el.dispatchEvent(new KeyboardEvent("keydown", { key: e.shiftKey ? "ArrowUp" : "ArrowDown", bubbles: true }));
   }
