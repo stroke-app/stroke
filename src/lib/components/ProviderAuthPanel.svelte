@@ -58,8 +58,10 @@
       {#if mark}{@render mark()}{:else}<Loader2 class="size-5 shrink-0 animate-spin text-muted-foreground" />{/if}
     </div>
     {#if progress}
-      <!-- A quarter arc turning round the mark: alive, and in one place. -->
-      <svg class="ring-turn pointer-events-none absolute -inset-2 size-16" viewBox="0 0 64 64" aria-hidden="true">
+      <!-- A quarter arc turning round the mark: alive, and in one place. The
+           app's own spinner class, which keeps turning under reduced motion:
+           stopped, the arc says the app is stuck. -->
+      <svg class="animate-spin pointer-events-none absolute -inset-2 size-16" viewBox="0 0 64 64" aria-hidden="true">
         <circle cx="32" cy="32" r="30" fill="none" stroke="currentColor" stroke-width="1.5" class="text-border/60" />
         <circle cx="32" cy="32" r="30" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="46 143" class="text-primary" />
       </svg>
@@ -87,12 +89,3 @@
     <div class="mt-2 flex min-h-8 flex-wrap items-center justify-center gap-1 text-ui-xs text-muted-foreground">{@render footer()}</div>
   {/if}
 </section>
-
-<style>
-  @keyframes ring-turn { to { transform: rotate(360deg); } }
-  .ring-turn { animation: ring-turn 1.1s linear infinite; transform-origin: 50% 50%; }
-  @media (prefers-reduced-motion: reduce) {
-    :global(html:not([data-motion='full'])) .ring-turn { animation: none; }
-  }
-  :global(html[data-motion='reduced']) .ring-turn { animation: none; }
-</style>

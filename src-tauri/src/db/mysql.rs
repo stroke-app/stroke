@@ -851,13 +851,14 @@ pub async fn get_table_rows(
 }
 
 async fn fetch_foreign_keys(pool: &MySqlPool, schema: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {
+    // No join to REFERENTIAL_CONSTRAINTS: REFERENCED_TABLE_NAME already marks a
+    // foreign key. A key's name is only unique within its table on TiDB, which
+    // calls the first one of every table `fk_1`, so a join by name repeated each
+    // column once per table and a click on a key opened six equal filters.
     let rows = sqlx::query(
         "SELECT kcu.CONSTRAINT_NAME, kcu.COLUMN_NAME, \
                 kcu.REFERENCED_TABLE_SCHEMA, kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME \
          FROM information_schema.KEY_COLUMN_USAGE kcu \
-         JOIN information_schema.REFERENTIAL_CONSTRAINTS rc \
-           ON rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME \
-          AND rc.CONSTRAINT_SCHEMA = kcu.TABLE_SCHEMA \
          WHERE kcu.TABLE_SCHEMA = ? AND kcu.TABLE_NAME = ? \
            AND kcu.REFERENCED_TABLE_NAME IS NOT NULL \
          ORDER BY kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION",
@@ -1817,5 +1818,34 @@ mod live_cell_tests {
         assert_eq!(null, Value::Null);
         pool.close().await;
         sqlx::query("DROP DATABASE stroke_cells").execute(&admin).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod foreign_key_tests {
+    /// Against TiDB (STROKE_TEST_MYSQL_URL, a mysql:// URL without a database),
+    /// where the keys of every table are called fk_1, fk_2 and so on. MySQL and
+    /// MariaDB give each its own name, so there it only checks the plain case.
+    #[tokio::test]
+    #[ignore]
+    async fn live_foreign_key_columns_come_once() {
+        let Ok(url) = std::env::var("STROKE_TEST_MYSQL_URL") else { return };
+        let pool = sqlx::MySqlPool::connect(&url).await.unwrap();
+        sqlx::raw_sql(
+            "DROP DATABASE IF EXISTS stroke_fks; CREATE DATABASE stroke_fks;
+             CREATE TABLE stroke_fks.cats (id BIGINT PRIMARY KEY);
+             CREATE TABLE stroke_fks.photos (id BIGINT PRIMARY KEY, cat BIGINT, FOREIGN KEY (cat) REFERENCES stroke_fks.cats (id));
+             CREATE TABLE stroke_fks.swipes (a BIGINT, b BIGINT, PRIMARY KEY (a, b),
+               FOREIGN KEY (a) REFERENCES stroke_fks.cats (id), FOREIGN KEY (b) REFERENCES stroke_fks.cats (id));
+             CREATE TABLE stroke_fks.matches (id BIGINT PRIMARY KEY, x BIGINT, y BIGINT,
+               FOREIGN KEY (x, y) REFERENCES stroke_fks.swipes (a, b));",
+        ).execute(&pool).await.unwrap();
+        let keys = |fks: Vec<super::ForeignKeyInfo>| fks.into_iter().map(|f| (f.columns.join(","), f.referenced_table, f.referenced_columns.join(","))).collect::<Vec<_>>();
+        let of = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        let swipes = keys(super::fetch_foreign_keys(&pool, "stroke_fks", "swipes").await.unwrap());
+        assert_eq!(swipes, [of("a", "cats", "id"), of("b", "cats", "id")]);
+        let matches = keys(super::fetch_foreign_keys(&pool, "stroke_fks", "matches").await.unwrap());
+        assert_eq!(matches, [of("x,y", "swipes", "a,b")]);
+        sqlx::raw_sql("DROP DATABASE stroke_fks").execute(&pool).await.unwrap();
     }
 }

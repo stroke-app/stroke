@@ -4,6 +4,18 @@ All notable changes to Stroke are listed here, newest first.
 
 ---
 
+## [3.11.3] - 2026-12-26
+
+### Bug Fixes
+
+#### Connections
+- The ring on the screen that creates a database keeps turning when motion is reduced, like every other spinner. So does the bar in a loading message.
+
+#### Data Table
+- On TiDB, following a foreign key opens the row with one filter. It added the same filter several times, once for every table with a key of that name.
+- On SQL Server, a table no longer shows primary key columns from a table in another schema whose key has the same name.
+
+
 ## [3.11.2] - 2026-12-25
 
 ### New Features
