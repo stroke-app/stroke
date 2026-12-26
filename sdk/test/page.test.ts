@@ -103,6 +103,15 @@ describe('page', { skip: !lib, concurrency: kind === 'webkit' ? 2 : 4 }, () => {
     })
   }
 
+  it('keeps the rows under the header on a site with Tailwind', async () => {
+    const { p, ready, done, view } = await open('?table=pairs')
+    await ready()
+    await p.evaluate(() => { const s = new CSSStyleSheet(); s.replaceSync('.grid { display: grid }'); document.adoptedStyleSheets.push(s) })
+    const [head, body] = [(await p.locator(`${view}.gh`).boundingBox())!, (await p.locator(`${view}.gb`).boundingBox())!]
+    assert.equal(body.y, head.y + head.height)
+    await done()
+  })
+
   it('edits, undoes, reviews and saves', async () => {
     const { db, p, cell, shows, ready, done, get } = await open('?table=users')
     db.exec('delete from posts where user_id = 4')

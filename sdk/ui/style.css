@@ -231,7 +231,8 @@
   }
 
   /* The grid */
-  & .grid { height: 100%; overflow: auto; outline: 0; font: var(--fs)/var(--row) var(--sans); font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; contain: strict; }
+  /* Tailwind has a `.grid` too. As one, the header and the rows shared the empty space below a short table, with a gap between them. */
+  & .grid { display: block; height: 100%; overflow: auto; outline: 0; font: var(--fs)/var(--row) var(--sans); font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; contain: strict; }
   & .gh { position: sticky; top: 0; z-index: 4; height: 30px; background: var(--bg); box-shadow: inset 0 -1px var(--line); font-family: inherit; line-height: 30px; & .gc { display: flex; align-items: center; gap: 6px; height: 30px; border-bottom-color: transparent; color: var(--dim); & b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; } & small { font-size: var(--sm); color: var(--faint); overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; } & em { font-style: normal; color: var(--link); margin-inline-start: auto; } & .pk { display: flex; & svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; } } &:hover { --faint: var(--dim); background: var(--fill); color: var(--text); } } }
   & .gb { position: relative; min-height: 0; isolation: isolate; }
   & .gw { position: absolute; top: 0; inset-inline: 0; height: var(--row); contain: layout style; }
