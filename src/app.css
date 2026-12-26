@@ -1408,7 +1408,7 @@ html[data-swapping] :is(*, *::before, *::after) {
     animation-duration: 1.2s !important;
     animation-iteration-count: infinite !important;
   }
-  html:not([data-motion="full"]) .connect-sweep {
+  html:not([data-motion="full"]) :is(.connect-sweep, .toast-indeterminate) {
     animation-duration: 2.2s !important;
     animation-iteration-count: infinite !important;
   }
@@ -1434,7 +1434,7 @@ html[data-motion="reduced"] .animate-spin {
   animation-duration: 1.2s !important;
   animation-iteration-count: infinite !important;
 }
-html[data-motion="reduced"] .connect-sweep {
+html[data-motion="reduced"] :is(.connect-sweep, .toast-indeterminate) {
   animation-duration: 2.2s !important;
   animation-iteration-count: infinite !important;
 }
