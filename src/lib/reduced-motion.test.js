@@ -14,4 +14,14 @@ describe('reduced motion', () => {
       expect(body, selector.trim()).toMatch(/transition:\s*none !important/)
     }
   })
+
+  // The ring on "Creating <database>" had a keyframe of its own, which reduced
+  // motion stopped: for a minute or two the app looked stuck.
+  it('keeps the ring of a provider wait and the bar of a loading toast moving', () => {
+    const panel = readFileSync(new URL('./components/ProviderAuthPanel.svelte', import.meta.url), 'utf8')
+    expect(panel).toMatch(/<svg class="animate-spin /)
+    expect(panel).not.toMatch(/@keyframes/)
+    expect([...css.matchAll(/\.toast-indeterminate\) \{[^}]*infinite !important/g)]).toHaveLength(2)
+    expect([...css.matchAll(/\.animate-spin \{[^}]*infinite !important/g)]).toHaveLength(2)
+  })
 })
