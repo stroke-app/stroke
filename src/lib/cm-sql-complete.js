@@ -29,6 +29,7 @@ import { isStatementSnippet, snippetEndsStatement } from './sql-terminator.js'
 import { statementAt } from '$lib/cm-sql-statements.js'
 import { currentSnippets, snippetsFor } from '$lib/stores/sql-snippets.js'
 import { sqlCompletionContext } from '$lib/sql-complete-context.js'
+import { isReservedName } from '$lib/sql-ident.js'
 import {
   PG_KEYWORDS, DDL_KEYWORDS, DIALECT_KEYWORDS, PG_FUNCTIONS, PG_FUNCTION_FAMILIES, DIALECT_FUNCTIONS,
   SQL_SNIPPETS, SQL_TYPES, TABLE_CTX_KWS, COLUMN_CTX_KWS, SQL_KW_SET, analyzeQuery, sqlFamily, isSqlDialect,
@@ -60,10 +61,12 @@ const COLUMN_WAIT_MS = 1500
  * lower case, so `userId` must be quoted there. The other engines keep a bare
  * name's case (or compare without it), and SQL Server reads "x" as a string
  * when QUOTED_IDENTIFIER is off, so a mixed-case name stays bare there.
+ * A word the engine reserves is quoted too: on Postgres a bare `user` is the
+ * current role, so `SELECT * FROM user` runs but reads no table.
  * @param {string} name @param {string} dialect
  */
 function needsQuote(name, dialect) {
-  if (SQL_KW_SET.has(name.toUpperCase())) return true
+  if (SQL_KW_SET.has(name.toUpperCase()) || isReservedName(name, dialect)) return true
   return sqlFamily(dialect) === 'postgres' ? !/^[a-z_][a-z0-9_$]*$/.test(name) : !/^[A-Za-z_][\w$]*$/.test(name)
 }
 
