@@ -254,6 +254,21 @@ describe('DDL and engines', () => {
     expect(accept(completeOn('mysql', 'SELECT * FROM ord'), 'Orders')).toBe('SELECT * FROM Orders')
     expect(accept(completeOn('mysql', 'SELECT * FROM ord'), 'order')).toBe('SELECT * FROM `order`')
   })
+
+  it('quotes a name the engine reserves, and only there', () => {
+    const reserved = { activeSchema: 'public', tables: ['user', 'user_role'], columnsByTable: {} }
+    const on = (/** @type {string} */ dialect, /** @type {string} */ doc) => {
+      const state = EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [sql({ dialect: PostgreSQL })] })
+      const r = sqlCompletionSource(() => reserved, () => dialect)(new CompletionContext(state, doc.length, false))
+      return { ...r, state }
+    }
+    expect(accept(on('postgres', 'SELECT * FROM us'), 'user')).toBe('SELECT * FROM "user"')
+    expect(accept(on('postgres', 'SELECT * FROM us'), 'user_role')).toBe('SELECT * FROM user_role')
+    // Already inside a quote: closed, not doubled.
+    expect(accept(on('postgres', 'SELECT * FROM "us'), 'user')).toBe('SELECT * FROM "user"')
+    // `user` is an ordinary name on SQLite.
+    expect(accept(on('sqlite', 'SELECT * FROM us'), 'user')).toBe('SELECT * FROM user')
+  })
 })
 
 describe('completionIsTypedOut', () => {

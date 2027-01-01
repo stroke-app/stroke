@@ -138,6 +138,14 @@ function quoteChars(engine) {
 }
 
 /**
+ * Whether the engine reserves this word, so a bare name would not mean itself.
+ * @param {string} name @param {string | null | undefined} engine
+ */
+export function isReservedName(name, engine) {
+  return reservedFor(engine ?? 'postgres').has(name.toLowerCase())
+}
+
+/**
  * Whether a name has to be quoted to mean itself.
  * @param {string} name @param {string | null | undefined} engine
  */
@@ -145,7 +153,7 @@ export function needsQuotes(name, engine) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return true
   if (FOLDS_LOWER.has(String(engine ?? 'postgres')) && name !== name.toLowerCase()) return true
   if (FOLDS_UPPER.has(String(engine)) && name !== name.toUpperCase()) return true
-  return reservedFor(engine ?? 'postgres').has(name.toLowerCase())
+  return isReservedName(name, engine)
 }
 
 /**
